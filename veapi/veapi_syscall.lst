@@ -87,3 +87,5 @@
 0x1056  UserSetTaskmanWindow        1   VeaUserSetTaskmanWindow
 0x1057  UserRegisterShellHookWindow 1   VeaUserRegisterShellHookWindow
 0x1058  UserDeregisterShellHookWindow 1 VeaUserDeregisterShellHookWindow
+0x1059  UserEnableWindow            2   VeaUserEnableWindow
+0x105A  UserUpdateWindow            1   VeaUserUpdateWindow

@@ -121,3 +121,18 @@ KsiSystemCallReturn:
 
     LEA esp, [ecx + KTRAP_FRAME_size]
     JMP edx
+
+GLOBAL RiFreeOldStackAndExit
+EXTERN MmDeleteKernelStack
+EXTERN RiServiceExit
+
+ALIGN 16
+; NORET VOID VEAPI RiFreeOldStackAndExit(IN PVOID OldStackBase, IN PKTRAP_FRAME TrapFrame)
+RiFreeOldStackAndExit:
+    mov eax, [esp + 4]          ; OldStackBase (stack 12 KB lama)
+    mov ebx, [esp + 8]          ; TrapFrame (sudah di stack 64 KB baru)
+    push dword 0                ; GuiStack = FALSE
+    push eax                    ; StackBase = OldStackBase
+    call MmDeleteKernelStack
+    push ebx                    ; Argumen TrapFrame untuk RiServiceExit
+    call RiServiceExit

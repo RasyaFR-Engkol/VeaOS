@@ -26,6 +26,7 @@ extern VEASTATUS VEAPI KsiSystemCallTrampoline(
 );
 extern VOID VEAPI NORET KsiFastCallExitHandler(IN PKTRAP_FRAME Frame);
 extern VOID VEAPI NORET KsiSystemCallReturn(IN PKTRAP_FRAME Frame);
+extern NORET VOID VEAPI RiFreeOldStackAndExit(IN PVOID OldStackBase, IN PKTRAP_FRAME TrapFrame);
 
 NORET
 VOID
@@ -68,6 +69,7 @@ RiSyscallDispatcherHandler(
     ULONG_PTR TargetFunction = 0;
     PULONG_PTR UserArgs;
     PKSERVICE_TABLE_DESCRIPTOR Descriptor = NULL;
+    PVOID OldStackToFree = NULL;
 
     UNREFERENCED_PARAMETER(Context);
 
@@ -82,16 +84,13 @@ RiSyscallDispatcherHandler(
 
     if (CurrentThread->PreviousMode == UserMode)
     {
-        /* Jalur SYSENTER: KsiFastCallService sudah mengisi HardwareEsp = EDX + 4 (&Arg1) */
         UserArgs = (PULONG_PTR)((ULONG_PTR)TrapFrame->HardwareEsp + sizeof(ULONG_PTR));
     }
     else
     {
-        /* Jalur Kernel Vz* wrapper: Edx langsung menunjuk ke &Arg1 */
         UserArgs = (PULONG_PTR)TrapFrame->Edx;
     }
 
-    /* Hanya mendukung Table 0 (veakrnl) dan Table 1 (veapi / Shadow SSDT) */
     if (TableIndex > 1)
     {
         Status = STATUS_INVALID_SYSTEM_SERVICE;
@@ -102,14 +101,23 @@ RiSyscallDispatcherHandler(
     {
         if ((ULONG_PTR)CurrentThread->ServiceTable == (ULONG_PTR)KsServiceTableDescriptor)
         {
-            Status = PtConvertToGuiThread();
+            LONG_PTR StackDelta = (LONG_PTR)CurrentThread->TrapFrame;
+
+            Status = PtpConvertToGuiThread(&OldStackToFree);
             if (!VEA_SUCCESS(Status))
             {
                 goto Exit;
             }
+
+            StackDelta = (LONG_PTR)CurrentThread->TrapFrame - StackDelta;
+            TrapFrame  = CurrentThread->TrapFrame;
+            if (OldTrapFrame != NULL)
+            {
+                OldTrapFrame = (PKTRAP_FRAME)((LONG_PTR)OldTrapFrame + StackDelta);
+            }
         }
 
-        Descriptor = &KsServiceTableDescriptorShadow[TableIndex];
+        Descriptor = &KsServiceTableDescriptorShadow[TableIndex]; 
     }
     else if (CurrentThread->ServiceTable != NULL)
     {
@@ -175,6 +183,11 @@ Exit:
     CurrentThread->TrapFrame = OldTrapFrame;
 
     TrapFrame->Eax = Status;
+
+    if (OldStackToFree != NULL)
+    {
+        RiFreeOldStackAndExit(OldStackToFree, TrapFrame);
+    }
 
     RiServiceExit(TrapFrame);
 }

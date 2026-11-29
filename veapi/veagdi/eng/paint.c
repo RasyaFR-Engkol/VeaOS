@@ -346,6 +346,12 @@ WndComputeVisibleRects(
         return 0;
     }
 
+    PRECT NextRects = GdipAllocClipRects();
+    if (!NextRects)
+    {
+        return 0;
+    }
+
     OutRects[0] = Base;
     ULONG Count = 1;
 
@@ -364,6 +370,7 @@ WndComputeVisibleRects(
     if (!TopSelf || TopSelf->Magic != WND_OBJECT_MAGIC || !TopSelf->Used)
     {
         KsReleaseSpinLock(&gWindowListLock, OldIrql);
+        GdipFreeClipRects(NextRects);
         return 0;
     }
 
@@ -388,7 +395,6 @@ WndComputeVisibleRects(
         Occ.right  = Cand->X + (LONG)Cand->Width;
         Occ.bottom = Cand->Y + (LONG)Cand->Height;
 
-        RECT NextRects[MAX_VISIBLE_CLIP_RECTS];
         ULONG NextCount = 0;
 
         for (ULONG i = 0; i < Count; i++)
@@ -419,6 +425,7 @@ WndComputeVisibleRects(
     }
 
     KsReleaseSpinLock(&gWindowListLock, OldIrql);
+    GdipFreeClipRects(NextRects);
     return Count;
 }
 
@@ -666,7 +673,14 @@ VeaUserBeginPaint(
             SnapX + (LONG)SnapW,
             SnapY + (LONG)SnapH
         };
-        RECT FrameVis[MAX_VISIBLE_CLIP_RECTS];
+        PRECT FrameVis = GdipAllocClipRects();
+        if (!FrameVis)
+        {
+            EngShowPointer();
+            WndDereference(Wnd);
+            return NULL;
+        }
+
         ULONG FrameVisCount = WndComputeVisibleRects(
             Wnd,
             &FrameBounds,
@@ -711,6 +725,8 @@ VeaUserBeginPaint(
                 BgColor
             );
         }
+
+        GdipFreeClipRects(FrameVis);
 
         ClipL = ClientX;
         ClipT = ClientY;
@@ -885,7 +901,32 @@ VeaUserEndPaint(
                 ScrX + (LONG)Wnd->Width + (WndHasFrame(Wnd) ? WND_SHADOW_OFFSET_X : 0),
                 ScrY + (LONG)Wnd->Height + (WndHasFrame(Wnd) ? WND_SHADOW_HEIGHT : 0)
             };
-            RECT PresentVis[MAX_VISIBLE_CLIP_RECTS];
+            
+            PRECT PresentVis = GdipAllocClipRects();
+            if (PresentVis)
+            {
+                ULONG PresentCount = WndComputeVisibleRects(
+                    Wnd,
+                    &PresentBounds,
+                    PresentVis,
+                    MAX_VISIBLE_CLIP_RECTS
+                );
+
+                WndRefreshShadowsOverRect(Wnd, &PresentBounds);
+
+                for (ULONG i = 0; i < PresentCount; i++)
+                {
+                    EngPresentRect(
+                        PresentVis[i].left,
+                        PresentVis[i].top,
+                        (ULONG)(PresentVis[i].right - PresentVis[i].left),
+                        (ULONG)(PresentVis[i].bottom - PresentVis[i].top)
+                    );
+                }
+
+                GdipFreeClipRects(PresentVis);
+            }
+
             ULONG PresentCount = WndComputeVisibleRects(
                 Wnd,
                 &PresentBounds,
@@ -973,7 +1014,11 @@ WndRestoreWindowBottomShadow(
         Wnd->LastShadowX + (LONG)Wnd->LastShadowW,
         Wnd->LastShadowY + (LONG)Wnd->LastShadowH
     };
-    RECT VisRects[MAX_VISIBLE_CLIP_RECTS];
+   PRECT VisRects = GdipAllocClipRects();
+    if (!VisRects)
+    {
+        return;
+    }
     ULONG VisCount = WndComputeVisibleRects(Wnd, &OldBounds, VisRects, MAX_VISIBLE_CLIP_RECTS);
 
     for (ULONG v = 0; v < VisCount; v++)
@@ -1010,6 +1055,8 @@ WndRestoreWindowBottomShadow(
             );
         }
     }
+
+    GdipFreeClipRects(VisRects);
 
     Wnd->HasShadowDrawn = FALSE;
 }
@@ -1079,7 +1126,11 @@ WndDrawWindowBottomShadow(
         ShadowX + (LONG)ShadowW,
         ShadowY + (LONG)ShadowH
     };
-    RECT VisRects[MAX_VISIBLE_CLIP_RECTS];
+    PRECT VisRects = GdipAllocClipRects();
+    if (!VisRects)
+    {
+        return;
+    }
     ULONG VisCount = WndComputeVisibleRects(Wnd, &ShadowBounds, VisRects, MAX_VISIBLE_CLIP_RECTS);
 
     for (ULONG v = 0; v < VisCount; v++)
@@ -1130,6 +1181,8 @@ WndDrawWindowBottomShadow(
             );
         }
     }
+
+    GdipFreeClipRects(VisRects);
 
     Wnd->LastShadowX    = ShadowX;
     Wnd->LastShadowY    = ShadowY;

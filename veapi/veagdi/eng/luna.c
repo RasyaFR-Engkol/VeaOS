@@ -662,7 +662,12 @@ WndRedrawCaptionButtons(
         CloseRect.bottom
     };
 
-    RECT FrameVis[MAX_VISIBLE_CLIP_RECTS];
+    PRECT FrameVis = GdipAllocClipRects();
+    if (!FrameVis)
+    {
+        return;
+    }
+
     ULONG FrameVisCount = WndComputeVisibleRects(
         Wnd,
         &BtnGroupBounds,
@@ -672,6 +677,7 @@ WndRedrawCaptionButtons(
 
     if (FrameVisCount == 0)
     {
+        GdipFreeClipRects(FrameVis);
         return;
     }
 
@@ -691,6 +697,8 @@ WndRedrawCaptionButtons(
             (ULONG)(FrameVis[i].bottom - FrameVis[i].top)
         );
     }
+    
+    GdipFreeClipRects(FrameVis);
 }
 
 VOID
@@ -735,7 +743,12 @@ WndRedrawTitleBar(
         SnapY + WND_TITLEBAR_HEIGHT
     };
 
-    RECT FrameVis[MAX_VISIBLE_CLIP_RECTS];
+    PRECT FrameVis = GdipAllocClipRects();
+    if (!FrameVis)
+    {
+        return;
+    }
+
     ULONG FrameVisCount = WndComputeVisibleRects(
         Wnd,
         &TitleBounds,
@@ -745,6 +758,7 @@ WndRedrawTitleBar(
 
     if (FrameVisCount == 0)
     {
+        GdipFreeClipRects(FrameVis);
         return;
     }
 
@@ -764,6 +778,8 @@ WndRedrawTitleBar(
             (ULONG)(FrameVis[i].bottom - FrameVis[i].top)
         );
     }
+
+    GdipFreeClipRects(FrameVis);
 }
 
 /* EOF */

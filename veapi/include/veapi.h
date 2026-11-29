@@ -800,8 +800,6 @@ WndIsEffectivelyVisibleLocked(
     IN PWND_OBJECT Wnd
 );
 
-#define MAX_VISIBLE_CLIP_RECTS 64
-
 ULONG
 VEAPI
 WndComputeVisibleRects(
@@ -1074,6 +1072,19 @@ CurCompositeToPrimaryRect(
     IN LONG  ClipY,
     IN ULONG ClipW,
     IN ULONG ClipH
+);
+
+BOOLEAN
+VEAPI
+VeaUserEnableWindow(
+    IN HWND    hWnd,
+    IN BOOLEAN bEnable
+);
+
+BOOLEAN
+VEAPI
+VeaUserUpdateWindow(
+    IN HWND hWnd
 );
 
 #endif

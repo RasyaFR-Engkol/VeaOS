@@ -243,6 +243,8 @@ KsSwitchKernelStack(
         Tss->Esp0 = (ULONG)NewStackBase;
     }
 
+    __WriteMSR(MSR_IA32_SYSENTER_ESP, (ULONG)NewStackBase);
+
     /* 4. Tukar ESP & EBP secara live ke stack baru, lalu pulihkan EFLAGS */
     __asm__ volatile(
         "movl %0, %%esp\n\t"

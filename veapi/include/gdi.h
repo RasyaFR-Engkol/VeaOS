@@ -662,4 +662,39 @@ WndBlitMoveWindow(
     IN LONG            Height
 );
 
+#define MAX_VISIBLE_CLIP_RECTS 64
+
+typedef struct _GDI_SURFACE_VIEW_BATCH {
+    VEAGDI_SURFACE Views[MAX_VISIBLE_CLIP_RECTS];
+    LONG           OriginsX[MAX_VISIBLE_CLIP_RECTS];
+    LONG           OriginsY[MAX_VISIBLE_CLIP_RECTS];
+} GDI_SURFACE_VIEW_BATCH, *PGDI_SURFACE_VIEW_BATCH;
+
+VOID
+VEAPI
+GdipInitializeLookasideLists(VOID);
+
+PRECT
+VEAPI
+GdipAllocClipRects(VOID);
+
+VOID
+VEAPI
+GdipFreeClipRects(
+    IN PRECT Rects
+);
+
+ULONG
+VEAPI
+GdipAcquireSurfaceViews(
+    IN  PGDI_DC_OBJECT           Dc,
+    OUT PGDI_SURFACE_VIEW_BATCH *OutBatch
+);
+
+VOID
+VEAPI
+GdipReleaseSurfaceViews(
+    IN PGDI_SURFACE_VIEW_BATCH Batch
+);
+
 /* EOF */

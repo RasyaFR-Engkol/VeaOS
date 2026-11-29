@@ -15,9 +15,131 @@
  * REVISION   : Creating file gdiengine.c
  * --------------------------------------------------------------------- */
 
+/* VARIABLE ***************************************************************/
+
 static LIST_ENTRY       gDcListHead;
 static KSPIN_LOCK       gDcListLock;
 static PGDI_DC_OBJECT   gScreenDc = NULL;
+static NPAGED_LOOKASIDE_LIST gClipRectsLookaside;
+static NPAGED_LOOKASIDE_LIST gSurfaceViewsLookaside;
+static BOOLEAN               gGdiLookasideInitialized = FALSE;
+
+/* PRIVATE ****************************************************************/
+
+
+
+/* PUBLIC *****************************************************************/
+
+VOID
+VEAPI
+GdipInitializeLookasideLists(VOID)
+{
+    if (gGdiLookasideInitialized)
+    {
+        return;
+    }
+
+    UlInitializeNPagedLookasideList(
+        &gClipRectsLookaside,
+        NULL,
+        NULL,
+        0,
+        MAX_VISIBLE_CLIP_RECTS * sizeof(RECT),
+        'ilcG',
+        16
+    );
+
+    UlInitializeNPagedLookasideList(
+        &gSurfaceViewsLookaside,
+        NULL,
+        NULL,
+        0,
+        sizeof(GDI_SURFACE_VIEW_BATCH),
+        'wivG',
+        8
+    );
+
+    gGdiLookasideInitialized = TRUE;
+}
+
+PRECT
+VEAPI
+GdipAllocClipRects(VOID)
+{
+    if (!gGdiLookasideInitialized)
+    {
+        GdipInitializeLookasideLists();
+    }
+
+    return (PRECT)UlAllocateFromNPagedLookasideList(&gClipRectsLookaside);
+}
+
+VOID
+VEAPI
+GdipFreeClipRects(
+    IN PRECT Rects
+)
+{
+    if (Rects != NULL)
+    {
+        UlFreeToNPagedLookasideList(&gClipRectsLookaside, Rects);
+    }
+}
+
+ULONG
+VEAPI
+GdipAcquireSurfaceViews(
+    IN  PGDI_DC_OBJECT           Dc,
+    OUT PGDI_SURFACE_VIEW_BATCH *OutBatch
+)
+{
+    if (!Dc || !OutBatch)
+    {
+        return 0;
+    }
+
+    *OutBatch = NULL;
+
+    if (!gGdiLookasideInitialized)
+    {
+        GdipInitializeLookasideLists();
+    }
+
+    PGDI_SURFACE_VIEW_BATCH Batch =
+        (PGDI_SURFACE_VIEW_BATCH)UlAllocateFromNPagedLookasideList(&gSurfaceViewsLookaside);
+    if (!Batch)
+    {
+        return 0;
+    }
+
+    ULONG ViewCount = VeaGdiCreateSurfaceViews(
+        Dc,
+        Batch->Views,
+        Batch->OriginsX,
+        Batch->OriginsY,
+        MAX_VISIBLE_CLIP_RECTS
+    );
+    if (ViewCount == 0)
+    {
+        UlFreeToNPagedLookasideList(&gSurfaceViewsLookaside, Batch);
+        return 0;
+    }
+
+    *OutBatch = Batch;
+    return ViewCount;
+}
+
+VOID
+VEAPI
+GdipReleaseSurfaceViews(
+    IN PGDI_SURFACE_VIEW_BATCH Batch
+)
+{
+    if (Batch != NULL)
+    {
+        UlFreeToNPagedLookasideList(&gSurfaceViewsLookaside, Batch);
+    }
+}
 
 PGDI_DC_OBJECT
 VEAPI
@@ -210,32 +332,7 @@ VeaGdiCreateSurfaceViews(
     ClipRect.right  = Dc->ClipRight;
     ClipRect.bottom = Dc->ClipBottom;
 
-    RECT VisRects[MAX_VISIBLE_CLIP_RECTS];
-    ULONG VisCount = 0;
-
-    if (Dc->hWnd != NULL)
-    {
-        PWND_OBJECT Wnd = WndLookupHandle(Dc->hWnd);
-        if (!Wnd)
-        {
-            return 0;
-        }
-
-        BOOLEAN Allowed = WndIsEffectivelyVisible(Wnd) &&
-                          (GpActiveDesktop == NULL || Wnd->Desktop == GpActiveDesktop);
-        if (Allowed)
-        {
-            ULONG Cap = (MaxViews < MAX_VISIBLE_CLIP_RECTS) ? MaxViews : MAX_VISIBLE_CLIP_RECTS;
-            VisCount = WndComputeVisibleRects(Wnd, &ClipRect, VisRects, Cap);
-        }
-        WndDereference(Wnd);
-
-        if (!Allowed || VisCount == 0)
-        {
-            return 0;
-        }
-    }
-    else
+    if (Dc->hWnd == NULL)
     {
         if (ClipRect.left < 0) ClipRect.left = 0;
         if (ClipRect.top < 0)  ClipRect.top  = 0;
@@ -247,9 +344,46 @@ VeaGdiCreateSurfaceViews(
             return 0;
         }
 
-        VisRects[0] = ClipRect;
-        VisCount = 1;
+        LONG L = ClipRect.left;
+        LONG T = ClipRect.top;
+        LONG R = ClipRect.right;
+        LONG B = ClipRect.bottom;
+
+        Views[0] = *Primary;
+        Views[0].Scan0      = (PUCHAR)Primary->Scan0 + (SIZE_T)T * Primary->Pitch + (SIZE_T)L * sizeof(ULONG);
+        Views[0].Width      = (ULONG)(R - L);
+        Views[0].Height     = (ULONG)(B - T);
+        Views[0].BufferSize = (SIZE_T)(Views[0].Height - 1) * Views[0].Pitch +
+                              (SIZE_T)Views[0].Width * sizeof(ULONG);
+        ViewOriginsX[0] = L;
+        ViewOriginsY[0] = T;
+        return 1;
     }
+
+    PWND_OBJECT Wnd = WndLookupHandle(Dc->hWnd);
+    if (!Wnd)
+    {
+        return 0;
+    }
+
+    BOOLEAN Allowed = WndIsEffectivelyVisible(Wnd) &&
+                      (GpActiveDesktop == NULL || Wnd->Desktop == GpActiveDesktop);
+    if (!Allowed)
+    {
+        WndDereference(Wnd);
+        return 0;
+    }
+
+    PRECT VisRects = GdipAllocClipRects();
+    if (!VisRects)
+    {
+        WndDereference(Wnd);
+        return 0;
+    }
+
+    ULONG Cap = (MaxViews < MAX_VISIBLE_CLIP_RECTS) ? MaxViews : MAX_VISIBLE_CLIP_RECTS;
+    ULONG VisCount = WndComputeVisibleRects(Wnd, &ClipRect, VisRects, Cap);
+    WndDereference(Wnd);
 
     for (ULONG i = 0; i < VisCount; i++)
     {
@@ -268,6 +402,7 @@ VeaGdiCreateSurfaceViews(
         ViewOriginsY[i] = T;
     }
 
+    GdipFreeClipRects(VisRects);
     return VisCount;
 }
 
@@ -493,9 +628,6 @@ VeaGdiBlit(
 )
 {
     PGDI_DC_OBJECT Dc = VeaGdiGetDc(hdc);
-    VEAGDI_SURFACE Views[MAX_VISIBLE_CLIP_RECTS];
-    LONG OriginsX[MAX_VISIBLE_CLIP_RECTS];
-    LONG OriginsY[MAX_VISIBLE_CLIP_RECTS];
     VEAGDI_SURFACE SrcView;
 
     if (!Dc || Width == 0 || Height == 0 ||
@@ -511,9 +643,8 @@ VeaGdiBlit(
         return TRUE;
     }
 
-    ULONG ViewCount = VeaGdiCreateSurfaceViews(
-        Dc, Views, OriginsX, OriginsY, MAX_VISIBLE_CLIP_RECTS
-    );
+    PGDI_SURFACE_VIEW_BATCH Batch = NULL;
+    ULONG ViewCount = GdipAcquireSurfaceViews(Dc, &Batch);
     if (ViewCount == 0)
     {
         return (Dc->hWnd != NULL);
@@ -523,10 +654,10 @@ VeaGdiBlit(
     {
         for (ULONG i = 0; i < ViewCount; i++)
         {
-            LONGLONG ViewX = (LONGLONG)Dc->OriginX + DstX - OriginsX[i];
-            LONGLONG ViewY = (LONGLONG)Dc->OriginY + DstY - OriginsY[i];
+            LONGLONG ViewX = (LONGLONG)Dc->OriginX + DstX - Batch->OriginsX[i];
+            LONGLONG ViewY = (LONGLONG)Dc->OriginY + DstY - Batch->OriginsY[i];
 
-            if (ViewX >= (LONGLONG)Views[i].Width || ViewY >= (LONGLONG)Views[i].Height ||
+            if (ViewX >= (LONGLONG)Batch->Views[i].Width || ViewY >= (LONGLONG)Batch->Views[i].Height ||
                 ViewX + (LONGLONG)Width <= 0 || ViewY + (LONGLONG)Height <= 0)
             {
                 continue;
@@ -535,36 +666,38 @@ VeaGdiBlit(
             switch (Kind)
             {
                 case VeaGdiBlitCopy:
-                    EngBitBlt32(&Views[i], (LONG)ViewX, (LONG)ViewY, Width, Height,
+                    EngBitBlt32(&Batch->Views[i], (LONG)ViewX, (LONG)ViewY, Width, Height,
                                 &SrcView, SrcX, SrcY);
                     break;
 
                 case VeaGdiBlitTransparent:
-                    EngTransparentBlt32(&Views[i], (LONG)ViewX, (LONG)ViewY, Width, Height,
+                    EngTransparentBlt32(&Batch->Views[i], (LONG)ViewX, (LONG)ViewY, Width, Height,
                                         &SrcView, SrcX, SrcY, Value);
                     break;
 
                 case VeaGdiBlitAlpha:
-                    EngAlphaBlend32(&Views[i], (LONG)ViewX, (LONG)ViewY, Width, Height,
+                    EngAlphaBlend32(&Batch->Views[i], (LONG)ViewX, (LONG)ViewY, Width, Height,
                                     &SrcView, SrcX, SrcY, (UCHAR)Value);
                     break;
             }
 
             GdiAccumulateDirtyRect(
                 Dc,
-                OriginsX[i] + ViewX,
-                OriginsY[i] + ViewY,
-                OriginsX[i] + ViewX + 1,
-                OriginsY[i] + ViewY + 1
+                Batch->OriginsX[i] + (LONG)ViewX,
+                Batch->OriginsY[i] + (LONG)ViewY,
+                Batch->OriginsX[i] + (LONG)ViewX + 1,
+                Batch->OriginsY[i] + (LONG)ViewY + 1
             );
         }
     }
     _VEA_EXCEPT(VEA_EXCEPTION_EXECUTE_HANDLER)
     {
+        GdipReleaseSurfaceViews(Batch);
         return FALSE;
     }
     _VEA_END
 
+    GdipReleaseSurfaceViews(Batch);
     return TRUE;
 }
 
@@ -626,9 +759,6 @@ VeaGdiFillRectInternal(
 )
 {
     PGDI_DC_OBJECT Dc = VeaGdiGetDc(hdc);
-    VEAGDI_SURFACE Views[MAX_VISIBLE_CLIP_RECTS];
-    LONG OriginsX[MAX_VISIBLE_CLIP_RECTS];
-    LONG OriginsY[MAX_VISIBLE_CLIP_RECTS];
 
     if (!Dc || !Rect)
     {
@@ -640,9 +770,8 @@ VeaGdiFillRectInternal(
         return FALSE;
     }
 
-    ULONG ViewCount = VeaGdiCreateSurfaceViews(
-        Dc, Views, OriginsX, OriginsY, MAX_VISIBLE_CLIP_RECTS
-    );
+    PGDI_SURFACE_VIEW_BATCH Batch = NULL;
+    ULONG ViewCount = GdipAcquireSurfaceViews(Dc, &Batch);
     if (ViewCount == 0)
     {
         return (Dc->hWnd != NULL);
@@ -652,26 +781,28 @@ VeaGdiFillRectInternal(
     {
         LONG X, Y;
         ULONG Width, Height;
-        if (!VeaGdiMapRect(Dc, OriginsX[i], OriginsY[i], Rect, &Views[i],
+        if (!VeaGdiMapRect(Dc, Batch->OriginsX[i], Batch->OriginsY[i], Rect, &Batch->Views[i],
                            &X, &Y, &Width, &Height))
         {
+            GdipReleaseSurfaceViews(Batch);
             return FALSE;
         }
 
         if (Width != 0 && Height != 0)
         {
-            EngFillRect32(&Views[i], (ULONG)X, (ULONG)Y, Width, Height, ColorARGB);
+            EngFillRect32(&Batch->Views[i], (ULONG)X, (ULONG)Y, Width, Height, ColorARGB);
 
             GdiAccumulateDirtyRect(
                 Dc,
-                OriginsX[i] + X,
-                OriginsY[i] + Y,
-                OriginsX[i] + X + (LONG)Width,
-                OriginsY[i] + Y + (LONG)Height
+                Batch->OriginsX[i] + X,
+                Batch->OriginsY[i] + Y,
+                Batch->OriginsX[i] + X + (LONG)Width,
+                Batch->OriginsY[i] + Y + (LONG)Height
             );
         }
     }
 
+    GdipReleaseSurfaceViews(Batch);
     return TRUE;
 }
 
@@ -704,36 +835,34 @@ VeaGdiSetPixel(
 )
 {
     PGDI_DC_OBJECT Dc = VeaGdiGetDc(hdc);
-    VEAGDI_SURFACE Views[MAX_VISIBLE_CLIP_RECTS];
-    LONG OriginsX[MAX_VISIBLE_CLIP_RECTS];
-    LONG OriginsY[MAX_VISIBLE_CLIP_RECTS];
-
     if (!Dc)
     {
         return 0;
     }
 
-    ULONG ViewCount = VeaGdiCreateSurfaceViews(
-        Dc, Views, OriginsX, OriginsY, MAX_VISIBLE_CLIP_RECTS
-    );
+    PGDI_SURFACE_VIEW_BATCH Batch = NULL;
+    ULONG ViewCount = GdipAcquireSurfaceViews(Dc, &Batch);
 
     for (ULONG i = 0; i < ViewCount; i++)
     {
         LONG ViewX, ViewY;
-        if (VeaGdiMapPoint(Dc, &Views[i], OriginsX[i], OriginsY[i], X, Y, &ViewX, &ViewY))
+        if (VeaGdiMapPoint(Dc, &Batch->Views[i], Batch->OriginsX[i], Batch->OriginsY[i],
+                           X, Y, &ViewX, &ViewY))
         {
-            EngSetPixel32(&Views[i], ViewX, ViewY, ColorARGB);
+            EngSetPixel32(&Batch->Views[i], ViewX, ViewY, ColorARGB);
             GdiAccumulateDirtyRect(
                 Dc,
-                OriginsX[i] + ViewX,
-                OriginsY[i] + ViewY,
-                OriginsX[i] + ViewX + 1,
-                OriginsY[i] + ViewY + 1
+                Batch->OriginsX[i] + ViewX,
+                Batch->OriginsY[i] + ViewY,
+                Batch->OriginsX[i] + ViewX + 1,
+                Batch->OriginsY[i] + ViewY + 1
             );
+            GdipReleaseSurfaceViews(Batch);
             return ColorARGB;
         }
     }
 
+    GdipReleaseSurfaceViews(Batch);
     return 0;
 }
 
@@ -746,28 +875,27 @@ VeaGdiGetPixel(
 )
 {
     PGDI_DC_OBJECT Dc = VeaGdiGetDc(hdc);
-    VEAGDI_SURFACE Views[MAX_VISIBLE_CLIP_RECTS];
-    LONG OriginsX[MAX_VISIBLE_CLIP_RECTS];
-    LONG OriginsY[MAX_VISIBLE_CLIP_RECTS];
-
     if (!Dc)
     {
         return 0;
     }
 
-    ULONG ViewCount = VeaGdiCreateSurfaceViews(
-        Dc, Views, OriginsX, OriginsY, MAX_VISIBLE_CLIP_RECTS
-    );
+    PGDI_SURFACE_VIEW_BATCH Batch = NULL;
+    ULONG ViewCount = GdipAcquireSurfaceViews(Dc, &Batch);
 
     for (ULONG i = 0; i < ViewCount; i++)
     {
         LONG ViewX, ViewY;
-        if (VeaGdiMapPoint(Dc, &Views[i], OriginsX[i], OriginsY[i], X, Y, &ViewX, &ViewY))
+        if (VeaGdiMapPoint(Dc, &Batch->Views[i], Batch->OriginsX[i], Batch->OriginsY[i],
+                           X, Y, &ViewX, &ViewY))
         {
-            return EngGetPixel32(&Views[i], ViewX, ViewY);
+            ULONG Pixel = EngGetPixel32(&Batch->Views[i], ViewX, ViewY);
+            GdipReleaseSurfaceViews(Batch);
+            return Pixel;
         }
     }
 
+    GdipReleaseSurfaceViews(Batch);
     return 0;
 }
 
@@ -870,9 +998,6 @@ VeaGdiLineTo(
 )
 {
     PGDI_DC_OBJECT Dc = VeaGdiGetDc(hdc);
-    VEAGDI_SURFACE Views[MAX_VISIBLE_CLIP_RECTS];
-    LONG OriginsX[MAX_VISIBLE_CLIP_RECTS];
-    LONG OriginsY[MAX_VISIBLE_CLIP_RECTS];
 
     if (!Dc)
     {
@@ -885,9 +1010,8 @@ VeaGdiLineTo(
         return FALSE;
     }
 
-    ULONG ViewCount = VeaGdiCreateSurfaceViews(
-        Dc, Views, OriginsX, OriginsY, MAX_VISIBLE_CLIP_RECTS
-    );
+    PGDI_SURFACE_VIEW_BATCH Batch = NULL;
+    ULONG ViewCount = GdipAcquireSurfaceViews(Dc, &Batch);
     if (ViewCount == 0)
     {
         return (Dc->hWnd != NULL);
@@ -895,15 +1019,15 @@ VeaGdiLineTo(
 
     for (ULONG i = 0; i < ViewCount; i++)
     {
-        LONGLONG ViewX1 = (LONGLONG)Dc->OriginX + X1 - OriginsX[i];
-        LONGLONG ViewY1 = (LONGLONG)Dc->OriginY + Y1 - OriginsY[i];
-        LONGLONG ViewX2 = (LONGLONG)Dc->OriginX + X2 - OriginsX[i];
-        LONGLONG ViewY2 = (LONGLONG)Dc->OriginY + Y2 - OriginsY[i];
+        LONGLONG ViewX1 = (LONGLONG)Dc->OriginX + X1 - Batch->OriginsX[i];
+        LONGLONG ViewY1 = (LONGLONG)Dc->OriginY + Y1 - Batch->OriginsY[i];
+        LONGLONG ViewX2 = (LONGLONG)Dc->OriginX + X2 - Batch->OriginsX[i];
+        LONGLONG ViewY2 = (LONGLONG)Dc->OriginY + Y2 - Batch->OriginsY[i];
 
-        if (VeaGdiClipLine((LONG)Views[i].Width, (LONG)Views[i].Height,
+        if (VeaGdiClipLine((LONG)Batch->Views[i].Width, (LONG)Batch->Views[i].Height,
                            &ViewX1, &ViewY1, &ViewX2, &ViewY2))
         {
-            EngLineTo32(&Views[i], (LONG)ViewX1, (LONG)ViewY1, (LONG)ViewX2, (LONG)ViewY2, ColorARGB);
+            EngLineTo32(&Batch->Views[i], (LONG)ViewX1, (LONG)ViewY1, (LONG)ViewX2, (LONG)ViewY2, ColorARGB);
 
             LONG MinX = (LONG)((ViewX1 < ViewX2) ? ViewX1 : ViewX2);
             LONG MinY = (LONG)((ViewY1 < ViewY2) ? ViewY1 : ViewY2);
@@ -912,14 +1036,15 @@ VeaGdiLineTo(
 
             GdiAccumulateDirtyRect(
                 Dc,
-                OriginsX[i] + MinX,
-                OriginsY[i] + MinY,
-                OriginsX[i] + MaxX + 1,
-                OriginsY[i] + MaxY + 1
+                Batch->OriginsX[i] + MinX,
+                Batch->OriginsY[i] + MinY,
+                Batch->OriginsX[i] + MaxX + 1,
+                Batch->OriginsY[i] + MaxY + 1
             );
         }
     }
 
+    GdipReleaseSurfaceViews(Batch);
     return TRUE;
 }
 
@@ -931,9 +1056,6 @@ VeaGdiInvertRect(
 )
 {
     PGDI_DC_OBJECT Dc = VeaGdiGetDc(hdc);
-    VEAGDI_SURFACE Views[MAX_VISIBLE_CLIP_RECTS];
-    LONG OriginsX[MAX_VISIBLE_CLIP_RECTS];
-    LONG OriginsY[MAX_VISIBLE_CLIP_RECTS];
     RECT Rect;
 
     if (!Dc || !VeaGdiCopyFromCaller(&Rect, lprc, sizeof(Rect)))
@@ -946,9 +1068,8 @@ VeaGdiInvertRect(
         return FALSE;
     }
 
-    ULONG ViewCount = VeaGdiCreateSurfaceViews(
-        Dc, Views, OriginsX, OriginsY, MAX_VISIBLE_CLIP_RECTS
-    );
+    PGDI_SURFACE_VIEW_BATCH Batch = NULL;
+    ULONG ViewCount = GdipAcquireSurfaceViews(Dc, &Batch);
     if (ViewCount == 0)
     {
         return (Dc->hWnd != NULL);
@@ -958,18 +1079,20 @@ VeaGdiInvertRect(
     {
         LONG X, Y;
         ULONG Width, Height;
-        if (!VeaGdiMapRect(Dc, OriginsX[i], OriginsY[i], &Rect, &Views[i],
+        if (!VeaGdiMapRect(Dc, Batch->OriginsX[i], Batch->OriginsY[i], &Rect, &Batch->Views[i],
                            &X, &Y, &Width, &Height))
         {
+            GdipReleaseSurfaceViews(Batch);
             return FALSE;
         }
 
         if (Width != 0 && Height != 0)
         {
-            EngInvertRect32(&Views[i], X, Y, Width, Height);
+            EngInvertRect32(&Batch->Views[i], X, Y, Width, Height);
         }
     }
 
+    GdipReleaseSurfaceViews(Batch);
     return TRUE;
 }
 
@@ -984,9 +1107,6 @@ VeaGdiGradientFill(
 )
 {
     PGDI_DC_OBJECT Dc = VeaGdiGetDc(hdc);
-    VEAGDI_SURFACE Views[MAX_VISIBLE_CLIP_RECTS];
-    LONG OriginsX[MAX_VISIBLE_CLIP_RECTS];
-    LONG OriginsY[MAX_VISIBLE_CLIP_RECTS];
     RECT Rect;
 
     if (!Dc || !VeaGdiCopyFromCaller(&Rect, lprc, sizeof(Rect)))
@@ -999,9 +1119,8 @@ VeaGdiGradientFill(
         return FALSE;
     }
 
-    ULONG ViewCount = VeaGdiCreateSurfaceViews(
-        Dc, Views, OriginsX, OriginsY, MAX_VISIBLE_CLIP_RECTS
-    );
+    PGDI_SURFACE_VIEW_BATCH Batch = NULL;
+    ULONG ViewCount = GdipAcquireSurfaceViews(Dc, &Batch);
     if (ViewCount == 0)
     {
         return (Dc->hWnd != NULL);
@@ -1014,9 +1133,10 @@ VeaGdiGradientFill(
     {
         LONG X, Y;
         ULONG Width, Height;
-        if (!VeaGdiMapRect(Dc, OriginsX[i], OriginsY[i], &Rect, &Views[i],
+        if (!VeaGdiMapRect(Dc, Batch->OriginsX[i], Batch->OriginsY[i], &Rect, &Batch->Views[i],
                            &X, &Y, &Width, &Height))
         {
+            GdipReleaseSurfaceViews(Batch);
             return FALSE;
         }
 
@@ -1027,22 +1147,23 @@ VeaGdiGradientFill(
 
             if (Vertical && FullH > 1)
             {
-                LONG OffY = (OriginsY[i] + Y) - (Dc->OriginY + Rect.top);
+                LONG OffY = (Batch->OriginsY[i] + Y) - (Dc->OriginY + Rect.top);
                 SubStart = VeaGdiInterpolateColor(ColorStartARGB, ColorEndARGB, OffY, FullH - 1);
                 SubEnd   = VeaGdiInterpolateColor(ColorStartARGB, ColorEndARGB, OffY + (LONG)Height - 1, FullH - 1);
             }
             else if (!Vertical && FullW > 1)
             {
-                LONG OffX = (OriginsX[i] + X) - (Dc->OriginX + Rect.left);
+                LONG OffX = (Batch->OriginsX[i] + X) - (Dc->OriginX + Rect.left);
                 SubStart = VeaGdiInterpolateColor(ColorStartARGB, ColorEndARGB, OffX, FullW - 1);
                 SubEnd   = VeaGdiInterpolateColor(ColorStartARGB, ColorEndARGB, OffX + (LONG)Width - 1, FullW - 1);
             }
 
-            EngGradientFill32(&Views[i], X, Y, Width, Height,
+            EngGradientFill32(&Batch->Views[i], X, Y, Width, Height,
                               SubStart, SubEnd, Vertical);
         }
     }
 
+    GdipReleaseSurfaceViews(Batch);
     return TRUE;
 }
 
@@ -1120,9 +1241,6 @@ VeaGdiDrawGlyph(
 )
 {
     PGDI_DC_OBJECT Dc = VeaGdiGetDc(hdc);
-    VEAGDI_SURFACE Views[MAX_VISIBLE_CLIP_RECTS];
-    LONG OriginsX[MAX_VISIBLE_CLIP_RECTS];
-    LONG OriginsY[MAX_VISIBLE_CLIP_RECTS];
     UCHAR LocalGlyph[16];
 
     if (!Dc || !VeaGdiCopyFromCaller(LocalGlyph, GlyphBitmap, sizeof(LocalGlyph)))
@@ -1130,9 +1248,8 @@ VeaGdiDrawGlyph(
         return FALSE;
     }
 
-    ULONG ViewCount = VeaGdiCreateSurfaceViews(
-        Dc, Views, OriginsX, OriginsY, MAX_VISIBLE_CLIP_RECTS
-    );
+    PGDI_SURFACE_VIEW_BATCH Batch = NULL;
+    ULONG ViewCount = GdipAcquireSurfaceViews(Dc, &Batch);
     if (ViewCount == 0)
     {
         return (Dc->hWnd != NULL);
@@ -1140,19 +1257,20 @@ VeaGdiDrawGlyph(
 
     for (ULONG i = 0; i < ViewCount; i++)
     {
-        LONGLONG ViewX = (LONGLONG)Dc->OriginX + X - OriginsX[i];
-        LONGLONG ViewY = (LONGLONG)Dc->OriginY + Y - OriginsY[i];
+        LONGLONG ViewX = (LONGLONG)Dc->OriginX + X - Batch->OriginsX[i];
+        LONGLONG ViewY = (LONGLONG)Dc->OriginY + Y - Batch->OriginsY[i];
 
-        if (ViewX >= (LONGLONG)Views[i].Width || ViewY >= (LONGLONG)Views[i].Height ||
+        if (ViewX >= (LONGLONG)Batch->Views[i].Width || ViewY >= (LONGLONG)Batch->Views[i].Height ||
             ViewX + 8 <= 0 || ViewY + 16 <= 0)
         {
             continue;
         }
 
-        EngDrawGlyph8x16(&Views[i], (LONG)ViewX, (LONG)ViewY, LocalGlyph,
+        EngDrawGlyph8x16(&Batch->Views[i], (LONG)ViewX, (LONG)ViewY, LocalGlyph,
                          TextColorARGB, BkColorARGB, TransparentBk);
     }
 
+    GdipReleaseSurfaceViews(Batch);
     return TRUE;
 }
 

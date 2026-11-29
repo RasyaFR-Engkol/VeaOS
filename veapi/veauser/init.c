@@ -25,6 +25,8 @@ UserInitialize(VOID)
 
     UserSubsystemInitialized = TRUE;
 
+    GdipInitializeLookasideLists();
+
     Status = InitVideo();
     if (!VEA_SUCCESS(Status))
     {

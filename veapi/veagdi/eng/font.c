@@ -751,9 +751,6 @@ GdipDrawTextInternal(
 )
 {
     PGDI_DC_OBJECT Dc = VeaGdiGetDc(hdc);
-    VEAGDI_SURFACE Views[MAX_VISIBLE_CLIP_RECTS];
-    LONG OriginsX[MAX_VISIBLE_CLIP_RECTS];
-    LONG OriginsY[MAX_VISIBLE_CLIP_RECTS];
     CHAR LocalText[256];
     BOOLEAN IsUser = FromUser;
 
@@ -787,9 +784,8 @@ GdipDrawTextInternal(
     }
     _VEA_END
 
-    ULONG ViewCount = VeaGdiCreateSurfaceViews(
-        Dc, Views, OriginsX, OriginsY, MAX_VISIBLE_CLIP_RECTS
-    );
+    PGDI_SURFACE_VIEW_BATCH Batch = NULL;
+    ULONG ViewCount = GdipAcquireSurfaceViews(Dc, &Batch);
     if (ViewCount == 0)
     {
         return (Dc->hWnd != NULL);
@@ -824,17 +820,17 @@ GdipDrawTextInternal(
 
             for (ULONG v = 0; v < ViewCount; v++)
             {
-                LONGLONG ViewX = ScreenGlyphX - OriginsX[v];
-                LONGLONG ViewY = ScreenGlyphY - OriginsY[v];
+                LONGLONG ViewX = ScreenGlyphX - Batch->OriginsX[v];
+                LONGLONG ViewY = ScreenGlyphY - Batch->OriginsY[v];
 
-                if (ViewX >= (LONGLONG)Views[v].Width || ViewY >= (LONGLONG)Views[v].Height ||
+                if (ViewX >= (LONGLONG)Batch->Views[v].Width || ViewY >= (LONGLONG)Batch->Views[v].Height ||
                     ViewX + (LONGLONG)Glyph->Width <= 0 || ViewY + (LONGLONG)Glyph->Rows <= 0)
                 {
                     continue;
                 }
 
                 EngDrawGlyphAlpha8(
-                    &Views[v],
+                    &Batch->Views[v],
                     (LONG)ViewX,
                     (LONG)ViewY,
                     Glyph->Width,
@@ -857,6 +853,7 @@ GdipDrawTextInternal(
         PenX += Glyph->AdvanceX;
     }
 
+    GdipReleaseSurfaceViews(Batch);
     return TRUE;
 }
 

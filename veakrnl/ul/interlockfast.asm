@@ -1,12 +1,16 @@
 [BITS 32]
 section .text
 
+global ExInterlockedPopEntrySList
+global InterlockedPopEntrySList
 global @ExInterlockedPopEntrySList@8
 global @InterlockedPopEntrySList@4
 global _ExpInterlockedPopEntrySListResume
 global _ExpInterlockedPopEntrySListFault
 global _ExpInterlockedPopEntrySListEnd
 
+global ExInterlockedPushEntrySList
+global InterlockedPushEntrySList
 global @ExInterlockedPushEntrySList@12
 global @InterlockedPushEntrySList@8
 
@@ -16,6 +20,8 @@ global @InterlockedPushEntrySList@8
 ; EDX = Lock (Unused di lockless S-List)
 ; =========================================================================
 
+ExInterlockedPopEntrySList:
+InterlockedPopEntrySList:
 @ExInterlockedPopEntrySList@8:
 @InterlockedPopEntrySList@4:
 
@@ -32,7 +38,7 @@ _ExpInterlockedPopEntrySListResume:
 
     ; Check if list is empty (EAX == NULL)
     or eax, eax
-    jz ExpInterlockedPopEntrySListEmpty ; <-- Ganti ke label non-local
+    jz ExpInterlockedPopEntrySListEmpty
 
     ; Copy Sequence/Depth and decrement Depth (-1)
     lea ecx, [edx - 1]
@@ -43,7 +49,7 @@ _ExpInterlockedPopEntrySListEnd:
     lock cmpxchg8b [ebp]        ; Atomic Compare & Swap 64-bit
     jnz _ExpInterlockedPopEntrySListResume
 
-ExpInterlockedPopEntrySListEmpty: ; <-- Ganti ke label non-local (tanpa titik)
+ExpInterlockedPopEntrySListEmpty:
     pop ebp
     pop ebx
     ret
@@ -55,10 +61,12 @@ ExpInterlockedPopEntrySListEmpty: ; <-- Ganti ke label non-local (tanpa titik)
 ; )
 ; ECX = ListHead, EDX = ListEntry
 ; =========================================================================
+ExInterlockedPushEntrySList:
 @ExInterlockedPushEntrySList@12:
     ; ExInterlocked punya 3 argumen (Lock di stack). Pop 4 byte untuk buang parameter Lock.
     pop dword [esp]
 
+InterlockedPushEntrySList:
 @InterlockedPushEntrySList@8:
 
     ; Save non-volatile registers
