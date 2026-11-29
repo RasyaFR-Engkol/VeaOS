@@ -427,10 +427,6 @@ DefWindowProcA(
             DestroyWindow(hWnd);
             return 0;
 
-        case WM_DESTROY:
-            PostQuitMessage(0);
-            return 0;
-
         case WM_CTLCOLORSTATIC:
         {
             HBRUSH hBrush = (HBRUSH)(ULONG_PTR)GetClassLongA(hWnd, GCL_HBRBACKGROUND);
@@ -491,6 +487,13 @@ DefWindowProcA(
             {
                 UserDefTrackCaptionButton(hWnd, wParam);
             }
+            return 0;
+        }
+
+        case WM_CANCELMODE:
+        {
+            ReleaseCapture();
+            VeaUserSetCaptionButtonState(hWnd, CAPTION_BTN_NONE, CAPTION_BTN_NONE);
             return 0;
         }
 

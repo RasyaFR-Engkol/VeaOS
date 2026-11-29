@@ -387,4 +387,31 @@ BOOL WINAPI DeregisterShellHookWindow(IN HWND hWnd)
     return VeaUserDeregisterShellHookWindow(hWnd) ? TRUE : FALSE;
 }
 
+BOOL
+WINAPI
+UpdateWindow(IN HWND hWnd)
+{
+    if (hWnd == NULL)
+    {
+        return FALSE;
+    }
+
+    return VeaUserUpdateWindow(hWnd) ? TRUE : FALSE;
+}
+
+BOOL
+WINAPI
+EnableWindow(
+    IN HWND hWnd,
+    IN BOOLEAN bEnable
+)
+{
+    if (hWnd == NULL)
+    {
+        return FALSE;
+    }
+
+    return VeaUserEnableWindow(hWnd, bEnable ? TRUE : FALSE) ? TRUE: FALSE;
+}
+
 /* EOF */
