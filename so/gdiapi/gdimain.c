@@ -194,6 +194,41 @@ PtInRect(
             pt.y <  lprc->bottom) ? TRUE : FALSE;
 }
 
+ULONG
+WINAPI
+SetPixel(
+    IN HDC   hdc,
+    IN INT   X,
+    IN INT   Y,
+    IN ULONG crColor
+)
+{
+    if (!hdc)
+    {
+        return 0xFFFFFFFF;
+    }
+
+    ULONG Argb = ((crColor & 0xFF000000) == 0) ? (0xFF000000 | crColor) : crColor;
+    ULONG Result = VeaGdiSetPixel(hdc, X, Y, Argb);
+    return (Result != 0) ? Result : 0xFFFFFFFF;
+}
+
+ULONG
+WINAPI
+GetPixel(
+    IN HDC hdc,
+    IN INT X,
+    IN INT Y
+)
+{
+    if (!hdc)
+    {
+        return 0xFFFFFFFF;
+    }
+
+    return VeaGdiGetPixel(hdc, X, Y);
+}
+
 BOOL
 WINAPI
 DllMain(
