@@ -123,7 +123,7 @@ _main(
     if (!VEA_SUCCESS(Status))
     {
         KdPrintf("[SMSS] Failed to create Namespace: 0x%08X\n", Status);
-        while (1);
+        return Status;
     }
 
     Status = VzInitializeKey(VK_INIT_BOOT_SM);
@@ -136,7 +136,7 @@ _main(
     if (!VEA_SUCCESS(Status))
     {
         KdPrintf("[SMSS] Step 2 GAGAL: 0x%08X\n", Status);
-        while (1);
+        return Status;
     }
 
     Status = SmpInitializeKnownDlls();
@@ -149,7 +149,7 @@ _main(
     if (!VEA_SUCCESS(Status))
     {
         KdPrintf("[SMSS] Step 3 failed: 0x%x\n", Status);
-        while (1);
+        return Status;
     }
 
     Status = VzCreateEvent(
@@ -162,7 +162,7 @@ _main(
     if (!VEA_SUCCESS(Status))
     {
         KdPrintf("[SMSS] Step 3.5 failed: 0x%08X\n\r", Status);
-        goto ExecuteLoop;
+        return Status;
     }
 
     Status = SmpStartSubsystem(
@@ -177,6 +177,7 @@ _main(
     if (!VEA_SUCCESS(Status))
     {
         KdPrintf("[SMSS] Step 4 failed: 0x%08X\n\r", Status);
+        return Status;
     }
     
     KdPrintf("[SMSS] Boot sesi awal selesai! Memasuki mode standby...\n\r");

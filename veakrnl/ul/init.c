@@ -1,9 +1,23 @@
 #include <veakrnl.h>
 
+/* VARIABLE ***************************************************************/
+
+typedef struct _INIT_BUFFER
+{
+    CHAR DebugBuffer[256];
+    CHAR VersionBuffer[256];
+    CHAR BootlogHeader[256];
+    CHAR VersionNumber[24];
+    RTL_USER_PROCESS_INFORMATION ProcessInfo;
+    CHAR RegistryBuffer[256];
+} INIT_BUFFER, *PINIT_BUFFER;
+
 UCHAR UlpInitializationPhase = 0;
 static CHAR VeaSystemRootBuffer[256] = "D1P1:/VeaOS";
 static CHAR VeaInitialUserProcessBuffer[256] = "/SystemRoot/smss.elf";
 extern BOOLEAN BvVideoDriverInstalled;
+
+/* PUBLIC *****************************************************************/
 
 BOOLEAN
 VEAPI
@@ -127,9 +141,13 @@ UlpCreateSystemRootLink(
     return STATUS_SUCCESS;
 }
 
-VEASTATUS
+VOID
 VEAPI
-UlpLoadInitialProcess(VOID)
+UlpLoadInitialProcess(
+    IN  PINIT_BUFFER                  InitBuffer,
+    OUT PRTL_USER_PROCESS_PARAMETERS *ProcessParameters,
+    OUT PCHAR                        *ProcessEnvironment
+)
 {
     VEASTATUS Status;
     ULONG ParamsSize;
@@ -144,9 +162,9 @@ UlpLoadInitialProcess(VOID)
     ULONG CmdLineLen;
     PRTL_USER_PROCESS_PARAMETERS ProcessParams = NULL;
     PCHAR EnvironmentPtr = NULL;
-    RTL_USER_PROCESS_INFORMATION ProcessInfo;
     ANSI_STRING SmssName;
 
+    /* 1. Alokasi Process Parameters */
     ParamsSize = sizeof(RTL_USER_PROCESS_PARAMETERS) + (256 * 4);
     ProcessParams = (PRTL_USER_PROCESS_PARAMETERS)UlAllocatePoolWithTag(
         NonPagedPool,
@@ -165,13 +183,13 @@ UlpLoadInitialProcess(VOID)
     ProcessParams->Flags         = RTL_USER_PROCESS_PARAMETERS_NORMALIZED |
                                    RTL_USER_PROCESS_PARAMETERS_RESERVE_1MB;
 
+    /* 2. Alokasi Environment Block */
     EnvSize = PAGE_SIZE;
     EnvironmentPtr = (PCHAR)UlAllocatePoolWithTag(
         NonPagedPool,
         EnvSize,
         'vnEU'
     );
-
     if (!EnvironmentPtr)
     {
         UlFreePool(ProcessParams);
@@ -182,6 +200,7 @@ UlpLoadInitialProcess(VOID)
     RtlZeroMemory(EnvironmentPtr, EnvSize);
     ProcessParams->Environment = EnvironmentPtr;
 
+    /* 3. Isi CurrentDirectory & DllPath */
     SystemRootLen = 0;
     while (VeaSystemRootBuffer[SystemRootLen] != '\0' && SystemRootLen < (256 - 1))
     {
@@ -203,6 +222,7 @@ UlpLoadInitialProcess(VOID)
     ProcessParams->DllPath.Length = (USHORT)(SystemRootLen + 15);
     p[ProcessParams->DllPath.Length] = '\0';
 
+    /* 4. Validasi & Parsing ImagePathName + CommandLine */
     if (VeaInitialUserProcessBuffer[0] == '\0')
     {
         UlFreePool(EnvironmentPtr);
@@ -237,6 +257,7 @@ UlpLoadInitialProcess(VOID)
     RtlCopyMemory(p, VeaInitialUserProcessBuffer, CmdLineLen);
     p[CmdLineLen] = '\0';
 
+    /* 5. Susun Environment Variables (Path, SystemDrive, SystemRoot) */
     EnvCursor = EnvironmentPtr;
 
     RtlCopyMemory(EnvCursor, "Path=", 5);
@@ -253,7 +274,7 @@ UlpLoadInitialProcess(VOID)
 
     if (*ColonPos == ':')
     {
-        SystemDriveLen = (ULONG)(ColonPos - VeaSystemRootBuffer) + 1; /* Termasuk ':' */
+        SystemDriveLen = (ULONG)(ColonPos - VeaSystemRootBuffer) + 1;
         RtlCopyMemory(EnvCursor, "SystemDrive=", 12);
         EnvCursor += 12;
         RtlCopyMemory(EnvCursor, VeaSystemRootBuffer, SystemDriveLen);
@@ -269,9 +290,10 @@ UlpLoadInitialProcess(VOID)
 
     *EnvCursor++ = '\0';
 
+    /* 6. Buat Proses Awal langsung ke InitBuffer->ProcessInfo */
     SmssName = ProcessParams->ImagePathName;
-    RtlZeroMemory(&ProcessInfo, sizeof(RTL_USER_PROCESS_INFORMATION));
-    ProcessInfo.Size = sizeof(RTL_USER_PROCESS_INFORMATION);
+    RtlZeroMemory(&InitBuffer->ProcessInfo, sizeof(RTL_USER_PROCESS_INFORMATION));
+    InitBuffer->ProcessInfo.Size = sizeof(RTL_USER_PROCESS_INFORMATION);
 
     Status = RtlCreateUserProcess(
         &SmssName,
@@ -283,47 +305,38 @@ UlpLoadInitialProcess(VOID)
         FALSE,
         NULL,
         NULL,
-        &ProcessInfo
+        &InitBuffer->ProcessInfo
     );
-
-    UlFreePool(EnvironmentPtr);
-    UlFreePool(ProcessParams);
 
     if (!VEA_SUCCESS(Status))
     {
+        UlFreePool(EnvironmentPtr);
+        UlFreePool(ProcessParams);
         DPRINT("[UL/INIT] Unable to create Session Manager: 0x%08X\n", Status);
         KsBugCheckEx(SESSION3_INITIALIZATION_FAILED, Status, 0, 0, 0);
     }
 
     DPRINT("[UL/INIT] SMSS Created! PID=%p, TID=%p, EntryPoint=%p\n",
-           ProcessInfo.ClientId.UniqueProcess,
-           ProcessInfo.ClientId.UniqueThread,
-           ProcessInfo.ImageInformation.TransferAddress);
+           InitBuffer->ProcessInfo.ClientId.UniqueProcess,
+           InitBuffer->ProcessInfo.ClientId.UniqueThread,
+           InitBuffer->ProcessInfo.ImageInformation.TransferAddress);
 
-    Status = VzResumeThread(ProcessInfo.ThreadHandle, NULL);
-    if (!VEA_SUCCESS(Status))
-    {
-        DPRINT("[UL/INIT] Unable to resume Session Manager: 0x%08X\n", Status);
-        VzTerminateProcess(ProcessInfo.ProcessHandle, Status);
-        VzClose(ProcessInfo.ThreadHandle);
-        VzClose(ProcessInfo.ProcessHandle);
-        KsBugCheckEx(SESSION4_INITIALIZATION_FAILED, Status, 0, 0, 0);
-    }
-
-    VzClose(ProcessInfo.ThreadHandle);
-    VzClose(ProcessInfo.ProcessHandle);
-
-    return STATUS_SUCCESS;
+    /* Serahkan kepemilikan buffer ke pemanggil (Phase 1 Init) */
+    *ProcessParameters  = ProcessParams;
+    *ProcessEnvironment = EnvironmentPtr;
 }
 
 VOID
 VEAPI
 UlPhase1(VOID)
 {
-    PCHAR Buffer;
     BOOLEAN MiniVeaMode = FALSE, DebugMode = FALSE, VerboseDebugMode = FALSE;
     BOOLEAN TextBootMode = FALSE;
     PSTR BootArg = KsLoaderBlock->VeaBootArgument;
+    PINIT_BUFFER InitBuffer;
+    PRTL_USER_PROCESS_PARAMETERS ProcessParameters = NULL;
+    PCHAR ProcessEnvironment = NULL;
+    LARGE_INTEGER Timeout;
     VEASTATUS Status;
 
     KdPrintf("PHASE1\n\r");
@@ -331,16 +344,13 @@ UlPhase1(VOID)
     //
     // Notify Ulp
     //
+
     UlpInitializationPhase = 1;
 
-    //
-    // TODO: Buffer on NT is not actually PUCHAR Buffer. But instead, it is struct BUFFER_INIT
-    //       and we need to change it later.
-    //
-    Buffer = (PCHAR)UlAllocatePoolWithTag(NonPagedPool, 0x2000, 'Ex1o');
-    if(!Buffer)
+    InitBuffer = (PINIT_BUFFER)UlAllocatePoolWithTag(NonPagedPool, sizeof(INIT_BUFFER), 'Ex1o');
+    if(!InitBuffer)
     {
-        KsBugCheckEx(PHASE1_INITIALIZATION_FAILED, 0x1, (ULONG_PTR)Buffer, 0, 0);
+        KsBugCheckEx(PHASE1_INITIALIZATION_FAILED, 0x1, (ULONG_PTR)InitBuffer, 0, 0);
     }
 
     if(!KsLoaderBlock)
@@ -577,11 +587,11 @@ UlPhase1(VOID)
         DONE 4. and then call FinalizeBootLogo
         5. Allow Inbv to display string
         DONE 6. call ExpLoadInitialProcess to load initial process and then wait for 5 seconds
-        7. if Session terminated, bugcheck SESSION5_INITIALIZATION_FAILED
-        8. Close that Process Handle
-        9. Free virtual memory of Environment PVOID and Initial process parameter
-        10. Increase UlpInitializtaionPhase to Phase2
-        11. Free InitBuffer
+        DONE 7. if Session terminated, bugcheck SESSION5_INITIALIZATION_FAILED
+        DONE 8. Close that Process Handle
+        DONE 9. Free virtual memory of Environment PVOID and Initial process parameter
+        DONE 10. Increase UlpInitializtaionPhase to Phase2
+        DONE 11. Free InitBuffer
     
     */
 
@@ -598,7 +608,38 @@ UlPhase1(VOID)
 
     ObDumpObjectTree();
 
-    UlpLoadInitialProcess();
+    // 
+    // Load initial process, resume it, and then wait for 5 seconds...
+    //
+
+    UlpLoadInitialProcess(InitBuffer, &ProcessParameters, &ProcessEnvironment);
+
+    UlFreePool(ProcessParameters);
+    UlFreePool(ProcessEnvironment);
+    
+    Status = VzResumeThread(InitBuffer->ProcessInfo.ThreadHandle, NULL);
+    if (!VEA_SUCCESS(Status))
+    {
+        DPRINT("[UL/INIT] Unable to resume Session Manager: 0x%08X\n", Status);
+        VzTerminateProcess(InitBuffer->ProcessInfo.ProcessHandle, Status);
+        VzClose(InitBuffer->ProcessInfo.ThreadHandle);
+        VzClose(InitBuffer->ProcessInfo.ProcessHandle);
+        KsBugCheckEx(SESSION4_INITIALIZATION_FAILED, Status, 0, 0, 0);
+    }
+
+    Timeout.QuadPart = -5 * 1000 * 1000 * 10;
+    Status = VzWaitForSingleObject(InitBuffer->ProcessInfo.ProcessHandle, FALSE, &Timeout);
+    if (Status == STATUS_SUCCESS)
+    {
+        DPRINT("[UL/INIT] Session Manager terminated unexpectedly!\n");
+        VzClose(InitBuffer->ProcessInfo.ThreadHandle);
+        VzClose(InitBuffer->ProcessInfo.ProcessHandle);
+        KsBugCheckEx(SESSION5_INITIALIZATION_FAILED, STATUS_UNSUCCESSFUL, 0, 0, 0);
+    }
+
+    VzClose(InitBuffer->ProcessInfo.ThreadHandle);
+    VzClose(InitBuffer->ProcessInfo.ProcessHandle);
+    UlFreePool(InitBuffer);
 
     UlpInitializationPhase++;
 
