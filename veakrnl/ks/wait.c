@@ -15,6 +15,13 @@
  * REVISION   : Creating file wait.c
  * --------------------------------------------------------------------- */
 
+/* PRIVATE ****************************************************************/
+
+typedef struct _KSI_WAIT_TIMER_CTX {
+    PKTHREAD         Thread;
+    volatile BOOLEAN Expired;
+} KSI_WAIT_TIMER_CTX, *PKSI_WAIT_TIMER_CTX;
+
 #define KsiIsNotificationObject(Header) \
     ((Header)->Type == EventNotificationObject || \
      (Header)->Type == ProcessObject || \
@@ -208,6 +215,82 @@ KsiSatisfyThreadWait(
     PtWakeThread(Thread);
 }
 
+static VOID
+VEAPI
+KsiWaitTimeoutDpcRoutine(
+    IN PKDPC Dpc,
+    IN PVOID DeferredContext,
+    IN PVOID SystemArgument1,
+    IN PVOID SystemArgument2
+)
+{
+    PKSI_WAIT_TIMER_CTX TimerCtx = (PKSI_WAIT_TIMER_CTX)DeferredContext;
+    KIRQL OldIrql;
+
+    UNREFERENCED_PARAMETER(Dpc);
+    UNREFERENCED_PARAMETER(SystemArgument1);
+    UNREFERENCED_PARAMETER(SystemArgument2);
+
+    if (!TimerCtx || !TimerCtx->Thread)
+    {
+        return;
+    }
+
+    OldIrql = KsAcquireDispatcherLock();
+    TimerCtx->Expired = TRUE;
+
+    if (TimerCtx->Thread->State == Waiting &&
+        TimerCtx->Thread->WaitStatus == STATUS_PENDING)
+    {
+        KsiRemoveThreadWaitBlocks(TimerCtx->Thread);
+        TimerCtx->Thread->WaitStatus = STATUS_TIMEOUT;
+        PtWakeThread(TimerCtx->Thread);
+    }
+
+    KsReleaseDispatcherLock(OldIrql);
+}
+
+static BOOLEAN
+KsiIsSingleObjectSignaled(
+    IN PKTHREAD Thread,
+    IN PDISPATCHER_HEADER Header
+)
+{
+    if (Header->Type == MutantObject)
+    {
+        PKMUTANT Mutant = (PKMUTANT)Header;
+        return (Header->SignalState > 0 || Mutant->OwnerThread == Thread);
+    }
+
+    return (Header->SignalState > 0);
+}
+
+static VOID
+KsiSatisfySingleObject(
+    IN PKTHREAD Thread,
+    IN PDISPATCHER_HEADER Header
+)
+{
+    if (Header->Type == MutantObject)
+    {
+        PKMUTANT Mutant = (PKMUTANT)Header;
+        Header->SignalState--;
+        if (Header->SignalState == 0)
+        {
+            Mutant->OwnerThread = Thread;
+            InsertTailList(&Thread->MutantListHead, &Mutant->MutantListEntry);
+        }
+        return;
+    }
+
+    if (!KsiIsNotificationObject(Header))
+    {
+        Header->SignalState--;
+    }
+}
+
+/* PUBLIC *****************************************************************/
+
 VOID
 VEAPI
 KsWaitTest(
@@ -249,17 +332,178 @@ KsWaitTest(
 
 VEASTATUS
 VEAPI
-KsWaitForSingleObject(
-  IN PVOID Object
+KsWaitForSingleObject2(
+    IN PVOID Object,
+    IN KWAIT_REASON WaitReason,
+    IN KPROCESSOR_MODE WaitMode,
+    IN BOOLEAN Alertable,
+    IN PLARGE_INTEGER Timeout OPTIONAL
 )
 {
-    PVOID Objects[1];
+    PKTHREAD CurrentThread;
+    PDISPATCHER_HEADER Header;
+    PKWAIT_BLOCK WaitBlock;
+    KSI_WAIT_TIMER_CTX TimerCtx;
+    BOOLEAN TimerArmed = FALSE;
+    BOOLEAN IsZeroTimeout = FALSE;
+    KIRQL OldIrql;
+    KIRQL WaitIrql;
+    VEASTATUS WaitStatus;
+
+    UNREFERENCED_PARAMETER(WaitReason);
 
     if (Object == NULL)
+    {
         return STATUS_INVALID_PARAMETER;
+    }
 
-    Objects[0] = Object;
-    return KsWaitForMultipleObjects(1, Objects, WaitAny);
+    CurrentThread = PtGetCurrentThread();
+    if (CurrentThread == NULL)
+    {
+        return STATUS_INVALID_PARAMETER;
+    }
+
+    Header = (PDISPATCHER_HEADER)Object;
+    WaitIrql = KeGetCurrentIrql();
+
+    if (Timeout != NULL)
+    {
+        if (Timeout->QuadPart == 0)
+        {
+            IsZeroTimeout = TRUE;
+        }
+        else
+        {
+            /* Pasang timer di luar DispatcherLock untuk mencegah lock inversion */
+            TimerCtx.Thread = CurrentThread;
+            TimerCtx.Expired = FALSE;
+            KsInitializeDpc(&CurrentThread->TimerDpc, KsiWaitTimeoutDpcRoutine, &TimerCtx);
+            KsSetTimer(&CurrentThread->Timer, *Timeout, 0, &CurrentThread->TimerDpc);
+            TimerArmed = TRUE;
+        }
+    }
+
+    if (CurrentThread->WaitNext)
+    {
+        OldIrql = CurrentThread->WaitIrql;
+        WaitIrql = OldIrql;
+        CurrentThread->WaitNext = FALSE;
+        CurrentThread->WaitIrql = PASSIVE_LEVEL;
+    }
+    else
+    {
+        OldIrql = KsAcquireDispatcherLock();
+    }
+
+    for (;;)
+    {
+        /* 1. Fast path: objek sudah signaled (atau mutant milik thread ini) */
+        if (KsiIsSingleObjectSignaled(CurrentThread, Header))
+        {
+            KsiSatisfySingleObject(CurrentThread, Header);
+            KsReleaseDispatcherLock(OldIrql);
+            WaitStatus = STATUS_SUCCESS;
+            goto CleanupTimer;
+        }
+
+        /* 2. Non-blocking poll (Timeout == 0) langsung return tanpa tidur */
+        if (IsZeroTimeout)
+        {
+            KsReleaseDispatcherLock(OldIrql);
+            WaitStatus = STATUS_TIMEOUT;
+            goto CleanupTimer;
+        }
+
+        /* 3. Timer keburu expired sebelum thread sempat tidur */
+        if (TimerArmed && TimerCtx.Expired)
+        {
+            KsReleaseDispatcherLock(OldIrql);
+            WaitStatus = STATUS_TIMEOUT;
+            goto CleanupTimer;
+        }
+
+        /* 4. Cek pending User APC jika wait bersifat Alertable di UserMode */
+        if (Alertable && WaitMode == UserMode && CurrentThread->ApcState.UserApcPending)
+        {
+            KsReleaseDispatcherLock(OldIrql);
+            WaitStatus = STATUS_USER_APC;
+            goto CleanupTimer;
+        }
+
+        /* 5. Daftarkan WaitBlock[0] ke WaitListHead objek dan tidurkan thread */
+        WaitBlock = &CurrentThread->WaitBlock[0];
+        InitializeListHead(&WaitBlock->WaitListEntry);
+        WaitBlock->Thread = CurrentThread;
+        WaitBlock->Object = Object;
+        WaitBlock->WaitResult = NULL;
+        WaitBlock->WaitType = (UCHAR)WaitAny;
+        InsertTailList(&Header->WaitListHead, &WaitBlock->WaitListEntry);
+
+        CurrentThread->WaitBlockList = WaitBlock;
+        CurrentThread->WaitType = (UCHAR)WaitAny;
+        CurrentThread->WaitMode = WaitMode;
+        CurrentThread->Alertable = Alertable;
+        CurrentThread->WaitStatus = STATUS_PENDING;
+        CurrentThread->WaitIrql = OldIrql;
+        CurrentThread->State = Waiting;
+
+        PtSwapThread(CurrentThread, KeGetCurrentPrcb());
+
+        WaitStatus = (VEASTATUS)CurrentThread->WaitStatus;
+
+        OldIrql = KsAcquireDispatcherLock();
+        KsiRemoveThreadWaitBlocks(CurrentThread);
+
+        /* Jika terbangun karena Kernel APC, ulangi loop sambil tetap memakai timer aktif */
+        if (WaitStatus == STATUS_KERNEL_APC)
+        {
+            KsReleaseDispatcherLock(OldIrql);
+            OldIrql = KsAcquireDispatcherLock();
+            continue;
+        }
+
+        KsReleaseDispatcherLock(OldIrql);
+        break;
+    }
+
+CleanupTimer:
+    if (TimerArmed)
+    {
+        if (!KsCancelTimer(&CurrentThread->Timer))
+        {
+            /* Timer sudah sempat fire; tunggu DPC selesai agar TimerCtx di stack aman */
+            while (!TimerCtx.Expired)
+            {
+                __YieldProcessor();
+            }
+        }
+    }
+
+    if (KeGetCurrentIrql() > WaitIrql)
+    {
+        KeLowerIrql(WaitIrql);
+    }
+    else if (KeGetCurrentIrql() < WaitIrql)
+    {
+        KeRaiseIrql(WaitIrql);
+    }
+
+    return WaitStatus;
+}
+
+VEASTATUS
+VEAPI
+KsWaitForSingleObject(
+    IN PVOID Object
+)
+{
+    return KsWaitForSingleObject2(
+        Object,
+        WrExecutive,
+        KernelMode,
+        FALSE,
+        NULL
+    );
 }
 
 VOID
@@ -340,21 +584,57 @@ VeaWaitForSingleObject(
 {
     PVOID WaitObject = NULL;
     VEASTATUS Status;
+    KPROCESSOR_MODE PreviousMode = KeGetPreviousMode();
+    LARGE_INTEGER LocalTimeout;
+    PLARGE_INTEGER CapturedTimeout = NULL;
 
-    if (Alertable || Timeout != NULL)
-        return STATUS_NOT_IMPLEMENTED;
+    if (Timeout != NULL)
+    {
+        if (PreviousMode == UserMode)
+        {
+            if ((ULONG_PTR)Timeout >= (ULONG_PTR)MM_HIGHEST_USER_ADDRESS ||
+                ((ULONG_PTR)Timeout + sizeof(LARGE_INTEGER)) > (ULONG_PTR)MM_HIGHEST_USER_ADDRESS)
+            {
+                return STATUS_ACCESS_VIOLATION;
+            }
+
+            _VEA_TRY
+            {
+                LocalTimeout = *Timeout;
+            }
+            _VEA_EXCEPT(VEA_EXCEPTION_EXECUTE_HANDLER)
+            {
+                return STATUS_ACCESS_VIOLATION;
+            }
+            _VEA_END;
+
+            CapturedTimeout = &LocalTimeout;
+        }
+        else
+        {
+            CapturedTimeout = Timeout;
+        }
+    }
 
     Status = KsiReferenceWaitObjectByHandle(
         Handle,
-        KeGetPreviousMode(),
+        PreviousMode,
         &WaitObject
     );
     if (!VEA_SUCCESS(Status))
+    {
         return Status;
+    }
 
-    Status = KsWaitForSingleObject(WaitObject);
+    Status = KsWaitForSingleObject2(
+        WaitObject,
+        WrExecutive,
+        PreviousMode,
+        Alertable,
+        CapturedTimeout
+    );
+
     ObDereferenceObject(WaitObject);
-
     return Status;
 }
 
