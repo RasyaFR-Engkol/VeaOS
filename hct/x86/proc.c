@@ -42,3 +42,11 @@ HctpSetupProcessorIdentity(ULONG ProcessorNumber)
     // Nothing. there is nothing
     return;
 }
+
+VOID
+VEAPI
+HctProcessorIdle(VOID)
+{
+    __Start();
+    __Halt();
+}

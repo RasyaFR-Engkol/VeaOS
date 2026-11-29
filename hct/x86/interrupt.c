@@ -36,6 +36,24 @@ HctRequestSoftwareInterrupt(IN KIRQL Irql)
     ApicRequestSoftwareInterrupt(TargetVector);
 }
 
+VOID
+VEAPI
+HctClearSoftwareInterrupt(IN KIRQL Irql)
+{
+    if (Irql >= CLOCK_LEVEL)
+    {
+        KdPrintf("HCT: Cannot clear software interrupt for hardware IRQL >= CLOCK_LEVEL (%u)\n\r", Irql);
+        return;
+    }
+
+    /*
+     * LAPIC IRR bersifat read-only sehingga Self-IPI tidak bisa dibatalkan
+     * di hardware. Jika IPI masih pending, ISR vektornya akan tetap aman
+     * karena DPC/APC queue sudah dikosongkan lebih dulu oleh idle loop.
+     */
+    UNREFERENCED_PARAMETER(Irql);
+}
+
 /* IRQL Interrupt Handler*/
 VOID
 VEAPI
