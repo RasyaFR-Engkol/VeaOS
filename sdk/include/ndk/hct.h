@@ -246,3 +246,13 @@ HctConnectMessageInterrupt(
     IN KIRQL Irql,
     OUT PKINTERRUPT_MESSAGE Message
 );
+
+VOID
+VEAPI
+HctProcessorIdle(VOID);
+
+VOID
+VEAPI
+HctClearSoftwareInterrupt(IN KIRQL Irql);
+
+/* EOF */

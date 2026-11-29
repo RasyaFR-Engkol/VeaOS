@@ -602,4 +602,11 @@ MmDeleteProcessAddressSpace(
     IN PEPROCESS Process
 );
 
+PVOID
+VEAPI
+KsSwitchKernelStack(
+    IN PVOID StackBase,
+    IN PVOID StackLimit
+);
+
 /* EOF */

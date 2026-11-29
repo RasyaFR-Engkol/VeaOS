@@ -614,6 +614,54 @@ BOOL WINAPI SetTaskmanWindow(IN HWND hWnd);
 BOOL WINAPI RegisterShellHookWindow(IN HWND hWnd);
 BOOL WINAPI DeregisterShellHookWindow(IN HWND hWnd);
 
+/* MessageBox Flags (Buttons) */
+#define MB_OK                       0x00000000L
+#define MB_OKCANCEL                 0x00000001L
+#define MB_ABORTRETRYIGNORE         0x00000002L
+#define MB_YESNOCANCEL              0x00000003L
+#define MB_YESNO                    0x00000004L
+#define MB_RETRYCANCEL              0x00000005L
+#define MB_TYPEMASK                 0x0000000FL
+
+/* MessageBox Flags (Icons) */
+#define MB_ICONHAND                 0x00000010L
+#define MB_ICONQUESTION             0x00000020L
+#define MB_ICONEXCLAMATION          0x00000030L
+#define MB_ICONASTERISK             0x00000040L
+#define MB_ICONERROR                MB_ICONHAND
+#define MB_ICONSTOP                 MB_ICONHAND
+#define MB_ICONWARNING              MB_ICONEXCLAMATION
+#define MB_ICONINFORMATION          MB_ICONASTERISK
+#define MB_ICONMASK                 0x000000F0L
+
+/* MessageBox Return Values / Dialog Control IDs */
+#define IDOK                        1
+#define IDCANCEL                    2
+#define IDABORT                     3
+#define IDRETRY                     4
+#define IDIGNORE                    5
+#define IDYES                       6
+#define IDNO                        7
+
+INT
+MessageBoxA(
+    HWND hWnd,
+    PSTR lpText,
+    PSTR lpCaption,
+    UINT uType
+);
+
+BOOL
+WINAPI
+EnableWindow(
+    IN HWND hWnd,
+    IN BOOLEAN bEnable
+);
+
+BOOL
+WINAPI
+UpdateWindow(IN HWND hWnd);
+
 #ifdef __cplusplus
 }
 #endif

@@ -569,4 +569,17 @@ VeaUserDeregisterShellHookWindow(
     IN HWND hWnd
 );
 
+BOOLEAN
+VEAPI
+VeaUserEnableWindow(
+    IN HWND    hWnd,
+    IN BOOLEAN bEnable
+);
+
+BOOLEAN
+VEAPI
+VeaUserUpdateWindow(
+    IN HWND hWnd
+);
+
 /* EOF */

@@ -127,4 +127,25 @@ PtInRect(
     IN POINT       pt
 );
 
+#define GetRValue(rgb) ((BYTE)((rgb) & 0xFF))
+#define GetGValue(rgb) ((BYTE)(((rgb) >> 8) & 0xFF))
+#define GetBValue(rgb) ((BYTE)(((rgb) >> 16) & 0xFF))
+
+ULONG
+WINAPI
+GetPixel(
+    IN HDC hdc,
+    IN INT X,
+    IN INT Y
+);
+
+ULONG
+WINAPI
+SetPixel(
+    IN HDC   hdc,
+    IN INT   X,
+    IN INT   Y,
+    IN ULONG crColor
+);
+
 /* EOF */

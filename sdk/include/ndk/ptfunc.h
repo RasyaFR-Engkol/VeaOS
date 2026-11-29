@@ -308,4 +308,14 @@ VeaOpenProcess(
     IN PCLIENT_ID ClientId OPTIONAL
 );
 
+BOOLEAN
+VEAPI
+PtHasReadyThreads(VOID);
+
+VEASTATUS
+VEAPI
+PtpConvertToGuiThread(
+    OUT PVOID *OutOldStackBase OPTIONAL
+);
+
 /* EOF */

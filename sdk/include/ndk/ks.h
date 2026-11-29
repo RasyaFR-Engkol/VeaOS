@@ -613,6 +613,16 @@ KsWaitForSingleObject(
 
 VEASTATUS
 VEAPI
+KsWaitForSingleObject2(
+    IN PVOID Object,
+    IN KWAIT_REASON WaitReason,
+    IN KPROCESSOR_MODE WaitMode,
+    IN BOOLEAN Alertable,
+    IN PLARGE_INTEGER Timeout OPTIONAL
+);
+
+VEASTATUS
+VEAPI
 KsWaitForMultipleObjects(
     IN ULONG ObjectCount,
     IN PVOID *Objects,

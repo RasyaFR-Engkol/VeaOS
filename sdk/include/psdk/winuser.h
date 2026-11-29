@@ -66,10 +66,12 @@ typedef LRESULT (CALLBACK *WNDPROC)(
 #define WM_ACTIVATE             0x0006
 #define WM_SETFOCUS             0x0007
 #define WM_KILLFOCUS            0x0008
+#define WM_ENABLE               0x000A
 #define WM_PAINT                0x000F
 #define WM_CLOSE                0x0010
 #define WM_QUIT                 0x0012
 #define WM_ERASEBKGND           0x0014
+#define WM_CANCELMODE           31
 #define WM_NCDESTROY            0x0082
 #define WM_KEYDOWN              0x0100
 #define WM_KEYUP                0x0101
@@ -624,6 +626,5 @@ typedef struct _STARTUPINFOA {
     HANDLE hStdOutput;
     HANDLE hStdError;
 } STARTUPINFOA, *PSTARTUPINFOA, *LPSTARTUPINFOA;
-
 
 /* EOF */
