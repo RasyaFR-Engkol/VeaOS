@@ -91,6 +91,8 @@ ULONG_PTR VeapiSSDT[] = {
     SVC_ENTRY(VeaUserSetTaskmanWindow, 1)       /* Syscall ID: 0x1056 */
     SVC_ENTRY(VeaUserRegisterShellHookWindow, 1)/* Syscall ID: 0x1057 */
     SVC_ENTRY(VeaUserDeregisterShellHookWindow, 1) /* Syscall ID: 0x1058 */
+    SVC_ENTRY(VeaUserEnableWindow, 2)           /* Syscall ID: 0x1059 */
+    SVC_ENTRY(VeaUserUpdateWindow, 1)           /* Syscall ID: 0x105A */
 };
 #undef SVC_ENTRY
 
@@ -185,6 +187,8 @@ UCHAR VeapiSSPT[] = {
     SVC_ENTRY(VeaUserSetTaskmanWindow, 1)      
     SVC_ENTRY(VeaUserRegisterShellHookWindow, 1)
     SVC_ENTRY(VeaUserDeregisterShellHookWindow, 1) 
+    SVC_ENTRY(VeaUserEnableWindow, 2)    
+    SVC_ENTRY(VeaUserUpdateWindow, 1)         
 };
 #undef SVC_ENTRY
 

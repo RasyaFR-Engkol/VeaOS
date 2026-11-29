@@ -4807,4 +4807,190 @@ Return Value:
     lpPoint->y -= OrigY;
 }
 
+BOOLEAN
+VEAPI
+VeaUserUpdateWindow(
+    IN HWND hWnd
+)
+/*++
+
+Routine Description:
+
+    This routine updates the client area of the specified window by
+    synchronously sending a WM_PAINT message directly to its window procedure
+    if the window is effectively visible and currently marked as needing a
+    repaint.
+
+Arguments:
+
+    hWnd - Supplies the handle to the window to be updated.
+
+Return Value:
+
+    BOOLEAN - Returns TRUE if the window handle is valid; otherwise returns
+              FALSE.
+
+--*/
+{
+    PWND_OBJECT Wnd;
+    KIRQL OldIrql;
+    BOOLEAN ShouldPaint;
+
+    Wnd = WndLookupHandle(hWnd);
+    if (!Wnd)
+    {
+        return FALSE;
+    }
+
+    KsAcquireSpinLock(&gWindowListLock, &OldIrql);
+    ShouldPaint = (Wnd->NeedsPaint && WndIsEffectivelyVisibleLocked(Wnd));
+    KsReleaseSpinLock(&gWindowListLock, OldIrql);
+
+    WndDereference(Wnd);
+
+    if (ShouldPaint)
+    {
+        VeaUserSendMessage(hWnd, WM_PAINT, 0, 0);
+    }
+
+    return TRUE;
+}
+
+BOOLEAN
+VEAPI
+VeaUserEnableWindow(
+    IN HWND    hWnd,
+    IN BOOLEAN bEnable
+)
+/*++
+
+Routine Description:
+
+    This routine enables or disables mouse and keyboard input to the
+    specified window by clearing or setting the WS_DISABLED style flag. When
+    disabling a window, any active capture or keyboard focus held by the
+    window or its descendants is cleared and WM_CANCELMODE is sent before
+    notifying the window via WM_ENABLE.
+
+Arguments:
+
+    hWnd - Supplies the handle to the window to be enabled or disabled.
+
+    bEnable - Supplies TRUE to enable the window, or FALSE to disable it.
+
+Return Value:
+
+    BOOLEAN - Returns TRUE if the window was previously disabled; otherwise
+              returns FALSE.
+
+--*/
+{
+    PWND_OBJECT Wnd;
+    KIRQL ListIrql, DeskIrql;
+    BOOLEAN WasDisabled;
+    BOOLEAN StateChanged = FALSE;
+    HWND OldFocusHwnd = NULL;
+
+    Wnd = WndLookupHandle(hWnd);
+    if (!Wnd)
+    {
+        return FALSE;
+    }
+
+    WasDisabled = ((Wnd->Style & WS_DISABLED) != 0);
+
+    if (bEnable)
+    {
+        if (WasDisabled)
+        {
+            KsAcquireSpinLock(&gWindowListLock, &ListIrql);
+            Wnd->Style &= ~WS_DISABLED;
+            KsReleaseSpinLock(&gWindowListLock, ListIrql);
+            StateChanged = TRUE;
+        }
+    }
+    else
+    {
+        if (!WasDisabled)
+        {
+            PDESKTOP_OBJECT Desktop = Wnd->Desktop;
+
+            /* Batalkan mode/capture aktif sebelum men-disable window */
+            WndDereference(Wnd);
+            VeaUserSendMessage(hWnd, WM_CANCELMODE, 0, 0);
+
+            Wnd = WndLookupHandle(hWnd);
+            if (!Wnd)
+            {
+                return WasDisabled;
+            }
+
+            KsAcquireSpinLock(&gWindowListLock, &ListIrql);
+
+            Wnd->Style |= WS_DISABLED;
+
+            if (gCaptureWindow == hWnd)
+            {
+                gCaptureWindow = NULL;
+            }
+            else if (gCaptureWindow != NULL)
+            {
+                PWND_OBJECT CapWnd = WndLookupHandleLocked(gCaptureWindow);
+                if (CapWnd != NULL && WndIsDescendantLocked(Wnd, CapWnd))
+                {
+                    gCaptureWindow = NULL;
+                }
+            }
+
+            if (Desktop != NULL)
+            {
+                KsAcquireSpinLock(&Desktop->Lock, &DeskIrql);
+
+                PWND_OBJECT PrevFocus = (PWND_OBJECT)Desktop->FocusWindow;
+                if (PrevFocus != NULL &&
+                    PrevFocus->Magic == WND_OBJECT_MAGIC &&
+                    PrevFocus->Used &&
+                    (PrevFocus == Wnd || WndIsDescendantLocked(Wnd, PrevFocus)))
+                {
+                    OldFocusHwnd = PrevFocus->hWnd;
+                    Desktop->FocusWindow = NULL;
+
+                    if (GpActiveDesktop == NULL || Desktop == GpActiveDesktop)
+                    {
+                        IptFocusWindow = NULL;
+                    }
+                }
+
+                KsReleaseSpinLock(&Desktop->Lock, DeskIrql);
+            }
+            else if (IptFocusWindow != NULL)
+            {
+                PWND_OBJECT FocusObj = WndLookupHandleLocked(IptFocusWindow);
+                if (FocusObj == Wnd || (FocusObj != NULL && WndIsDescendantLocked(Wnd, FocusObj)))
+                {
+                    OldFocusHwnd = IptFocusWindow;
+                    IptFocusWindow = NULL;
+                }
+            }
+
+            KsReleaseSpinLock(&gWindowListLock, ListIrql);
+            StateChanged = TRUE;
+        }
+    }
+
+    WndDereference(Wnd);
+
+    if (OldFocusHwnd != NULL)
+    {
+        MsgPostToWindow(OldFocusHwnd, WM_KILLFOCUS, 0, 0, FALSE);
+    }
+
+    if (StateChanged)
+    {
+        VeaUserSendMessage(hWnd, WM_ENABLE, (WPARAM)(bEnable ? TRUE : FALSE), 0);
+    }
+
+    return WasDisabled;
+}
+
 /* EOF */
