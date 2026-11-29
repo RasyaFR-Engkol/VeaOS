@@ -7,6 +7,7 @@ add_library(userapi SHARED
     wnd.c
     resources/userapi.rc
     resource.c
+    msgbox.c
 )
 
 set_source_files_properties(resources/icon.asm PROPERTIES
