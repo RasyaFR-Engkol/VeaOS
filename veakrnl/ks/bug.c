@@ -184,6 +184,10 @@ KsGetAndPrintBugMessage(IN ULONG BugCheckCode)
         BugMessage = "KERNEL_SECURITY_CHECK_FAILURE";
         break;
 
+    case SESSION5_INITIALIZATION_FAILED:
+        BugMessage = "SESSION5_INITIALIZATION_FAILED";
+        break;
+    
     default:
         BugMessage = "UNKNOWN_BUGCHECK_CODE";
         break;
