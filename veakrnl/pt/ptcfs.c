@@ -123,6 +123,16 @@ PtPickNextThreadCfs(PKRUNQUEUE RunQueue)
 
     RtlDeleteElementRb(&RunQueue->CfsTree, &NextThread->CfsNode);
 
+    if (RunQueue->RunningTasks > 0) {
+        RunQueue->RunningTasks--;
+    }
+
+    if (RunQueue->TotalWeight >= NextThread->Weight) {
+        RunQueue->TotalWeight -= NextThread->Weight;
+    } else {
+        RunQueue->TotalWeight = 0;
+    }
+
     NextThread->State = Running;
     RunQueue->CurrentThread = NextThread;
 

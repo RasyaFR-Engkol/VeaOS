@@ -4,11 +4,42 @@ VOID
 VEAPI
 PtIdleLoop(VOID)
 {   
-    // There is nothing for a while now
+    PKPRCB Prcb = KeGetCurrentPrcb();
+
+    //
+    // Make this useful now
+    //
+
     for(;;) 
     {
         __Start();
-        __Halt();
+        __YieldProcessor();
+        __YieldProcessor();
+        __Stop();
+
+        if (!IsListEmpty(&Prcb->DpcListHead) || Prcb->DpcInterruptRequested)
+        {
+            Prcb->DpcInterruptRequested = FALSE;
+            HctClearSoftwareInterrupt(DISPATCH_LEVEL); 
+            KsiRetireDpcList(Prcb);
+        }
+
+        if (PtHasReadyThreads())
+        {
+            __Start();
+            PtYieldThread();
+        }
+        else
+        {
+            if (Prcb->PowerState.IdleFunction != NULL)
+            {
+                Prcb->PowerState.IdleFunction(&Prcb->PowerState);
+            }
+            else
+            {
+                HctProcessorIdle();
+            }
+        }
     }
 }
 

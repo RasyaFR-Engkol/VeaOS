@@ -364,4 +364,14 @@ PtSwapThread(
     return (LONG_PTR)Thread->WaitStatus;
 }
 
+BOOLEAN
+VEAPI
+PtHasReadyThreads(VOID)
+{
+    PKPRCB Prcb = KeGetCurrentPrcb();
+    PKRUNQUEUE RunQueue = &PtRunQueue[Prcb->Number];
+
+    return (RtlGetLeftmostNodeRb(&RunQueue->CfsTree) != NULL);
+}
+
 /* EOF */
