@@ -1,3 +1,5 @@
 add_subdirectory(session)
 add_subdirectory(csrss)
 add_subdirectory(VeaLogonScr)
+add_subdirectory(lsass)
+add_subdirectory(VeaLogon)
