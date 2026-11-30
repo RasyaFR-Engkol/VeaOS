@@ -19,8 +19,13 @@
 
 /* SHIM: sesuaikan dengan VeaOS ------------------------------------------ */
 
-#define RTLP_CS_CURRENT_THREAD()    ((HANDLE)NtCurrentTeb()->ClientId.UniqueThread)
-#define RTLP_CS_YIELD()             VeaYieldExecution()
+#if defined(BUILDING_VEA_LOADER)
+    #define RTLP_CS_CURRENT_THREAD()    ((HANDLE)1)
+    #define RTLP_CS_YIELD()             __asm__ __volatile__("pause" ::: "memory")
+#else
+    #define RTLP_CS_CURRENT_THREAD()    ((HANDLE)NtCurrentTeb()->ClientId.UniqueThread)
+    #define RTLP_CS_YIELD()             VeaYieldExecution()
+#endif
 #define RTLP_CS_PAUSE()             __asm__ __volatile__("pause" ::: "memory")
 #define RTLP_CS_READ_LOCKCOUNT(Cs)  (*(volatile LONG *)&(Cs)->LockCount)
 

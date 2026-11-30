@@ -1057,4 +1057,121 @@ RtlVeaStatusToUserError(
     #define HIWORD(l)           ((USHORT)(((ULONG_PTR)(l) >> 16) & 0xFFFF))
 #endif
 
+#if !defined(SharedUserData)
+    #include <psdk/kuser.h>
+    #define MM_SHARED_USER_DATA_VA 0x7FFE0000
+    #define KI_USER_SHARED_DATA  0xFFBF0000UL
+    #if defined(BUILDING_VEAKRNL)
+        #define SharedUserData      ((KUSER_SHARED_DATA * const)KI_USER_SHARED_DATA)
+    #elif defined(BUILD_USER)
+        #define SharedUserData      ((const KUSER_SHARED_DATA * const)MM_SHARED_USER_DATA_VA)
+    #endif
+#endif
+
+VEASTATUS
+VEAPI
+RtlLocalTimeToSystemTime(
+    IN PLARGE_INTEGER LocalTime,
+    OUT PLARGE_INTEGER SystemTime
+);
+
+VEASTATUS
+VEAPI
+RtlSystemTimeToLocalTime(
+    IN PLARGE_INTEGER SystemTime,
+    OUT PLARGE_INTEGER LocalTime
+);
+
+BOOLEAN
+VEAPI
+RtlTimeFieldsToTime(
+    IN PTIME_FIELDS TimeFields,
+    OUT PLARGE_INTEGER Time
+);
+
+VOID
+VEAPI
+RtlTimeToElapsedTimeFields(
+    IN PLARGE_INTEGER Time,
+    OUT PTIME_FIELDS TimeFields
+);
+
+VOID
+VEAPI
+RtlTimeToTimeFields(
+    IN PLARGE_INTEGER Time,
+    OUT PTIME_FIELDS TimeFields
+);
+
+BOOLEAN
+VEAPI
+RtlCutoverTimeToSystemTime(
+    IN PTIME_FIELDS CutoverTimeFields,
+    OUT PLARGE_INTEGER SystemTime,
+    IN PLARGE_INTEGER CurrentTime,
+    IN BOOLEAN ThisYearsCutoverOnly
+);
+
+BOOLEAN
+VEAPI
+RtlTimeToSecondsSince1970(
+    IN PLARGE_INTEGER Time,
+    OUT PULONG SecondsSince1970
+);
+
+BOOLEAN
+VEAPI
+RtlTimeToSecondsSince1980(
+    IN PLARGE_INTEGER Time,
+    OUT PULONG SecondsSince1980
+);
+
+VOID
+VEAPI
+RtlSecondsSince1970ToTime(
+    IN ULONG SecondsSince1970,
+    OUT PLARGE_INTEGER Time
+);
+
+VOID
+VEAPI
+RtlSecondsSince1980ToTime(
+    IN ULONG SecondsSince1980,
+    OUT PLARGE_INTEGER Time
+);
+
+typedef struct _RTL_SYSTEM_TIME {
+    USHORT wYear;
+    USHORT wMonth;
+    USHORT wDayOfWeek;
+    USHORT wDay;
+    USHORT wHour;
+    USHORT wMinute;
+    USHORT wSecond;
+    USHORT wMilliseconds;
+} RTL_SYSTEM_TIME, *PRTL_SYSTEM_TIME;
+
+#define TICKSPERMIN        600000000
+#define TICKSPERSEC        10000000
+#define TICKSPERMSEC       10000
+#define SECSPERDAY         86400
+#define SECSPERHOUR        3600
+#define SECSPERMIN         60
+#define MINSPERHOUR        60
+#define HOURSPERDAY        24
+#define EPOCHWEEKDAY       1
+#define DAYSPERWEEK        7
+#define EPOCHYEAR          1601
+#define DAYSPERNORMALYEAR  365
+#define DAYSPERLEAPYEAR    366
+#define MONSPERYEAR        12
+
+#if defined(__GNUC__)
+#define TICKSTO1970         0x019db1ded53e8000LL
+#define TICKSTO1980         0x01a8e79fe1d58000LL
+#else
+#define TICKSTO1970         0x019db1ded53e8000i64
+#define TICKSTO1980         0x01a8e79fe1d58000i64
+#endif
+
 /* EOF */

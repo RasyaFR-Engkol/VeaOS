@@ -18,7 +18,7 @@
 
 BOOLEAN RtlSerialMode = TRUE;
 
-#if !defined(BUILDING_VEAKRNL)
+#if !defined(BUILDING_VEAKRNL) && !defined(BUILDING_VEA_LOADER)
 
 VOID
 KdPrintf(const char *Format, ...)
@@ -36,6 +36,15 @@ KdPrintf(const char *Format, ...)
     va_end(Args);
 
     VzKdPrint(Buffer);
+}
+
+#elif defined(BUILDING_VEA_LOADER)
+
+VOID
+KdPrintf(const char *Format, ...)
+{
+    
+    (void)Format;
 }
 
 #endif

@@ -8,6 +8,7 @@
  ----- Effective since 11-2026 til FOREVER ------------------------------- */
 
 #include <rtl.h>
+#ifndef BUILDING_VEA_LOADER
 #include <vz_user.h>
 #include "heap.h"
 
@@ -870,5 +871,6 @@ RtlFreeHeap(PVOID HeapHandle, ULONG Flags, PVOID BaseAddress)
     return Result;
 }
 
+#endif
 
 /* EOF */
