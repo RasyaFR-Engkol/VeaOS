@@ -18,7 +18,7 @@
 BOOLEAN SmpUseWinTerminal = FALSE;
 BOOLEAN SmpMiniVeaMode = FALSE;
 CHAR SmpSubSystemPath[260] = "/D1P1:/VeaOS/SystemReserved/csrss.elf";
-CHAR SmpSessionUiPath[260] = "/D1P1:/VeaOS/SystemReserved/VeaLogonScr.elf";
+CHAR SmpSessionUiPath[260] = "/D1P1:/VeaOS/SystemReserved/VeaLogon.elf";
 CHAR SmpVeapiPath[260]     = "/D1P1:/VeaOS/SystemReserved/veapi.ko";
 
 BOOLEAN

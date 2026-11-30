@@ -129,7 +129,8 @@ _main(
     Status = VzInitializeKey(VK_INIT_BOOT_SM);
     if (!VEA_SUCCESS(Status))
     {
-        KdPrintf("[SMSS] Peringatan: VzInitializeKey gagal: 0x%08X\n", Status);
+        KdPrintf("[SMSS] VzInitializeKey failed: 0x%08X\n", Status);
+        return Status;
     }
 
     Status = SmpLoadConfiguration(argc, argv, envp);
