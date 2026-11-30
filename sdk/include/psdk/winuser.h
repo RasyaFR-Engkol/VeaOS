@@ -72,6 +72,7 @@ typedef LRESULT (CALLBACK *WNDPROC)(
 #define WM_QUIT                 0x0012
 #define WM_ERASEBKGND           0x0014
 #define WM_CANCELMODE           31
+#define WM_COPYDATA 74
 #define WM_NCDESTROY            0x0082
 #define WM_KEYDOWN              0x0100
 #define WM_KEYUP                0x0101
@@ -626,5 +627,27 @@ typedef struct _STARTUPINFOA {
     HANDLE hStdOutput;
     HANDLE hStdError;
 } STARTUPINFOA, *PSTARTUPINFOA, *LPSTARTUPINFOA;
+
+typedef struct tagCOPYDATASTRUCT {
+  ULONG_PTR dwData;
+  DWORD cbData;
+  PVOID lpData;
+} COPYDATASTRUCT,*PCOPYDATASTRUCT;
+
+typedef struct _FILETIME {
+    ULONG dwLowDateTime;
+    ULONG dwHighDateTime;
+} FILETIME, *PFILETIME, *LPFILETIME;
+
+typedef struct _SYSTEMTIME {
+    USHORT wYear;
+    USHORT wMonth;
+    USHORT wDayOfWeek;
+    USHORT wDay;
+    USHORT wHour;
+    USHORT wMinute;
+    USHORT wSecond;
+    USHORT wMilliseconds;
+} SYSTEMTIME, *PSYSTEMTIME, *LPSYSTEMTIME;
 
 /* EOF */

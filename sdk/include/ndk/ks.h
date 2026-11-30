@@ -4,6 +4,8 @@
 #include "procbind.h"
 #include "sftypes.h"
 #include "veastatus.h"
+#include <../lib/gcc/gcc_intrin.h>
+#include <psdk/kuser.h>
 
 // #define SPINLOCK_DBG 1
 
@@ -1171,5 +1173,43 @@ VeaWaitForSingleObject(
     IN PLARGE_INTEGER Timeout OPTIONAL
 );
 
+extern PKUSER_SHARED_DATA KiUserSharedData;
+
+FORCEINLINE
+VOID
+KsiWriteSharedSystemTime(
+    OUT volatile KSYSTEM_TIME *Target,
+    IN ULONGLONG Value
+)
+{
+    LARGE_INTEGER Time;
+    Time.QuadPart = Value;
+
+    Target->High1Time = Time.HighPart;
+    __ReadWriteBarrier();
+    Target->LowPart   = Time.LowPart;
+    __ReadWriteBarrier();
+    Target->High2Time = Time.HighPart;
+}
+
+extern ULARGE_INTEGER KsiTick;
+
+VOID
+VEAPI
+KsWriteSystemTime(
+    OUT PKSYSTEM_TIME SystemTime,
+    IN ULONGLONG NewTime
+);
+
+VOID
+VEAPI
+KsSetSystemTime(
+    IN PLARGE_INTEGER NewTime,
+    OUT PLARGE_INTEGER OldTime OPTIONAL
+);
+
+ULONGLONG
+VEAPI
+KsQueryInterruptTime(VOID);
 
 /* EOF */

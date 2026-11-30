@@ -124,6 +124,8 @@ VOID VEAPI VzUserSetCaptionButtonState(IN HWND hWnd, IN ULONG HotBtn, IN ULONG P
 BOOLEAN VEAPI VzUserSetTaskmanWindow(IN HWND hWnd);
 BOOLEAN VEAPI VzUserRegisterShellHookWindow(IN HWND hWnd);
 BOOLEAN VEAPI VzUserDeregisterShellHookWindow(IN HWND hWnd);
+BOOLEAN VEAPI VzUserEnableWindow(IN HWND hWnd, IN BOOLEAN bEnable);
+BOOLEAN VEAPI VzUserUpdateWindow(IN HWND hWnd);
 #ifdef __cplusplus
 }
 #endif

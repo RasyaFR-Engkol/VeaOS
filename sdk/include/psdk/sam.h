@@ -13,6 +13,9 @@
 #define USER_ACCOUNT_DISABLED           0x00000001
 #define USER_NORMAL_ACCOUNT             0x00000010
 #define USER_DONT_EXPIRE_PASSWORD       0x00000200
+#define USER_ACCOUNT_AUTO_LOCKED        0x00000400
+
+#define SAM_ACCOUNT_DOMAIN_PATH         "/REGISTRY/MACHINE/SAM/Domains/Account"
 
 // Helper hitung ukuran fisik SID berdasarkan SubAuthorityCount
 #define VEA_SID_SIZE(sub_count) (8 + ((sub_count) * sizeof(ULONG)))
@@ -111,7 +114,7 @@ enum {
 typedef struct __attribute__((packed)) _SAM_USER_V_HEADER {
     SAM_V_ENTRY Entries[SAM_USER_V_ENTRY_COUNT]; // 17 * 12 = 204 byte (0xCC)
     // Diikuti langsung oleh variable data payload
-} SAM_USER_V_HEADER;
+} SAM_USER_V_HEADER, *PSAM_USER_V_HEADER;
 
 // =========================================================================
 // 3. ALIAS BLOB (Aliases\<RID> -> C)

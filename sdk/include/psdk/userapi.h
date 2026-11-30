@@ -662,6 +662,12 @@ BOOL
 WINAPI
 UpdateWindow(IN HWND hWnd);
 
+HMODULE
+VEAPI
+LoadLibraryA(
+    IN PCSTR lpLibFileName
+);
+
 #ifdef __cplusplus
 }
 #endif

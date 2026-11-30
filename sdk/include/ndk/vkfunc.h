@@ -297,4 +297,16 @@ VEASTATUS
 VEAPI
 VeaInitializeKey(IN ULONG Flags);
 
+VEASTATUS
+VEAPI
+VkpFlushHive(
+    IN PVK_HIVE Hive
+);
+
+VEASTATUS
+VEAPI
+VeaFlushKey(
+    IN HANDLE KeyHandle
+);
+
 /* EOF */

@@ -318,4 +318,58 @@ PtpConvertToGuiThread(
     OUT PVOID *OutOldStackBase OPTIONAL
 );
 
+
+BOOLEAN
+VEAPI
+PtpInitJobSupport(VOID);
+
+VEASTATUS
+VEAPI
+PtpTerminateProcess(
+    IN PEPROCESS Process,
+    IN VEASTATUS ExitStatus
+);
+
+VEASTATUS
+VEAPI
+PtpTerminateJobObject(
+    IN PEJOB Job,
+    IN VEASTATUS ExitStatus
+);
+
+VEASTATUS
+VEAPI
+VeaCreateJobObject(
+    OUT PHANDLE JobHandle,
+    IN ACCESS_MASK DesiredAccess,
+    IN POBJECT_ATTRIBUTES ObjectAttributes OPTIONAL
+);
+
+VEASTATUS
+VEAPI
+VeaAssignProcessToJobObject(
+    IN HANDLE JobHandle,
+    IN HANDLE ProcessHandle
+);
+
+VEASTATUS
+VEAPI
+VeaTerminateJobObject(
+    IN HANDLE JobHandle,
+    IN VEASTATUS ExitStatus
+);
+
+VEASTATUS
+VEAPI
+PtpAssignProcessToJob(
+    IN PEJOB Job,
+    IN PEPROCESS Process
+);
+
+VOID
+VEAPI
+PtpRemoveProcessFromJob(
+    IN PEPROCESS Process
+);
+
 /* EOF */

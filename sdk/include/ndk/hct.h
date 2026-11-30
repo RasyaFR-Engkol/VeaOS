@@ -255,4 +255,44 @@ VOID
 VEAPI
 HctClearSoftwareInterrupt(IN KIRQL Irql);
 
+/* Port I/O Chip CMOS RTC (MC146818) */
+#define CMOS_ADDR_PORT          0x70
+#define CMOS_DATA_PORT          0x71
+#define CMOS_NMI_DISABLE        0x80
+
+/* Register RTC Standar */
+#define RTC_REG_SECONDS         0x00
+#define RTC_REG_MINUTES         0x02
+#define RTC_REG_HOURS           0x04
+#define RTC_REG_DAY_OF_WEEK     0x06
+#define RTC_REG_DAY_OF_MONTH    0x07
+#define RTC_REG_MONTH           0x08
+#define RTC_REG_YEAR            0x09
+#define RTC_REG_STATUS_A        0x0A
+#define RTC_REG_STATUS_B        0x0B
+#define RTC_REG_STATUS_C        0x0C
+#define RTC_REG_STATUS_D        0x0D
+#define RTC_REG_CENTURY         0x32
+
+/* Bit Flag Status Register */
+#define RTC_REG_A_UIP           0x80    /* Update In Progress */
+#define RTC_REG_B_24HR          0x02    /* 1 = 24-jam, 0 = 12-jam */
+#define RTC_REG_B_BINARY        0x04    /* 1 = Binary, 0 = BCD */
+#define RTC_REG_B_SET           0x80    /* 1 = Bekukan update clock saat menulis */
+
+#define BCD_TO_BIN(val)         ((UCHAR)(((val) & 0x0F) + (((val) >> 4) * 10)))
+#define BIN_TO_BCD(val)         ((UCHAR)((((val) / 10) << 4) | ((val) % 10)))
+
+BOOLEAN
+VEAPI
+HctSetRealTimeClock(
+    IN PTIME_FIELDS TimeFields
+);
+
+BOOLEAN
+VEAPI
+HctQueryRealTimeClock(
+    OUT PTIME_FIELDS TimeFields
+);
+
 /* EOF */

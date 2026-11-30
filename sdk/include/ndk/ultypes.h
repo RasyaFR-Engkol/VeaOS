@@ -64,4 +64,18 @@ typedef enum _TIMER_INFORMATION_CLASS
     TimerBasicInformation
 } TIMER_INFORMATION_CLASS;
 
+#define TIME_ZONE_ID_UNKNOWN  0
+#define TIME_ZONE_ID_STANDARD 1
+#define TIME_ZONE_ID_DAYLIGHT 2
+
+typedef struct _TIME_ZONE_INFORMATION {
+    LONG        Bias;
+    CHAR        StandardName[32];
+    TIME_FIELDS StandardDate;
+    LONG        StandardBias;
+    CHAR        DaylightName[32];
+    TIME_FIELDS DaylightDate;
+    LONG        DaylightBias;
+} TIME_ZONE_INFORMATION, *PTIME_ZONE_INFORMATION;
+
 /* EOF */

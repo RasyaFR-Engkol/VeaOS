@@ -609,4 +609,14 @@ KsSwitchKernelStack(
     IN PVOID StackLimit
 );
 
+#define MM_SHARED_USER_DATA_VA 0x7FFE0000
+#define KI_USER_SHARED_DATA  0xFFBF0000UL
+#define SharedUserData          ((KUSER_SHARED_DATA * CONST)KI_USER_SHARED_DATA)
+
+extern PFN_NUMBER KiUserSharedDataPhysPage;
+
+VEASTATUS
+VEAPI
+MmMapUserSharedData(IN PEPROCESS Process);
+
 /* EOF */

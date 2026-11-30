@@ -93,6 +93,9 @@ typedef enum _SECURITY_IMPERSONATION_LEVEL {
     SecurityDelegation
 } SECURITY_IMPERSONATION_LEVEL, * PSECURITY_IMPERSONATION_LEVEL;
 
+#define SECURITY_STATIC_TRACKING    FALSE
+#define SECURITY_DYNAMIC_TRACKING   TRUE
+
 typedef struct _SECURITY_QUALITY_OF_SERVICE {
     ULONG Length;
     SECURITY_IMPERSONATION_LEVEL ImpersonationLevel;
@@ -161,6 +164,17 @@ typedef struct _SECURITY_QUALITY_OF_SERVICE {
 #define SF_MAXIMUM_PRIVILEGE_LIMIT             0x3C
 
 #define SF_PRIVILEGE_BIT(PrivId) (1ULL << (PrivId))
+
+/* Group Attributes (SF_GROUP_*) */
+#define SF_GROUP_MANDATORY              0x00000001L
+#define SF_GROUP_ENABLED_BY_DEFAULT     0x00000002L
+#define SF_GROUP_ENABLED                0x00000004L
+#define SF_GROUP_OWNER                  0x00000008L
+#define SF_GROUP_USE_FOR_DENY_ONLY      0x00000010L
+#define SF_GROUP_INTEGRITY              0x00000020L
+#define SF_GROUP_INTEGRITY_ENABLED      0x00000040L
+#define SF_GROUP_RESOURCE               0x20000000L
+#define SF_GROUP_LOGON_ID               0xC0000000L
 
 /* Deklarasi Global Well-Known Privilege LUIDs */
 extern const LUID SfCreateTokenPrivilege;

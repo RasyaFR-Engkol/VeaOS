@@ -381,4 +381,33 @@ UlInitializeNPagedLookasideList(
     IN USHORT Depth
 );
 
+VEASTATUS
+VEAPI
+VeaOpenEvent(
+    OUT PHANDLE EventHandle,
+    IN ACCESS_MASK DesiredAccess,
+    IN POBJECT_ATTRIBUTES ObjectAttributes
+);
+
+extern BOOLEAN UlRealTimeIsUniversal;
+extern LONGLONG KsBootTimeBias;
+extern LARGE_INTEGER KsBootTime;
+extern ULONG UlAltTimeZoneBias;
+extern ULONG UlTimeZoneId;
+extern LARGE_INTEGER UlTimeZoneBias;
+extern ULONG UlLastTimeZoneBias;
+extern TIME_ZONE_INFORMATION UlTimeZoneInfo;
+
+BOOLEAN
+VEAPI
+UlRefreshTimeZoneInformation(
+    IN PLARGE_INTEGER CurrentBootTime
+);
+
+VEASTATUS
+VEAPI
+VeaQuerySystemTime(
+    OUT PLARGE_INTEGER SystemTime
+);
+
 /* EOF */

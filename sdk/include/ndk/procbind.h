@@ -78,9 +78,9 @@
 
 /* 32 bit type data */
 typedef char CHAR, *PCHAR, *PSTR;
-typedef const CHAR *CSTR, *PCSTR;
+typedef CHAR *CSTR, *PCSTR;
 typedef short SHORT, *PSHORT;
-typedef SHORT const CSHORT;
+typedef SHORT CSHORT;
 typedef long LONG, *PLONG;
 typedef int INT, *PINT;
 
@@ -474,5 +474,22 @@ typedef struct _KCALLOUT_FRAME {
 } KCALLOUT_FRAME, *PKCALLOUT_FRAME;
 
 #define CONST const
+
+typedef struct _TIME_FIELDS {
+    SHORT Year;         // 1601...
+    SHORT Month;        // 1..12
+    SHORT Day;          // 1..31
+    SHORT Hour;         // 0..23
+    SHORT Minute;       // 0..59
+    SHORT Second;       // 0..59
+    SHORT Milliseconds; // 0..999
+    SHORT Weekday;      // 0..6 (Sunday = 0)
+} TIME_FIELDS, *PTIME_FIELDS;
+
+typedef struct _KSYSTEM_TIME {
+    ULONG LowPart;
+    LONG  High1Time;
+    LONG  High2Time;
+} KSYSTEM_TIME, *PKSYSTEM_TIME;
 
 /* EOF */
