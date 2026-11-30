@@ -4,7 +4,7 @@
    FILE        : main.c
    CREATOR     : RasyaFR-Engkol
    MAINTAINER  : VeaOS Team
-   PURPOSE     : Vea Login Screen
+   PURPOSE     : Vea Login Screen UI
  ----- Effective since 11-2026 til FOREVER ------------------------------- */
 
 #include "logon.h"
@@ -13,14 +13,10 @@
 #include <kernelapi.h>
 
 /* Revision History ------------------------------------------------------
- * DATE       : 22-11-2026
- * NAME       : RasyaFR-Engkol
- * REVISION   : Creating file main.c
- * --------------------------------------------------------------------- */
-
-#define WM_LOGON_SHELL_EXITED   (WM_APP + 1)
-#define DEFAULT_SHELL_PATH      "D1P1:/VeaOS/explorer.elf"
-#define DEFAULT_USER_DESKTOP    "Default"
+- DATE       : 29-11-2026
+- NAME       : RasyaFR-Engkol
+- REVISION   : Split pure UI logic from VeaLogon session manager
+- --------------------------------------------------------------------- */
 
 #define ID_LBL_SAS_TITLE        201
 #define ID_BTN_SAS_LOCK         202
@@ -29,282 +25,60 @@
 #define ID_BTN_SAS_SHUTDOWN     205
 #define ID_BTN_SAS_CANCEL       206
 
-static HDESK   ghDeskDefault       = NULL;
-static HDESK   ghDeskWinlogon      = NULL;
-static HWND    ghLogonWnd          = NULL;
-static HWND    ghSasWnd            = NULL;
-static HWND    ghEditUser          = NULL;
-static HWND    ghEditPass          = NULL;
-static HWND    ghBtnLogin          = NULL;
-static HWND    ghLblStatus         = NULL;
-static HANDLE  ghShellProcess      = NULL;
-static BOOLEAN gbIntentionalLogoff = FALSE;
-static BOOLEAN gbSessionLocked     = FALSE;
-static CHAR    gszActiveUser[64]   = { 0 };
-
-static
-ULONG
-VEAPI
-LogonShellWaitThread(
-    IN PVOID Context
-)
-{
-    HANDLE hProcess = (HANDLE)Context;
-
-    if (hProcess != NULL)
-    {
-        VeaWaitForSingleObject(hProcess, FALSE, NULL);
-        VeaClose(hProcess);
-    }
-
-    if (ghLogonWnd != NULL)
-    {
-        if (!PostMessageA(ghLogonWnd, WM_LOGON_SHELL_EXITED, 0, 0))
-        {
-            SendMessageA(ghLogonWnd, WM_LOGON_SHELL_EXITED, 0, 0);
-        }
-    }
-
-    return (ULONG)VeaTerminateThread(NtCurrentThread(), STATUS_SUCCESS);
-}
-
-static
-BOOLEAN
-LogonSpawnOnDefaultDesktop(
-    IN  PCHAR   ImagePath,
-    OUT PHANDLE OutProcessHandle OPTIONAL
-)
-{
-    STARTUPINFOA si;
-    PROCESS_INFORMATION pi;
-
-    if (OutProcessHandle != NULL)
-    {
-        *OutProcessHandle = NULL;
-    }
-
-    RtlZeroMemory(&si, sizeof(si));
-    si.cb        = sizeof(si);
-    si.lpDesktop = DEFAULT_USER_DESKTOP; /* Ikat proses anak ke Desktop 'Default' */
-
-    RtlZeroMemory(&pi, sizeof(pi));
-
-    if (!CreateProcessA(
-            ImagePath,
-            NULL,
-            NULL,
-            NULL,
-            FALSE,
-            0,
-            NULL,
-            NULL,
-            &si,
-            &pi))
-    {
-        return FALSE;
-    }
-
-    if (pi.hThread != NULL)
-    {
-        VeaClose(pi.hThread);
-    }
-
-    if (OutProcessHandle != NULL)
-    {
-        *OutProcessHandle = pi.hProcess;
-    }
-    else if (pi.hProcess != NULL)
-    {
-        /* Untuk proses fire-and-forget seperti Task Manager */
-        VeaClose(pi.hProcess);
-    }
-
-    return TRUE;
-}
-
-static
-BOOLEAN
-LogonLaunchUserShell(
-    IN PCHAR ImagePath
-)
-{
-    HANDLE hShell = NULL;
-    HANDLE hWaitThread = NULL;
-    VEASTATUS Status;
-
-    if (!LogonSpawnOnDefaultDesktop(ImagePath, &hShell) || hShell == NULL)
-    {
-        return FALSE;
-    }
-
-    ghShellProcess = hShell;
-
-    /* Pantau proses shell di thread terpisah agar message loop Winlogon tetap hidup */
-    Status = RtlCreateUserThread(
-        NtCurrentProcess(),
-        NULL,
-        FALSE,
-        0,
-        0,
-        0,
-        LogonShellWaitThread,
-        ghShellProcess,
-        &hWaitThread,
-        NULL
-    );
-    if (!VEA_SUCCESS(Status) || hWaitThread == NULL)
-    {
-        VeaTerminateProcess(ghShellProcess, Status);
-        VeaClose(ghShellProcess);
-        ghShellProcess = NULL;
-        return FALSE;
-    }
-
-    VeaClose(hWaitThread);
-    return TRUE;
-}
+static HWND ghLogonWnd  = NULL;
+static HWND ghSasWnd    = NULL;
+static HWND ghEditUser  = NULL;
+static HWND ghEditPass  = NULL;
+static HWND ghBtnLogin  = NULL;
+static HWND ghLblStatus = NULL;
 
 static
 VOID
-LogonPerformShutdown(
-    VOID
-)
+UiSendCredentialsToLogonManager(VOID)
 {
-    ShowWindow(ghSasWnd, SW_HIDE);
-    ShowWindow(ghLogonWnd, SW_SHOW);
-    SetWindowTextA(ghLblStatus, "Status: Shutdown VeaOS...");
+    LGN_CREDENTIAL_PACKET Pkt;
+    COPYDATASTRUCT Cds;
+    HWND hNotify = FindWindowA(VEALOGON_NOTIFY_CLASS, NULL);
 
-    if (ghShellProcess != NULL)
+    RtlZeroMemory(&Pkt, sizeof(Pkt));
+    GetWindowTextA(ghEditUser, Pkt.UserName, sizeof(Pkt.UserName));
+    GetWindowTextA(ghEditPass, Pkt.Password, sizeof(Pkt.Password));
+
+    if (Pkt.UserName[0] == '\0')
     {
-        gbIntentionalLogoff = TRUE;
-        VeaTerminateProcess(ghShellProcess, STATUS_SUCCESS);
-    }
-
-    /* TODO: Hubungkan ke syscall shutdown kernel VeaOS, misal:
-       VzShutdownSystem(ShutdownPowerOff); */
-    SetWindowTextA(ghLblStatus, "Status: It is safe now for turning off process...");
-}
-
-static
-VOID
-LogonShowLoginScreen(
-    IN PCHAR StatusText,
-    IN BOOLEAN PreserveUser
-)
-{
-    ShowWindow(ghSasWnd, SW_HIDE);
-
-    if (!PreserveUser)
-    {
-        SetWindowTextA(ghEditUser, "");
-    }
-    SetWindowTextA(ghEditPass, "");
-    SetWindowTextA(ghLblStatus, StatusText);
-
-    ShowWindow(ghLogonWnd, SW_SHOW);
-
-    if (ghDeskWinlogon != NULL)
-    {
-        SwitchDesktop(ghDeskWinlogon);
-    }
-
-    SetFocus(PreserveUser ? ghEditPass : ghEditUser);
-}
-
-static
-VOID
-LogonShowSasMenu(
-    VOID
-)
-{
-    if (ghDeskWinlogon != NULL)
-    {
-        SwitchDesktop(ghDeskWinlogon);
-    }
-
-    ShowWindow(ghLogonWnd, SW_HIDE);
-    ShowWindow(ghSasWnd, SW_SHOW);
-}
-
-static
-VOID
-LogonAttemptSignIn(
-    IN HWND hWnd
-)
-{
-    CHAR UserBuf[64];
-    CHAR PassBuf[64];
-
-    UNREFERENCED_PARAMETER(hWnd);
-
-    RtlZeroMemory(UserBuf, sizeof(UserBuf));
-    RtlZeroMemory(PassBuf, sizeof(PassBuf));
-
-    GetWindowTextA(ghEditUser, UserBuf, sizeof(UserBuf));
-    GetWindowTextA(ghEditPass, PassBuf, sizeof(PassBuf));
-
-    if (UserBuf[0] == '\0')
-    {
-        SetWindowTextA(ghLblStatus, "Status: Username tidak boleh kosong.");
+        SetWindowTextA(ghLblStatus, "Null username is not allowed");
         SetFocus(ghEditUser);
         return;
     }
 
-    /* Jika sesi sedang dikunci, tolak username selain pemilik sesi aktif */
-    if (gbSessionLocked && gszActiveUser[0] != '\0')
+    if (hNotify == NULL)
     {
-        if (!RtlRawStringEqual(UserBuf, gszActiveUser))
-        {
-            RtlZeroMemory(PassBuf, sizeof(PassBuf));
-            SetWindowTextA(ghEditPass, "");
-            SetWindowTextA(ghLblStatus, "Status: Sesi ini dikunci oleh pengguna lain.");
-            SetFocus(ghEditUser);
-            return;
-        }
+        SetWindowTextA(ghLblStatus, "VeaLogon service not responding...");
+        return;
     }
 
-    if (RtlRawStringEqual(UserBuf, "rasya") && RtlRawStringEqual(PassBuf, "1234"))
+    SetWindowTextA(ghLblStatus, "Verifying...");
+
+    Cds.dwData = LGN_CMD_SUBMIT_CREDS;
+    Cds.cbData = sizeof(Pkt);
+    Cds.lpData = &Pkt;
+
+    SendMessageA(hNotify, WM_COPYDATA, (WPARAM)ghLogonWnd, (LPARAM)&Cds);
+
+    RtlZeroMemory(&Pkt, sizeof(Pkt));
+    SetWindowTextA(ghEditPass, "");
+}
+
+static
+VOID
+UiForwardSasCommand(
+    IN WORD CtrlId
+)
+{
+    HWND hNotify = FindWindowA(VEALOGON_NOTIFY_CLASS, NULL);
+    if (hNotify != NULL)
     {
-        RtlZeroMemory(PassBuf, sizeof(PassBuf));
-        SetWindowTextA(ghEditPass, "");
-
-        /* Cabang 1: Sesi sedang terkunci -> buka kunci dan balik ke Desktop Default */
-        if (ghShellProcess != NULL)
-        {
-            gbSessionLocked = FALSE;
-            SetWindowTextA(ghLblStatus, "Status: Sesi dibuka kembali.");
-            if (ghDeskDefault != NULL)
-            {
-                SwitchDesktop(ghDeskDefault);
-            }
-            return;
-        }
-
-        /* Cabang 2: Login baru -> simpan identitas sesi, pindah ke Default, spawn shell */
-        gbIntentionalLogoff = FALSE;
-        gbSessionLocked = FALSE;
-        RtlCopyMemory(gszActiveUser, UserBuf, sizeof(gszActiveUser));
-
-        SetWindowTextA(ghLblStatus, "Status: Memuat sesi desktop...");
-        if (ghDeskDefault != NULL)
-        {
-            SwitchDesktop(ghDeskDefault);
-        }
-
-        if (!LogonLaunchUserShell(DEFAULT_SHELL_PATH))
-        {
-            RtlZeroMemory(gszActiveUser, sizeof(gszActiveUser));
-            LogonShowLoginScreen("Status: Gagal menjalankan shell user!", FALSE);
-        }
-
-        LogonSpawnOnDefaultDesktop("/D1P1:/VeaOS/SystemReserved/TestVeapiApp.elf", NULL);
-    }
-    else
-    {
-        RtlZeroMemory(PassBuf, sizeof(PassBuf));
-        SetWindowTextA(ghLblStatus, "Status: Username atau password salah.");
-        SetWindowTextA(ghEditPass, "");
-        SetFocus(ghEditPass);
+        PostMessageA(hNotify, WM_LGN_SAS_ACTION, (WPARAM)CtrlId, 0);
     }
 }
 
@@ -369,74 +143,19 @@ SasWndProc(
         case WM_COMMAND:
         {
             WORD CtrlId = LOWORD(wParam);
-
-            if (CtrlId == ID_BTN_SAS_LOCK)
-            {
-                gbSessionLocked = TRUE;
-                SetWindowTextA(ghEditUser, gszActiveUser);
-                LogonShowLoginScreen(
-                    "Status: Sesi dikunci. Masukkan password untuk melanjutkan.",
-                    TRUE
-                );
-                return 0;
-            }
-            else if (CtrlId == ID_BTN_SAS_LOGOFF)
-            {
-                gbIntentionalLogoff = TRUE;
-                gbSessionLocked = FALSE;
-                ShowWindow(ghSasWnd, SW_HIDE);
-
-                if (ghShellProcess != NULL)
-                {
-                    VeaTerminateProcess(ghShellProcess, STATUS_SUCCESS);
-                }
-                else
-                {
-                    LogonShowLoginScreen("Status: Sesi berakhir.", FALSE);
-                }
-                return 0;
-            }
-            else if (CtrlId == ID_BTN_SAS_TASKMGR)
-            {
-                ShowWindow(ghSasWnd, SW_HIDE);
-                ShowWindow(ghLogonWnd, SW_SHOW);
-
-                // LogonSpawnOnDefaultDesktop(DEFAULT_TASKMGR_PATH, NULL);
-
-                if (ghDeskDefault != NULL)
-                {
-                    SwitchDesktop(ghDeskDefault);
-                }
-                return 0;
-            }
-            else if (CtrlId == ID_BTN_SAS_SHUTDOWN)
-            {
-                LogonPerformShutdown();
-                return 0;
-            }
-            else if (CtrlId == ID_BTN_SAS_CANCEL)
-            {
-                ShowWindow(ghSasWnd, SW_HIDE);
-                ShowWindow(ghLogonWnd, SW_SHOW);
-
-                if (ghDeskDefault != NULL)
-                {
-                    SwitchDesktop(ghDeskDefault);
-                }
-                return 0;
-            }
-            break;
+            ShowWindow(ghSasWnd, SW_HIDE);
+            ShowWindow(ghLogonWnd, SW_SHOW);
+            UiForwardSasCommand(CtrlId);
+            return 0;
         }
 
         case WM_CLOSE:
-            /* Tutup menu SAS = Batal kembali ke sesi user */
+        {
             ShowWindow(ghSasWnd, SW_HIDE);
             ShowWindow(ghLogonWnd, SW_SHOW);
-            if (ghDeskDefault != NULL)
-            {
-                SwitchDesktop(ghDeskDefault);
-            }
+            UiForwardSasCommand(ID_BTN_SAS_CANCEL);
             return 0;
+        }
     }
 
     return DefWindowProcA(hWnd, Msg, wParam, lParam);
@@ -489,20 +208,20 @@ LgnWndProc(
             );
 
             ghBtnLogin = CreateWindowExA(
-                0, "BUTTON", "Masuk",
+                0, "BUTTON", "Login",
                 WS_CHILD | WS_VISIBLE | WS_TABSTOP,
                 125, 126, 105, 30,
                 hWnd, (HMENU)ID_BTN_LOGIN, NULL, NULL
             );
             CreateWindowExA(
-                0, "BUTTON", "Matikan...",
+                0, "BUTTON", "Shutdown",
                 WS_CHILD | WS_VISIBLE | WS_TABSTOP,
                 250, 126, 105, 30,
                 hWnd, (HMENU)ID_BTN_SHUTDOWN, NULL, NULL
             );
 
             ghLblStatus = CreateWindowExA(
-                0, "STATIC", "Status: Silakan masukkan akun Anda.",
+                0, "STATIC", "Please enter your account",
                 WS_CHILD | WS_VISIBLE,
                 20, 172, 340, 20,
                 hWnd, (HMENU)ID_LBL_STATUS, NULL, NULL
@@ -517,73 +236,73 @@ LgnWndProc(
             WORD CtrlId = LOWORD(wParam);
             if (CtrlId == ID_BTN_LOGIN)
             {
-                LogonAttemptSignIn(hWnd);
+                UiSendCredentialsToLogonManager();
                 return 0;
             }
             else if (CtrlId == ID_BTN_SHUTDOWN)
             {
-                LogonPerformShutdown();
+                UiForwardSasCommand(ID_BTN_SHUTDOWN);
                 return 0;
             }
             break;
         }
 
-        case WM_LOGON_SHELL_EXITED:
+        case WM_UISCR_SHOW_LOGIN:
         {
-            ghShellProcess = NULL;
+            BOOLEAN PreserveUser = (wParam != 0) ? TRUE : FALSE;
 
-            /* Jika bukan logoff eksplisit, anggap shell crash -> auto-restart */
-            if (!gbIntentionalLogoff)
+            ShowWindow(ghSasWnd, SW_HIDE);
+            if (!PreserveUser)
             {
-                if (LogonLaunchUserShell(DEFAULT_SHELL_PATH))
-                {
-                    if (!gbSessionLocked && ghDeskDefault != NULL)
-                    {
-                        SwitchDesktop(ghDeskDefault);
-                    }
-                    return 0;
-                }
-
-                /* Jika gagal restart shell, jatuhkan ke layar login */
-                gbSessionLocked = FALSE;
-                RtlZeroMemory(gszActiveUser, sizeof(gszActiveUser));
-                LogonShowLoginScreen(
-                    "Status: Shell berhenti dan gagal dimuat ulang.",
-                    FALSE
-                );
-                return 0;
-            }
-
-            /* Sesi berakhir secara sengaja (Logoff) -> bersihkan sesi & kembali ke login */
-            gbIntentionalLogoff = FALSE;
-            gbSessionLocked = FALSE;
-            RtlZeroMemory(gszActiveUser, sizeof(gszActiveUser));
-
-            LogonShowLoginScreen(
-                "Status: Sesi berakhir. Silakan masuk kembali.",
-                FALSE
-            );
-            return 0;
-        }
-
-        case WM_SAS:
-        {
-            if (ghShellProcess == NULL)
-            {
-                /* Kondisi 1: Belum login -> pastikan fokus balik ke kotak Username */
-                SetWindowTextA(ghLblStatus, "Status: SAS diterima. Silakan masukkan akun.");
-                SetFocus(ghEditUser);
-            }
-            else if (gbSessionLocked)
-            {
-                /* Kondisi 2: Sesi sedang dikunci -> fokus ke kotak Password */
-                SetFocus(ghEditPass);
+                SetWindowTextA(ghEditUser, "");
+                SetWindowTextA(ghLblStatus, "Please enter your account");
             }
             else
             {
-                /* Kondisi 3: User aktif di Desktop 'Default' -> buka menu VeaOS Security */
-                LogonShowSasMenu();
+                SetWindowTextA(ghLblStatus, "Session locked. Enter your password");
             }
+
+            SetWindowTextA(ghEditPass, "");
+            ShowWindow(ghLogonWnd, SW_SHOW);
+            SetFocus(PreserveUser ? ghEditPass : ghEditUser);
+            return 0;
+        }
+
+        case WM_UISCR_SHOW_SAS:
+        {
+            ShowWindow(ghLogonWnd, SW_HIDE);
+            ShowWindow(ghSasWnd, SW_SHOW);
+            return 0;
+        }
+
+        case WM_UISCR_SET_STATUS:
+        {
+            VEASTATUS ErrorStatus = (VEASTATUS)lParam;
+
+            if (ErrorStatus == STATUS_ACCOUNT_RESTRICTION)
+            {
+                SetWindowTextA(ghLblStatus, "This account is restricted");
+                SetFocus(ghEditUser);
+            }
+            else if (ErrorStatus == STATUS_SHUTDOWN_IN_PROGRESS)
+            {
+                SetWindowTextA(ghLblStatus, "Shutdowning VeaOS");
+            }
+            else if (ErrorStatus == STATUS_ACCOUNT_DISABLED)
+            {   
+                SetWindowTextA(ghLblStatus, "This account is disabled. Contact your Admin");
+            }
+            else if (ErrorStatus == STATUS_ACCOUNT_LOCKED_OUT)
+            {
+                SetWindowTextA(ghLblStatus, "This account can't be referenced for now.\n Use another account");
+            }
+            else
+            {
+                SetWindowTextA(ghLblStatus, "Username or Password wrong");
+                SetFocus(ghEditPass);
+            }
+
+            SetWindowTextA(ghEditPass, "");
             return 0;
         }
 
@@ -603,32 +322,17 @@ WinMain(
     IN INT       nCmdShow
 )
 {
+    WNDCLASSA wc;
+    WNDCLASSA sasWc;
+    INT DlgW = 380;
+    INT DlgH = 235;
+    INT SasW = 360;
+    INT SasH = 275;
+    MSG Msg;
+
     UNREFERENCED_PARAMETER(hPrevInstance);
     UNREFERENCED_PARAMETER(lpCmdLine);
 
-    /* 1. Siapkan isolasi Desktop 'Default' vs 'Winlogon' sebelum bikin window apa pun */
-    ghDeskDefault = OpenDesktopA(DEFAULT_USER_DESKTOP, 0, FALSE, VEA_GENERIC_ALL);
-    if (ghDeskDefault == NULL)
-    {
-        ghDeskDefault = CreateDesktopA(
-            DEFAULT_USER_DESKTOP,
-            NULL,
-            NULL,
-            0,
-            VEA_GENERIC_ALL,
-            NULL
-        );
-    }
-
-    ghDeskWinlogon = CreateDesktopA("Winlogon", NULL, NULL, 0, VEA_GENERIC_ALL, NULL);
-    if (ghDeskWinlogon != NULL)
-    {
-        SetThreadDesktop(ghDeskWinlogon);
-        SwitchDesktop(ghDeskWinlogon);
-    }
-
-    /* 2. Daftarkan window class untuk Login Screen dan VeaOS Security (SAS Menu) */
-    WNDCLASSA wc;
     RtlZeroMemory(&wc, sizeof(wc));
     wc.lpfnWndProc   = LgnWndProc;
     wc.hInstance     = hInstance;
@@ -641,7 +345,6 @@ WinMain(
         return 1;
     }
 
-    WNDCLASSA sasWc;
     RtlZeroMemory(&sasWc, sizeof(sasWc));
     sasWc.lpfnWndProc   = SasWndProc;
     sasWc.hInstance     = hInstance;
@@ -654,17 +357,12 @@ WinMain(
         return 1;
     }
 
-    INT DlgW = 380;
-    INT DlgH = 235;
-    INT PosX = (800 - DlgW) / 2;
-    INT PosY = (600 - DlgH) / 2;
-
     ghLogonWnd = CreateWindowExA(
         0,
         "VeaLogonWindowClass",
         "VeaOS Security - Log On",
         WS_OVERLAPPED | WS_CAPTION | WS_VISIBLE,
-        PosX, PosY, DlgW, DlgH,
+        (800 - DlgW) / 2, (600 - DlgH) / 2, DlgW, DlgH,
         NULL, NULL, hInstance, NULL
     );
     if (!ghLogonWnd)
@@ -672,17 +370,12 @@ WinMain(
         return 1;
     }
 
-    INT SasW = 360;
-    INT SasH = 275;
-    INT SasX = (800 - SasW) / 2;
-    INT SasY = (600 - SasH) / 2;
-
     ghSasWnd = CreateWindowExA(
         0,
         "VeaSasSecurityClass",
         "VeaOS SAS",
         WS_OVERLAPPED | WS_CAPTION,
-        SasX, SasY, SasW, SasH,
+        (800 - SasW) / 2, (600 - SasH) / 2, SasW, SasH,
         NULL, NULL, hInstance, NULL
     );
     if (!ghSasWnd)
@@ -690,11 +383,8 @@ WinMain(
         return 1;
     }
 
-    SetLogonNotifyWindow(ghLogonWnd);
     ShowWindow(ghLogonWnd, nCmdShow);
 
-    /* 3. Message Loop + navigasi Tab & Enter untuk form dialog */
-    MSG Msg;
     while (GetMessageA(&Msg, NULL, 0, 0) > 0)
     {
         if (Msg.message == WM_KEYDOWN)
@@ -721,7 +411,7 @@ WinMain(
             {
                 if (Msg.hwnd == ghEditUser || Msg.hwnd == ghEditPass || Msg.hwnd == ghBtnLogin)
                 {
-                    LogonAttemptSignIn(ghLogonWnd);
+                    UiSendCredentialsToLogonManager();
                     continue;
                 }
             }
