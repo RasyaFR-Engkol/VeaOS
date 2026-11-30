@@ -541,6 +541,12 @@ void __INTRIN__ __WriteBarrier(void)
     __asm__ __volatile__("sfence" ::: "memory");
 }
 
+void __INTRIN__ __ReadWriteBarrier(void)
+{
+    __ReadBarrier();
+    __WriteBarrier();
+}
+
 void __INTRIN__ __LoadTskReg(U16 Selector)
 {
     __asm__ __volatile__("ltr %0" : : "r"(Selector));
