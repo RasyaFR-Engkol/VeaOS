@@ -216,7 +216,7 @@ ExpTrayOnPaint(
     FillRect(hdc, &TrayRc, gTrayState.hTrayBrush);
 
     ExpTaskDrawButtons(hdc, &rc);
-    /* TODO: Panggil ExpTrayNotyPaint(hdc, &TrayRc); */
+    ExpTrayNotyPaint(hdc, &TrayRc);
 
     EndPaint(hWnd, &ps);
 }
@@ -258,9 +258,10 @@ ExpTrayWndProc(
                 NULL
             );
 
-            SetTimer(hWnd, EXP_IDT_SHELL_TICK, 1000, NULL);
+            // SSetTimer(hWnd, EXP_IDT_SHELL_TICK, 1000, NULL);
 
             ExpTaskInit(gTrayState.hWnd);
+            ExpTrayNotyInit(gTrayState.hWnd);
             return 0;
         }
 
@@ -276,6 +277,11 @@ ExpTrayWndProc(
             ExpTaskOnShellHook(wParam, (HWND)lParam);
             
             return 0;
+        }
+
+        case WM_COPYDATA:
+        {
+            return ExpTrayNotyOnCopyData((HWND)wParam, (PCOPYDATASTRUCT)lParam) ? TRUE : FALSE;
         }
 
         case WM_PAINT:
@@ -306,7 +312,7 @@ ExpTrayWndProc(
         {
             if (wParam == EXP_IDT_SHELL_TICK)
             {
-                /* TODO: ExpTrayNotyOnTick(hWnd); */
+                ExpTrayNotyOnTick(hWnd);
             }
             return 0;
         }
@@ -320,6 +326,7 @@ ExpTrayWndProc(
             DeregisterShellHookWindow(hWnd);
             SetTaskmanWindow(NULL);
             ExpTaskCleanup();
+            ExpTrayNotyCleanup();
             ExpTrayCleanupGdi(&gTrayState);
             PostQuitMessage(0);
             return 0;

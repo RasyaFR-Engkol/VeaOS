@@ -6,7 +6,7 @@
 
 // EXP Taskbar Size
 #define EXP_TASKBAR_HEIGHT      30
-#define EXP_TRAY_WIDTH          76
+#define EXP_TRAY_WIDTH          80
 #define EXP_TASK_AREA_LEFT      76
 
 // EXP Taskbar Const
@@ -52,3 +52,11 @@ ExpTaskOnClick(
     IN HWND  hTrayWnd,
     IN POINT pt
 );
+
+VOID ExpTrayNotyInit(IN HWND hTrayWnd);
+VOID ExpTrayNotyCleanup(VOID);
+VOID ExpTrayNotyOnTick(IN HWND hWnd);
+VOID ExpTrayNotyPaint(IN HDC hdc, IN const RECT *pTrayRc);
+BOOL ExpTrayNotyOnCopyData(IN HWND hSenderWnd, IN PCOPYDATASTRUCT pCds);
+
+#define EXP_TRAY_NOTIFY_DATA    1
