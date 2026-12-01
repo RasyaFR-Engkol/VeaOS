@@ -15,8 +15,6 @@
  * REVISION   : Creating file msg.c
  * --------------------------------------------------------------------- */
 
-#define MSG_POOL_ALLOCATE(_Size) UlAllocatePoolWithTag(NonPagedPool, _Size, 'gsMQ')
-#define MSG_POOL_FREE(_Pointer) UlFreePoolWithTag(_Pointer, 'gsMQ')
 
 LIST_ENTRY gThreadQueueListHead;
 BOOLEAN    gMsgSubsystemReady = FALSE;
@@ -105,6 +103,12 @@ MsgDereferenceSms(IN PSENT_MESSAGE Sms)
 {
     if (Sms && InterlockedDecrement(&Sms->RefCount) == 0)
     {
+        if (Sms->CopyDataBuffer != NULL)
+        {
+            MSG_POOL_FREE(Sms->CopyDataBuffer);
+            Sms->CopyDataBuffer = NULL;
+        }
+
         MSG_POOL_FREE(Sms);
     }
 }
@@ -486,7 +490,7 @@ MsgInternalReadMessage(
             QuitMsg.hwnd    = NULL;
             QuitMsg.message = WM_QUIT;
             QuitMsg.wParam  = (ULONG_PTR)Queue->QuitExitCode;
-            QuitMsg.time    = (ULONG)(KsQuerySystemTime() / 10000ULL);
+            QuitMsg.time  = (ULONG)(KsQueryInterruptTime() / 10000ULL);
             MsgQueryCurrentCursorPos(&QuitMsg.pt);
 
             if (MsgMatchesFilter(&QuitMsg, FilterHwnd, MsgMin, MsgMax))
@@ -518,7 +522,7 @@ MsgInternalReadMessage(
                 RtlZeroMemory(&LocalMsg, sizeof(MESSAGE_QUEUE));
                 LocalMsg.hwnd    = PaintHwnd;
                 LocalMsg.message = WM_PAINT;
-                LocalMsg.time    = (ULONG)(KsQuerySystemTime() / 10000ULL);
+                LocalMsg.time = (ULONG)(KsQueryInterruptTime() / 10000ULL);
                 MsgQueryCurrentCursorPos(&LocalMsg.pt);
                 HasMsg = TRUE;
                 break;
@@ -792,7 +796,7 @@ MsgEnqueueThreadMessage(
     Node->Msg.message = Message;
     Node->Msg.wParam  = wParam;
     Node->Msg.lParam  = lParam;
-    Node->Msg.time    = (ULONG)(KsQuerySystemTime() / 10000ULL);
+    Node->Msg.time = (ULONG)(KsQueryInterruptTime() / 10000ULL);
     MsgQueryCurrentCursorPos(&Node->Msg.pt);
 
     KsAcquireSpinLock(&Queue->Lock, &OldIrql);
@@ -1061,31 +1065,106 @@ MsgSendMessageToThread(
 )
 {
     KIRQL OldIrql;
+    PVOID KernelCopyData = NULL;
+
+    if (Message == WM_COPYDATA && lParam != 0)
+    {
+        COPYDATASTRUCT CapturedCds;
+
+        if (KeGetPreviousMode() == UserMode)
+        {
+            _VEA_TRY
+            {
+                ProbeForRead((PVOID)lParam, sizeof(COPYDATASTRUCT), sizeof(UCHAR));
+                RtlCopyMemory(&CapturedCds, (PVOID)lParam, sizeof(COPYDATASTRUCT));
+
+                if (CapturedCds.cbData > 0)
+                {
+                    if (!CapturedCds.lpData)
+                    {
+                        _VEA_YIELD(return 0;);
+                    }
+                    ProbeForRead(CapturedCds.lpData, CapturedCds.cbData, sizeof(UCHAR));
+                }
+            }
+            _VEA_EXCEPT(VEA_EXCEPTION_EXECUTE_HANDLER)
+            {
+                return 0;
+            }
+            _VEA_END;
+        }
+        else
+        {
+            RtlCopyMemory(&CapturedCds, (PVOID)lParam, sizeof(COPYDATASTRUCT));
+        }
+
+        ULONG TotalSize = sizeof(COPYDATASTRUCT) + CapturedCds.cbData;
+        KernelCopyData = MSG_POOL_ALLOCATE(TotalSize);
+        if (!KernelCopyData)
+        {
+            return 0;
+        }
+
+        PCOPYDATASTRUCT OutCds = (PCOPYDATASTRUCT)KernelCopyData;
+        OutCds->dwData = CapturedCds.dwData;
+        OutCds->cbData = CapturedCds.cbData;
+        OutCds->lpData = (CapturedCds.cbData > 0)
+            ? (PVOID)((PUCHAR)KernelCopyData + sizeof(COPYDATASTRUCT))
+            : NULL;
+
+        if (CapturedCds.cbData > 0)
+        {
+            _VEA_TRY
+            {
+                RtlCopyMemory(OutCds->lpData, CapturedCds.lpData, CapturedCds.cbData);
+            }
+            _VEA_EXCEPT(VEA_EXCEPTION_EXECUTE_HANDLER)
+            {
+                MSG_POOL_FREE(KernelCopyData);
+                return 0;
+            }
+            _VEA_END;
+        }
+    }
+
     PUSER_MESSAGE_QUEUE TargetQueue = MsgGetThreadQueue(TargetThread, TRUE);
     if (!TargetQueue)
     {
+        if (KernelCopyData)
+        {
+            MSG_POOL_FREE(KernelCopyData);
+        }
         return 0;
     }
 
     PSENT_MESSAGE Sms = (PSENT_MESSAGE)MSG_POOL_ALLOCATE(sizeof(SENT_MESSAGE));
     if (!Sms)
     {
+        if (KernelCopyData)
+        {
+            MSG_POOL_FREE(KernelCopyData);
+        }
         MsgDereferenceQueue(TargetQueue);
         return 0;
     }
 
     RtlZeroMemory(Sms, sizeof(SENT_MESSAGE));
-    Sms->hWnd      = hWnd;
-    Sms->Message   = Message;
-    Sms->wParam    = wParam;
-    Sms->lParam    = lParam;
-    Sms->RefCount  = 2; /* 1 milik caller ini, 1 milik TargetQueue */
+    Sms->hWnd           = hWnd;
+    Sms->Message        = Message;
+    Sms->wParam         = wParam;
+    Sms->lParam         = (KernelCopyData != NULL) ? (LONG_PTR)KernelCopyData : lParam;
+    Sms->CopyDataBuffer = KernelCopyData;
+    Sms->RefCount       = 2; /* 1 milik caller ini, 1 milik TargetQueue */
     KsInitializeEvent(&Sms->ReplyEvent, NotificationEvent, FALSE);
 
     KsAcquireSpinLock(&TargetQueue->Lock, &OldIrql);
     if (TargetQueue->Destroyed)
     {
         KsReleaseSpinLock(&TargetQueue->Lock, OldIrql);
+        if (KernelCopyData)
+        {
+            MSG_POOL_FREE(KernelCopyData);
+        }
         MSG_POOL_FREE(Sms);
         MsgDereferenceQueue(TargetQueue);
         return 0;

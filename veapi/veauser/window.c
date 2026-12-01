@@ -1151,6 +1151,8 @@ Routine Description:
     procedure via a kernel-to-user callback. For WM_CREATE messages with a
     NULL lParam, it marshals a CREATESTRUCTA payload along with the window
     title and class name into the callback buffer using relative offsets.
+    For WM_COPYDATA messages, it marshals COPYDATASTRUCT and its payload
+    buffer into the callback buffer using relative offsets.
 
 Arguments:
 
@@ -1170,7 +1172,9 @@ Return Value:
 
 --*/
 {
-    UCHAR Payload[sizeof(WNDPROC_CALLBACK_ARGS) + sizeof(CREATESTRUCTA) + 128];
+    UCHAR StackPayload[sizeof(WNDPROC_CALLBACK_ARGS) + sizeof(CREATESTRUCTA) + 128];
+    PUCHAR Payload = StackPayload;
+    BOOLEAN PoolAllocated = FALSE;
     PWNDPROC_CALLBACK_ARGS Args = (PWNDPROC_CALLBACK_ARGS)Payload;
     ULONG InputLength = sizeof(WNDPROC_CALLBACK_ARGS);
     PVOID CallbackResult = NULL;
@@ -1182,7 +1186,7 @@ Return Value:
         return 0;
     }
 
-    RtlZeroMemory(Payload, sizeof(Payload));
+    RtlZeroMemory(StackPayload, sizeof(StackPayload));
 
     Args->lpfnWndProc = Wnd->lpfnWndProc;
     Args->hWnd        = Wnd->hWnd;
@@ -1240,6 +1244,73 @@ Return Value:
         /* Tandai lParam dengan offset relatif CREATESTRUCTA dari awal Args */
         Args->lParam = (LPARAM)OffsetCs;
     }
+    else if (Msg == WM_COPYDATA && lParam != 0)
+    {
+        COPYDATASTRUCT CapturedCds;
+
+        _VEA_TRY
+        {
+            RtlCopyMemory(&CapturedCds, (PVOID)lParam, sizeof(COPYDATASTRUCT));
+        }
+        _VEA_EXCEPT(VEA_EXCEPTION_EXECUTE_HANDLER)
+        {
+            return 0;
+        }
+        _VEA_END;
+
+        if (CapturedCds.cbData > 0 && CapturedCds.lpData == NULL)
+        {
+            return 0;
+        }
+
+        ULONG OffsetCds  = sizeof(WNDPROC_CALLBACK_ARGS);
+        ULONG OffsetData = OffsetCds + sizeof(COPYDATASTRUCT);
+        InputLength      = OffsetData + CapturedCds.cbData;
+
+        if (InputLength > sizeof(StackPayload))
+        {
+            Payload = (PUCHAR)MSG_POOL_ALLOCATE(InputLength);
+            if (!Payload)
+            {
+                return 0;
+            }
+            PoolAllocated = TRUE;
+            RtlZeroMemory(Payload, InputLength);
+
+            Args = (PWNDPROC_CALLBACK_ARGS)Payload;
+            Args->lpfnWndProc = Wnd->lpfnWndProc;
+            Args->hWnd        = Wnd->hWnd;
+            Args->Msg         = Msg;
+            Args->wParam      = wParam;
+        }
+
+        PCOPYDATASTRUCT DstCds = (PCOPYDATASTRUCT)(Payload + OffsetCds);
+        DstCds->dwData = CapturedCds.dwData;
+        DstCds->cbData = CapturedCds.cbData;
+        DstCds->lpData = (CapturedCds.cbData > 0)
+            ? (PVOID)(ULONG_PTR)(OffsetData - OffsetCds)
+            : NULL;
+
+        if (CapturedCds.cbData > 0)
+        {
+            _VEA_TRY
+            {
+                RtlCopyMemory(Payload + OffsetData, CapturedCds.lpData, CapturedCds.cbData);
+            }
+            _VEA_EXCEPT(VEA_EXCEPTION_EXECUTE_HANDLER)
+            {
+                if (PoolAllocated)
+                {
+                    MSG_POOL_FREE(Payload);
+                }
+                return 0;
+            }
+            _VEA_END;
+        }
+
+        /* Tandai lParam dengan offset relatif COPYDATASTRUCT dari awal Args */
+        Args->lParam = (LPARAM)OffsetCds;
+    }
 
     Status = KsUserModeCallback(
         USER_CALLBACK_WNDPROC,
@@ -1248,6 +1319,11 @@ Return Value:
         &CallbackResult,
         &ResultLength
     );
+
+    if (PoolAllocated)
+    {
+        MSG_POOL_FREE(Payload);
+    }
 
     if (!VEA_SUCCESS(Status))
     {

@@ -473,7 +473,7 @@ TimerCheckThreadTimers(
         OutMsg->message = WM_TIMER;
         OutMsg->wParam  = Tmr->nIDEvent;
         OutMsg->lParam  = (LPARAM)Tmr->TimerProc;
-        OutMsg->time    = (ULONG)(KsQuerySystemTime() / 10000ULL);
+        OutMsg->time    = (ULONG)(KsQueryInterruptTime() / 10000ULL);
 
         if (RemoveMsg)
         {
