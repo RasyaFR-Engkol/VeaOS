@@ -337,6 +337,10 @@ UlPhase1(VOID)
     PRTL_USER_PROCESS_PARAMETERS ProcessParameters = NULL;
     PCHAR ProcessEnvironment = NULL;
     LARGE_INTEGER Timeout;
+    TIME_FIELDS TimeFields;
+    LARGE_INTEGER SystemBootTime, UniversalBootTime, OldTime;
+    ULONG LastTzBias;
+    BOOLEAN ResetBias = FALSE;
     VEASTATUS Status;
 
     KdPrintf("PHASE1\n\r");
@@ -445,10 +449,40 @@ UlPhase1(VOID)
     if (!PoInitSystem(0)) KsBugCheck(INTERNAL_POWER_ERROR);
 
     /*
-    
-        Block of Y2k Hack Legacy Code
+     * Query CMOS RTC and initialize SystemTime 
+     */
+    if (HctQueryRealTimeClock(&TimeFields))
+    {
+        if (RtlTimeFieldsToTime(&TimeFields, &SystemBootTime))
+        {
+            UniversalBootTime = SystemBootTime;
 
-    */
+            if (!UlRealTimeIsUniversal)
+            {
+                if (UlLastTimeZoneBias == 0xFFFFFFFF)
+                {
+                    ResetBias = TRUE;
+                    UlLastTimeZoneBias = UlAltTimeZoneBias;
+                }
+
+                UlTimeZoneBias.QuadPart = (LONGLONG)(LONG)UlLastTimeZoneBias * 600000000LL;
+
+                if (KiUserSharedData != NULL)
+                {
+                    KsWriteSystemTime((PKSYSTEM_TIME)&KiUserSharedData->TimeZoneBias,
+                                      (ULONGLONG)UlTimeZoneBias.QuadPart);
+                }
+
+                UniversalBootTime.QuadPart = SystemBootTime.QuadPart +
+                                             UlTimeZoneBias.QuadPart;
+            }
+
+            KsSetSystemTime(&UniversalBootTime, &OldTime);
+
+            KsBootTime = UniversalBootTime;
+            KsBootTimeBias = 0;
+        }
+    }
 
     /*
     
@@ -498,11 +532,22 @@ UlPhase1(VOID)
 
     /* Todo: Initialize Cache (we should create Cache Manager) */
 
-    /*
-    
-        Block of code to initialize time if timezone resetted
-    
-    */
+    LastTzBias = UlLastTimeZoneBias;
+    UlRefreshTimeZoneInformation(&SystemBootTime);
+    if (ResetBias)
+    {
+        RtlLocalTimeToSystemTime(&SystemBootTime, &UniversalBootTime);
+        KsBootTime = UniversalBootTime;
+        KsBootTimeBias = 0;
+
+        KsSetSystemTime(&UniversalBootTime, &OldTime);
+    }
+    else if (LastTzBias != UlLastTimeZoneBias)
+    {
+        LARGE_INTEGER CurrentUtc;
+        CurrentUtc.QuadPart = (LONGLONG)KsQuerySystemTime();
+        KsSetSystemTime(&CurrentUtc, &OldTime);
+    }
 
     //
     // TODO:

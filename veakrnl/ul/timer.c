@@ -415,7 +415,7 @@ VeaQueryTimer(
     /* Kunci spinlock agar pembacaan 64-bit DueTime di i686 tidak tearing */
     KsAcquireSpinLock(&TimerObject->Lock, &OldIrql);
 
-    CurrentSystemTime = KsQuerySystemTime();
+    CurrentSystemTime = KsQueryInterruptTime();
     BasicInfo.TimeRemaining.QuadPart =
         TimerObject->KeTimer.DueTime.QuadPart - (LONGLONG)CurrentSystemTime;
     BasicInfo.SignalState = (BOOLEAN)TimerObject->KeTimer.Header.SignalState;
