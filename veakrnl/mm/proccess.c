@@ -364,6 +364,88 @@ MmDeleteTeb(
     DPRINT("[MM/TEB] MmDeleteTeb SUCCESS: TebVa=0x%08X\n", TebVa);
 }
 
+VEASTATUS
+VEAPI
+MmMapUserSharedData(IN PEPROCESS Process)
+{
+    ULONG UserSharedVa = MM_SHARED_USER_DATA_VA;
+    BOOLEAN IsAttached = FALSE;
+    PMMPDE Pde;
+    PMMPTE Pte;
+    MMPTE TempPte;
+
+    if (!Process || KiUserSharedDataPhysPage == 0)
+        return STATUS_INVALID_PARAMETER;
+
+    /* 1. Pastikan sedang berada di konteks CR3 proses target */
+    if ((PEPROCESS)PtGetCurrentProcess() != Process)
+    {
+        PtAttachProcess((PKPROCESS)Process);
+        IsAttached = TRUE;
+    }
+
+    /* 2. Pastikan Page Table (PDE) untuk 0x7FFE0000 ada */
+    if (!MmpEnsurePageTable(UserSharedVa))
+    {
+        if (IsAttached) PtDetachProcess();
+        return STATUS_INSUFFICIENT_RESOURCES;
+    }
+
+    Pde = MiAddressToPde(UserSharedVa);
+    if (!Pde->Hard.Owner)
+    {
+        Pde->Hard.Owner = 1;
+    }
+
+    /* 3. Pasang PTE: Owner = 1 (User Ring 3), Write = 0 (Read-Only untuk User!) */
+    Pte = MiAddressToPte(UserSharedVa);
+    MI_MAKE_VALID_PTE(TempPte, KiUserSharedDataPhysPage >> PAGE_SHIFT, 1, 0);
+    MI_WRITE_VALID_PTE(Pte, TempPte);
+    MMI_INVALIDATE_TLB(UserSharedVa);
+
+    if (IsAttached)
+    {
+        PtDetachProcess();
+    }
+
+    return STATUS_SUCCESS;
+}
+
+VOID
+VEAPI
+MmUnmapUserSharedData(IN PEPROCESS Process)
+{
+    ULONG UserSharedVa = MM_SHARED_USER_DATA_VA;
+    BOOLEAN IsAttached = FALSE;
+    PMMPDE Pde;
+    PMMPTE Pte;
+
+    if (!Process)
+        return;
+
+    if ((PEPROCESS)PtGetCurrentProcess() != Process)
+    {
+        PtAttachProcess((PKPROCESS)Process);
+        IsAttached = TRUE;
+    }
+
+    Pde = MiAddressToPde(UserSharedVa);
+    if (Pde->Hard.Valid)
+    {
+        Pte = MiAddressToPte(UserSharedVa);
+        if (Pte->Hard.Valid)
+        {
+            /* Hapus PTE saja, JANGAN free KiUserSharedDataPhysPage */
+            MI_ERASE_PTE(Pte);
+            MMI_INVALIDATE_TLB(UserSharedVa);
+        }
+    }
+
+    if (IsAttached)
+    {
+        PtDetachProcess();
+    }
+}
 
 VEASTATUS
 VEAPI
@@ -531,6 +613,19 @@ MmInitializeProcessAddressSpace(
     }
 
     //
+    // 1.5 Map User Shared Data
+    //
+    Status = MmMapUserSharedData(Process);
+    if (!VEA_SUCCESS(Status))
+    {
+        if (IsAttached)
+        {
+            PtDetachProcess();
+        }
+        return Status;
+    }
+
+    //
     // 2. TANDAI STATUS ALAMAT MEMORI SAMA SEPERTI REACTOS (PHASE 2)
     //
     Process->AddressSpaceInitialized = TRUE;
@@ -666,6 +761,8 @@ MmDeleteProcessAddressSpace(
         PtAttachProcess((PKPROCESS)Process);
         IsAttached = TRUE;
     }
+
+    MmUnmapUserSharedData(Process);
 
     PULONG PageDirVa = (PULONG)MM_GET_PD();
 
