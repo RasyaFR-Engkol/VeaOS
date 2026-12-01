@@ -221,3 +221,84 @@ VeaSetEvent(
 
     return STATUS_SUCCESS;
 }
+
+VEASTATUS
+VEAPI
+VeaOpenEvent(
+    OUT PHANDLE EventHandle,
+    IN ACCESS_MASK DesiredAccess,
+    IN POBJECT_ATTRIBUTES ObjectAttributes
+)
+{
+    KPROCESSOR_MODE PreviousMode;
+    OBJECT_ATTRIBUTES LocalObjectAttributes;
+    POBJECT_ATTRIBUTES CapturedObjectAttributes;
+    HANDLE LocalEventHandle;
+    VEASTATUS Status;
+
+    PreviousMode = KeGetPreviousMode();
+    CapturedObjectAttributes = ObjectAttributes;
+    LocalEventHandle = NULL;
+
+    if (PreviousMode == UserMode)
+    {
+        if (EventHandle == NULL || ObjectAttributes == NULL)
+            return STATUS_ACCESS_VIOLATION;
+
+        _VEA_TRY
+        {
+            ProbeForWrite(EventHandle, sizeof(HANDLE), sizeof(ULONG));
+            *EventHandle = NULL;
+
+            ProbeForRead(ObjectAttributes, sizeof(OBJECT_ATTRIBUTES), sizeof(ULONG));
+            RtlCopyMemory(
+                &LocalObjectAttributes,
+                ObjectAttributes,
+                sizeof(OBJECT_ATTRIBUTES)
+            );
+            CapturedObjectAttributes = &LocalObjectAttributes;
+        }
+        _VEA_EXCEPT(VEA_EXCEPTION_EXECUTE_HANDLER)
+        {
+            return STATUS_ACCESS_VIOLATION;
+        }
+        _VEA_END;
+    }
+    else if (EventHandle == NULL || ObjectAttributes == NULL)
+    {
+        return STATUS_INVALID_PARAMETER;
+    }
+
+    Status = ObOpenObjectByName(
+        CapturedObjectAttributes,
+        UlEventObjectType,
+        PreviousMode,
+        DesiredAccess,
+        NULL,
+        &LocalEventHandle
+    );
+    if (!VEA_SUCCESS(Status))
+        return Status;
+
+    if (PreviousMode == UserMode)
+    {
+        _VEA_TRY
+        {
+            *EventHandle = LocalEventHandle;
+        }
+        _VEA_EXCEPT(VEA_EXCEPTION_EXECUTE_HANDLER)
+        {
+            VeaClose(LocalEventHandle);
+            return STATUS_ACCESS_VIOLATION;
+        }
+        _VEA_END;
+    }
+    else
+    {
+        *EventHandle = LocalEventHandle;
+    }
+
+    return STATUS_SUCCESS;
+}
+
+/* EOF */
