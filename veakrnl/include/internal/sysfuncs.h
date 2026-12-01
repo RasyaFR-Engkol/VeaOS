@@ -62,3 +62,9 @@ SVC_(OpenTimer, 3)                    /* SSN 60 */
 SVC_(SetTimer, 7)                     /* SSN 61 */
 SVC_(CreateTimer, 4)                  /* SSN 62 */
 SVC_(OpenProcess, 4)                  /* SSN 63 */
+SVC_(OpenEvent, 3)                    /* SSN 64 */
+SVC_(FlushKey, 1)                     /* SSN 65 */
+SVC_(CreateJobObject, 3)              /* SSN 66 */
+SVC_(AssignProcessToJobObject, 2)     /* SSN 67 */
+SVC_(TerminateJobObject, 2)           /* SSN 68 */
+SVC_(QuerySystemTime, 1)              /* SSN 69 */
