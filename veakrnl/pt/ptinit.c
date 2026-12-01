@@ -60,6 +60,9 @@ PtpInitSystem0(VOID)
     // Initialize RunQueue by every CPU
     PtInitializeRunQueues();
 
+    // Initialize Job Support
+    if (!PtpInitJobSupport()) return FALSE;
+
     //
     // Initializing PtpCidTable for Client ID making
     //

@@ -178,6 +178,7 @@ PtpCreateProcess(
     Process->ExitStatus = STATUS_PENDING;
     InitializeListHead(&Process->ThreadListHead);
     InitializeListHead(&Process->ActiveProcessLinks);
+    InitializeListHead(&Process->JobLinks);
 
     MmpInitializeProcessVadTree(Process);
 
@@ -371,6 +372,15 @@ PtpCreateProcess(
     //
     // 8. INSERT PROCESS TO ACTIVE LIST & OBJECT MANAGER TABLE
     //
+    if (Parent && Parent->Job != NULL && !(Flags & PROCESS_CREATE_FLAGS_BREAKAWAY))
+    {
+        Status = PtpAssignProcessToJob(Parent->Job, Process);
+        if (!VEA_SUCCESS(Status))
+        {
+            goto CleanupWithRef;
+        }
+    }
+
     KsEnterCriticalRegion();
     InsertTailList(&PtProcessList, &Process->ActiveProcessLinks);
     KsLeaveCriticalRegion();
@@ -394,7 +404,8 @@ PtpCreateProcess(
     Process->CreateTime.QuadPart = KsQuerySystemTime();
 
 CleanupWithRef:
-    //SSSObDereferenceObject(Process);
+    //SObDereferenceObject(Process);
+    PtpRemoveProcessFromJob(Process);
 
 Cleanup:
     if (Parent) ObDereferenceObject(Parent);
@@ -1211,6 +1222,8 @@ PtDeleteProcess(
     {
         return;
     }
+
+    PtpRemoveProcessFromJob(Process);
 
     /* 1. Safety net: pastikan sudah lepas dari PtProcessList */
     OldIrql = KsAcquireDispatcherLock();

@@ -256,6 +256,8 @@ PtpExitThread(
     {
         KIRQL ListIrql;
 
+        PtpRemoveProcessFromJob(ParentProcess);
+
         /* Cabut dari daftar proses aktif begitu thread terakhir exit */
         ListIrql = KsAcquireDispatcherLock();
         if (!IsListEmpty(&ParentProcess->ActiveProcessLinks) &&
@@ -282,6 +284,11 @@ PtpExitThread(
     }
 
     Flags = PtpSaveAndDisableInterrupts();
+    if (CurrentThread->Cid.UniqueThread)
+    {
+        UlDestroyHandle(PtpCidTable, CurrentThread->Cid.UniqueThread);
+        CurrentThread->Cid.UniqueThread = NULL;
+    }
     InsertTailList(&PtDeadThreadListHead, &CurrentThread->ThreadListEntry);
     PtYieldThread();
     PtpRestoreInterrupts(Flags);
