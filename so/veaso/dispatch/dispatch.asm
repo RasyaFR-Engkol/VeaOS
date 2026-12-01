@@ -51,8 +51,8 @@ KsiUserCallbackDispatcher:
     mov edx, [ecx + 16]         ; edx = lParam mentah
 
     ; Fixup CREATESTRUCTA jika Msg == WM_CREATE (0x0001) dan lParam berupa offset (< 0x1000)
-    cmp dword [ecx + 8], 1      ; Pastikan nilai WM_CREATE di header kamu == 1
-    jne .push_args
+    cmp dword [ecx + 8], 1
+    jne .check_copydata
     test edx, edx
     jz .push_args
     cmp edx, 0x1000
@@ -70,9 +70,28 @@ KsiUserCallbackDispatcher:
     test eax, eax
     jz .push_args
     add [edx + 0x28], edx       ; Jadikan pointer Ring 3 valid
+    jmp .push_args
+
+.check_copydata:
+    ; Fixup COPYDATASTRUCT jika Msg == WM_COPYDATA (0x004A) dan lParam berupa offset (< 0x1000)
+    cmp dword [ecx + 8], 0x4A
+    jne .push_args
+    test edx, edx
+    jz .push_args
+    cmp edx, 0x1000
+    jae .push_args
+
+    add edx, ecx                ; edx = pointer COPYDATASTRUCT di user stack
+
+    cmp dword [edx + 0x04], 0   ; Cds->cbData == 0?
+    je .push_args
+    mov eax, [edx + 0x08]       ; Cds->lpData (offset dari awal Cds)
+    test eax, eax
+    jz .push_args
+    add [edx + 0x08], edx       ; Jadikan Cds->lpData pointer Ring 3 valid
 
 .push_args:
-    push edx                    ; lParam (sudah jadi pointer Cs jika WM_CREATE)
+    push edx                    ; lParam (sudah jadi pointer Cs / Cds jika di-marshal)
     push dword [ecx + 12]       ; wParam
     push dword [ecx + 8]        ; Msg
     push dword [ecx + 4]        ; hWnd
