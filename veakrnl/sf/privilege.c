@@ -93,8 +93,8 @@ VEAPI
 SfpAllocateLocallyUniqueId(VOID)
 {
     LUID NewLuid;
-    ULONGLONG Val = __InterlockedIncrement((volatile I32*)SfGlobalLuidCounter);
-    NewLuid.LowPart  = (ULONG)(Val & 0xFFFFFFFF);
-    NewLuid.HighPart = (LONG)(Val >> 32);
+    ULONG Val = (ULONG)__InterlockedIncrement((volatile I32*)&SfGlobalLuidCounter);
+    NewLuid.LowPart  = Val;
+    NewLuid.HighPart = 0;
     return NewLuid;
 }
