@@ -650,6 +650,7 @@ typedef struct _SENT_MESSAGE
     ULONG      Message;
     ULONG_PTR  wParam;
     LONG_PTR   lParam;
+    PVOID      CopyDataBuffer;   /* Buffer kernel hasil marshal WM_COPYDATA (NULL jika bukan) */
     LRESULT    Result;
     KEVENT     ReplyEvent;
     LONG       RefCount;         /* 2 = dipegang sender + target queue (anti use-after-free) */
@@ -1086,5 +1087,8 @@ VEAPI
 VeaUserUpdateWindow(
     IN HWND hWnd
 );
+
+#define MSG_POOL_ALLOCATE(_Size) UlAllocatePoolWithTag(NonPagedPool, _Size, 'gsMQ')
+#define MSG_POOL_FREE(_Pointer) UlFreePoolWithTag(_Pointer, 'gsMQ')
 
 #endif
