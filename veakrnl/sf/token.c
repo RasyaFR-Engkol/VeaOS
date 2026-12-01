@@ -26,7 +26,9 @@ SfCreateSystemGenericToken(VOID)
     Token->SupplementaryGroups = UlAllocatePoolZero(NonPagedPool, sizeof(PVEA_SID), 'PSID');
     Token->SupplementaryGroups[0] = SfAdministratorSid;
 
-    Token->PrivilegeMask = 0xFFFFFFFF;
+    Token->PrivilegeMask     = 0xFFFFFFFF;
+    Token->PrivilegesPresent = 0xFFFFFFFFFFFFFFFFULL;
+    Token->PrivilegesEnabled = 0xFFFFFFFFFFFFFFFFULL; /* Atau 0 jika ingin wajib di-enable manual lewat VeaAdjustPrivilegesToken */
 
     Token->DefaultDacl = SfCreateDefaultSystemDacl();
 
