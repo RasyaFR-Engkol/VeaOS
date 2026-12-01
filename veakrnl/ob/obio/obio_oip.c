@@ -75,21 +75,18 @@ ObiopCompleteRequestApc(
         Oip->AssociatedOip.SystemBuffer != NULL &&
         Oip->StatusInformation.Information > 0)
     {
-        if (RequestMajor == OIP_MJ_READ || RequestMajor == OIP_MJ_DEVICE_CONTROL)
+        if ((ULONG_PTR)Oip->UserBuffer < 0x80000000UL && Thread == NULL)
         {
-            if ((ULONG_PTR)Oip->UserBuffer < 0x80000000UL && Thread == NULL)
-            {
-                Oip->StatusInformation.Status = STATUS_INVALID_USER_BUFFER;
-                Oip->StatusInformation.Information = 0;
-            }
-            else
-            {
-                RtlCopyMemory(
-                    Oip->UserBuffer,
-                    Oip->AssociatedOip.SystemBuffer,
-                    Oip->StatusInformation.Information
-                );
-            }
+            Oip->StatusInformation.Status = STATUS_INVALID_USER_BUFFER;
+            Oip->StatusInformation.Information = 0;
+        }
+        else
+        {
+            RtlCopyMemory(
+                Oip->UserBuffer,
+                Oip->AssociatedOip.SystemBuffer,
+                Oip->StatusInformation.Information
+            );
         }
     }
 
