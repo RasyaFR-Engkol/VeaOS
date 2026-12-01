@@ -137,3 +137,6 @@ export __udivdi3
 export UlInitializeNPagedLookasideList
 export InterlockedPopEntrySList
 export InterlockedPushEntrySList
+export ProbeForRead
+export ProbeForWrite
+export KsQueryInterruptTime
