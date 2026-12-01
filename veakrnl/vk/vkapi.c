@@ -900,6 +900,7 @@ VeaSetValueKey(
     {
         // Jika belum punya File Node sama sekali, pasang di head
         TargetNode->FirstValueOffset = FileNodeOffset;
+        VkpMarkCellDirty(Hive, KeyObject->KeyOffset);
     }
     else
     {
@@ -919,6 +920,7 @@ VeaSetValueKey(
             {
                 // Sambungkan ke ekor
                 CurrentFileNode->NextValueOffset = FileNodeOffset;
+                VkpMarkCellDirty(Hive, CurrentOffset);
                 break;
             }
 
@@ -1181,23 +1183,52 @@ VEASTATUS
 VEAPI
 VeaInitializeKey(IN ULONG Flags)
 {
-    KdPrintf("[Vk] VeaInitializeKey: Flags=0x%X SamHive=%p\n", Flags, VkSamHive);
+    VEASTATUS Status;
+
+    KdPrintf("[Vk] VeaInitializeKey: Flags=0x%X SamHive=%p SoftwareHive=%p\n",
+             Flags, VkSamHive, VkSoftwareHive);
 
     if (Flags == VK_INIT_BOOT_SM)
     {
-        if (VkSamHive != NULL)
+        //
+        // 1. Mount SAM hive jika belum ter-load
+        //
+        if (VkSamHive == NULL)
         {
-            return STATUS_SUCCESS;
+            Status = VkpLoadAndMountHiveFromFile(
+                VK_SAM_HIVE_PATH,
+                VK_SAM_MOUNT_PATH,
+                &VkSamHive
+            );
+            KdPrintf("[Vk] VeaInitializeKey: SAM load returned 0x%X (Hive=%p)\n",
+                     Status, VkSamHive);
+            if (!VEA_SUCCESS(Status))
+            {
+                return Status;
+            }
+
+            ObDumpObjectTree();
         }
 
-        VEASTATUS Status = VkpLoadAndMountHiveFromFile(
-            VK_SAM_HIVE_PATH,
-            VK_SAM_MOUNT_PATH,
-            &VkSamHive
-        );
-        KdPrintf("[Vk] VeaInitializeKey: SAM load returned 0x%X (Hive=%p)\n",
-                 Status, VkSamHive);
-        return Status;
+        //
+        // 2. Mount SOFTWARE hive jika belum ter-load
+        //
+        if (VkSoftwareHive == NULL)
+        {
+            Status = VkpLoadAndMountHiveFromFile(
+                VK_SOFTWARE_HIVE_PATH,
+                VK_SOFTWARE_MOUNT_PATH,
+                &VkSoftwareHive
+            );
+            KdPrintf("[Vk] VeaInitializeKey: SOFTWARE load returned 0x%X (Hive=%p)\n",
+                     Status, VkSoftwareHive);
+            if (!VEA_SUCCESS(Status))
+            {
+                return Status;
+            }
+        }
+
+        return STATUS_SUCCESS;
     }
 
     if (Flags >= VK_INIT_BOOT_ACCEPTED)
@@ -1207,6 +1238,39 @@ VeaInitializeKey(IN ULONG Flags)
     }
 
     return STATUS_INVALID_PARAMETER;
+}
+
+VEASTATUS
+VEAPI
+VeaFlushKey(
+    IN HANDLE KeyHandle
+)
+{
+    PVK_KEY_OBJECT KeyObject = NULL;
+    KPROCESSOR_MODE PreviousMode = KeGetPreviousMode();
+    VEASTATUS Status;
+
+    if (!KeyHandle)
+    {
+        return STATUS_INVALID_HANDLE;
+    }
+
+    Status = ObReferenceObjectByHandle(
+        KeyHandle,
+        KEY_QUERY_VALUE,
+        VkKeyObjectType,
+        PreviousMode,
+        (PVOID*)&KeyObject
+    );
+    if (!VEA_SUCCESS(Status))
+    {
+        return Status;
+    }
+
+    Status = VkpFlushHive(KeyObject->HiveBase);
+
+    ObDereferenceObject(KeyObject);
+    return Status;
 }
 
 /* EOF */

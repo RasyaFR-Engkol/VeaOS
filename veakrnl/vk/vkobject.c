@@ -32,9 +32,7 @@ VkpInitializeKeyObjectPath(
     IN PVK_KEY_OBJECT KeyObject
 )
 {
-    const CHAR *RegistryPrefix = (KeyObject->HiveBase == VkSamHive)
-        ? "/REGISTRY/MACHINE/SAM"
-        : "/REGISTRY/MACHINE/SYSTEM";
+    const CHAR *RegistryPrefix;
     PKEY_DIRECTORY_NODE RootNode;
     PKEY_DIRECTORY_NODE CurrentNode;
     PKEY_DIRECTORY_NODE Components[64];
@@ -42,6 +40,19 @@ VkpInitializeKeyObjectPath(
     ULONG ComponentCount = 0;
     ULONG PathLength = 0;
     ULONG Position;
+
+    if (KeyObject->HiveBase == VkSamHive)
+    {
+        RegistryPrefix = "/REGISTRY/MACHINE/SAM";
+    }
+    else if (KeyObject->HiveBase == VkSoftwareHive)
+    {
+        RegistryPrefix = "/REGISTRY/MACHINE/SOFTWARE";
+    }
+    else
+    {
+        RegistryPrefix = "/REGISTRY/MACHINE/SYSTEM";
+    }
 
     if (!KeyObject || !KeyObject->HiveBase || !KeyObject->KeyNode)
     {

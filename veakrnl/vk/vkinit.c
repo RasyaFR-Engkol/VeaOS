@@ -86,7 +86,7 @@ VkpInitializeSystemHive(
     VkSystemHive->StableBinCount              = 1;
 
     // Allocate our DirtyHive cell
-    ULONG TotalBlocks = HiveLength / 0x1000;
+    ULONG TotalBlocks = HiveLength / VK_BLOCK_SIZE;
     VkSystemHive->DirtyVectorSize = (TotalBlocks / 32) + 1;
     VkSystemHive->DirtyVector = (PULONG)UlAllocatePoolWithTag(
         NonPagedPool, 

@@ -66,7 +66,29 @@ VEASTATUS
 VEAPI
 HvAllocateStableCell(IN PVK_HIVE Hive)
 {
-    // Raise IRQL
+    ULONG NewTotalBlocks = (Hive->Length + VK_BIN_SIZE) / VK_BLOCK_SIZE;
+    ULONG NeededVectorSize = (NewTotalBlocks / 32) + 1;
+    if (NeededVectorSize > Hive->DirtyVectorSize)
+    {
+        PULONG NewVector = (PULONG)UlAllocatePoolWithTag(
+            NonPagedPool,
+            NeededVectorSize * sizeof(ULONG),
+            'VkDv'
+        );
+        if (!NewVector)
+        {
+            return STATUS_INSUFFICIENT_RESOURCES;
+        }
+        RtlZeroMemory(NewVector, NeededVectorSize * sizeof(ULONG));
+        if (Hive->DirtyVector)
+        {
+            RtlCopyMemory(NewVector, Hive->DirtyVector, Hive->DirtyVectorSize * sizeof(ULONG));
+            UlFreePoolWithTag(Hive->DirtyVector, 'VkDv');
+        }
+        Hive->DirtyVector = NewVector;
+        Hive->DirtyVectorSize = NeededVectorSize;
+    }
+    
     KIRQL OldIRQL = KeRaiseIrql(DISPATCH_LEVEL);
 
     if (!Hive || Hive->StableBinCount >= MAX_STABLE_BINS)

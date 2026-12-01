@@ -17,6 +17,7 @@
 
 PVK_HIVE VkSystemHive = NULL;
 PVK_HIVE VkSamHive    = NULL;
+PVK_HIVE VkSoftwareHive = NULL;
 
 VOID
 VEAPI
@@ -235,7 +236,7 @@ VkpInitializeHiveFromBuffer(
         }
     }
 
-    ULONG TotalBlocks = HiveLength / 0x1000;
+    ULONG TotalBlocks = HiveLength / VK_BLOCK_SIZE;
     NewHive->DirtyVectorSize = (TotalBlocks / 32) + 1;
     NewHive->DirtyVector = (PULONG)UlAllocatePoolWithTag(
         NonPagedPool,
@@ -401,6 +402,13 @@ VkpLoadAndMountHiveFromFile(
         return Status;
     }
 
+    if (FileInfo.EndOfFile.LowPart == 0)
+    {
+        KdPrintf("[Vk] ERROR: Hive file '%s' reported 0 bytes!\n", FilePath);
+        VeaClose(FileHandle);
+        return STATUS_END_OF_FILE; // atau STATUS_REGISTRY_CORRUPT
+    }
+
     ULONG FileSize = FileInfo.EndOfFile.LowPart;
     PVOID TempBuf = UlAllocatePoolWithTag(NonPagedPool, FileSize, 'VkTp');
     if (!TempBuf)
@@ -449,6 +457,161 @@ VkpLoadAndMountHiveFromFile(
         KdPrintf("[Vk] VkpMountHive failed for '%s'\n", MountPath);
         return STATUS_UNSUCCESSFUL;
     }
+
+    return STATUS_SUCCESS;
+}
+
+VEASTATUS
+VEAPI
+VkpFlushHive(
+    IN PVK_HIVE Hive
+)
+{
+    HANDLE FileHandle = NULL;
+    OBJECT_ATTRIBUTES ObjAttr;
+    OIP_INFORMATION IoStatus;
+    LARGE_INTEGER ByteOffset;
+    VEASTATUS Status;
+
+    if (!Hive || !Hive->Header || !Hive->DirtyVector)
+    {
+        return STATUS_INVALID_PARAMETER;
+    }
+
+    if (Hive->IsReadOnly)
+    {
+        return STATUS_MEDIA_WRITE_PROTECTED;
+    }
+
+    if (!Hive->IsDirty)
+    {
+        return STATUS_SUCCESS;
+    }
+
+    if (!Hive->HiveFilePath.Buffer || Hive->HiveFilePath.Length == 0)
+    {
+        KdPrintf("[Vk] WARNING | Hive has no backing file path, cannot flush\n");
+        return STATUS_OBJECT_PATH_NOT_FOUND;
+    }
+
+    RtlZeroMemory(&ObjAttr, sizeof(OBJECT_ATTRIBUTES));
+    RtlZeroMemory(&IoStatus, sizeof(IoStatus));
+    ObjAttr.ObjectName = &Hive->HiveFilePath;
+
+    Status = VeaOpenFile(
+        &FileHandle,
+        FILE_GENERIC_WRITE | VEA_SYNCHRONIZE,
+        &ObjAttr,
+        &IoStatus,
+        0,
+        FILE_SYNCHRONOUS_IO_NONALERT
+    );
+    if (!VEA_SUCCESS(Status))
+    {
+        KdPrintf("[Vk] ERROR | VkpFlushHive failed to open '%s' (Status=0x%X)\n",
+                 Hive->HiveFilePath.Buffer, Status);
+        return Status;
+    }
+
+    // FASE 1: Naikkan PrimarySequence dan tulis Header Block (offset 0x0000)
+    Hive->Header->PrimarySequence++;
+    ByteOffset.QuadPart = 0;
+    RtlZeroMemory(&IoStatus, sizeof(IoStatus));
+
+    Status = VzWriteFile(
+        FileHandle,
+        NULL,
+        NULL,
+        NULL,
+        &IoStatus,
+        Hive->Header,
+        VK_BLOCK_SIZE,
+        &ByteOffset,
+        NULL
+    );
+    if (!VEA_SUCCESS(Status) || IoStatus.Information != VK_BLOCK_SIZE)
+    {
+        VeaClose(FileHandle);
+        return VEA_SUCCESS(Status) ? STATUS_UNSUCCESSFUL : Status;
+    }
+
+    // FASE 2: Iterasi seluruh block 0x1000 dan tulis hanya yang bit-nya aktif di DirtyVector
+    ULONG TotalBlocks = Hive->Length / VK_BLOCK_SIZE;
+    for (ULONG BlockIndex = 1; BlockIndex < TotalBlocks; BlockIndex++)
+    {
+        ULONG VectorIndex = BlockIndex / 32;
+        ULONG BitShift    = BlockIndex % 32;
+
+        if (VectorIndex >= Hive->DirtyVectorSize)
+        {
+            break;
+        }
+
+        if ((Hive->DirtyVector[VectorIndex] & (1UL << BitShift)) == 0)
+        {
+            continue;
+        }
+
+        ULONG BlockOffset = BlockIndex * VK_BLOCK_SIZE;
+        PVOID BlockPtr = VkpGetCellPointer(Hive, BlockOffset);
+        if (!BlockPtr)
+        {
+            continue;
+        }
+
+        ByteOffset.QuadPart = (LONGLONG)BlockOffset;
+        RtlZeroMemory(&IoStatus, sizeof(IoStatus));
+
+        Status = VzWriteFile(
+            FileHandle,
+            NULL,
+            NULL,
+            NULL,
+            &IoStatus,
+            BlockPtr,
+            VK_BLOCK_SIZE,
+            &ByteOffset,
+            NULL
+        );
+        if (!VEA_SUCCESS(Status) || IoStatus.Information != VK_BLOCK_SIZE)
+        {
+            KdPrintf("[Vk] ERROR | Failed writing block 0x%X (Status=0x%X, Written=%u)\n",
+                     BlockOffset, Status, IoStatus.Information);
+            VeaClose(FileHandle);
+            return VEA_SUCCESS(Status) ? STATUS_UNSUCCESSFUL : Status;
+        }
+    }
+
+    // FASE 3: Samakan SecondarySequence dan tulis ulang Header Block sebagai commit
+    Hive->Header->SecondarySequence = Hive->Header->PrimarySequence;
+    ByteOffset.QuadPart = 0;
+    RtlZeroMemory(&IoStatus, sizeof(IoStatus));
+
+    Status = VzWriteFile(
+        FileHandle,
+        NULL,
+        NULL,
+        NULL,
+        &IoStatus,
+        Hive->Header,
+        VK_BLOCK_SIZE,
+        &ByteOffset,
+        NULL
+    );
+
+    VeaClose(FileHandle);
+
+    if (!VEA_SUCCESS(Status) || IoStatus.Information != VK_BLOCK_SIZE)
+    {
+        return VEA_SUCCESS(Status) ? STATUS_UNSUCCESSFUL : Status;
+    }
+
+    // Bersihkan DirtyVector setelah seluruh perubahan committed ke disk
+    RtlZeroMemory(Hive->DirtyVector, Hive->DirtyVectorSize * sizeof(ULONG));
+    Hive->IsDirty = FALSE;
+
+    KdPrintf("[Vk] Flushed hive '%s' (Seq=%u)\n",
+             Hive->HiveFilePath.Buffer, Hive->Header->PrimarySequence);
 
     return STATUS_SUCCESS;
 }
