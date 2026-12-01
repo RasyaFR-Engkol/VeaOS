@@ -27,5 +27,5 @@ KsiDispatchInterrupt(VOID)
         KsiRetireDpcList(Prcb);
     }
 
-    PtSchedulerTick(KsQuerySystemTime());
+    PtSchedulerTick(KsQueryInterruptTime());
 }

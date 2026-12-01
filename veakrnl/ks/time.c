@@ -29,6 +29,7 @@ ULONGLONG KsSystemTime = 0;
 LIST_ENTRY KsTimerListHead;
 KDPC KiTimerExpireDpc;
 KSPIN_LOCK KsTimerListLock;
+ULONGLONG KsInterruptTime = 0;
 
 ULONGLONG
 VEAPI
@@ -46,8 +47,16 @@ ULONGLONG
 VEAPI
 KsQuerySystemTime(VOID)
 {
-    // Kembalikan system time
-    return KsSystemTime;
+    ULONGLONG SystemTime;
+    ULONG_PTR Flags;
+
+    Flags = __ReadEFlags();
+    __Stop();
+
+    SystemTime = KsSystemTime;
+
+    __WriteEFlags(Flags);
+    return SystemTime;
 }
 
 ULONGLONG
@@ -69,6 +78,90 @@ KsQuerySystemTimeNs(VOID)
     return SystemTime * 100ULL;
 }
 
+ULONGLONG
+VEAPI
+KsQueryInterruptTime(VOID)
+{
+    ULONGLONG InterruptTime;
+    ULONG_PTR Flags;
+
+    Flags = __ReadEFlags();
+    __Stop();
+
+    InterruptTime = KsInterruptTime;
+
+    __WriteEFlags(Flags);
+    return InterruptTime;
+}
+
+VOID
+VEAPI
+KsWriteSystemTime(
+    OUT PKSYSTEM_TIME SystemTime,
+    IN ULONGLONG NewTime
+)
+{
+    LONG High = (LONG)(NewTime >> 32);
+    ULONG Low = (ULONG)(NewTime & 0xFFFFFFFFULL);
+
+    /* Urutan wajib protokol lock-free NT: High1Time -> LowPart -> High2Time */
+    SystemTime->High1Time = High;
+    __asm__ __volatile__("" ::: "memory");
+    SystemTime->LowPart = Low;
+    __asm__ __volatile__("" ::: "memory");
+    SystemTime->High2Time = High;
+}
+
+VOID
+VEAPI
+KsSetSystemTime(
+    IN PLARGE_INTEGER NewTime,
+    OUT PLARGE_INTEGER OldTime OPTIONAL
+)
+{
+    LARGE_INTEGER LocalTime;
+    TIME_FIELDS TimeFields;
+    ULONG_PTR Flags;
+    LONGLONG Bias;
+
+    Flags = __ReadEFlags();
+    __Stop();
+
+    if (OldTime != NULL)
+    {
+        OldTime->QuadPart = (LONGLONG)KsSystemTime;
+    }
+
+    /* Perbarui waktu UTC absolut kernel & halaman SharedUserData */
+    KsSystemTime = (ULONGLONG)NewTime->QuadPart;
+    if (KiUserSharedData != NULL)
+    {
+        KsWriteSystemTime((PKSYSTEM_TIME)&KiUserSharedData->SystemTime, KsSystemTime);
+    }
+
+    /* Cek jika ada timer di KsTimerListHead yang jatuh tempo akibat perubahan jam */
+    if (!IsListEmpty(&KsTimerListHead))
+    {
+        PKTIMER FirstTimer = CONTAINING_RECORD(KsTimerListHead.Flink, KTIMER, TimerListEntry);
+        if (FirstTimer->DueTime.QuadPart <= KsSystemTime)
+        {
+            KsInsertQueueDpc(&KiTimerExpireDpc, NULL, NULL);
+        }
+    }
+
+    __WriteEFlags(Flags);
+
+    /* Konversi UTC -> Waktu Lokal dan simpan ke chip CMOS RTC agar tahan reboot */
+    if (KiUserSharedData != NULL)
+    {
+        Bias = ((LONGLONG)KiUserSharedData->TimeZoneBias.High1Time << 32) |
+               KiUserSharedData->TimeZoneBias.LowPart;
+        LocalTime.QuadPart = NewTime->QuadPart - Bias;
+        RtlTimeToTimeFields(&LocalTime, &TimeFields);
+        HctSetRealTimeClock(&TimeFields);
+    }
+}
+
 VOID
 VEAPI
 KsStallExecutionProcessor(
@@ -88,17 +181,26 @@ KsUpdateSystemTime(
 {
     PKPCR CurrentPcr = KeGetPcr();
     ULONGLONG NewSystemTime;
+    ULONGLONG NewInterruptTime;
     
     // Change system time now
     KsTickCount += Increment;
-
-    // Update System Time
+    KsInterruptTime += Increment;
+    NewInterruptTime = KsInterruptTime;
     NewSystemTime = KsiAdvanceSystemTime(Increment);
+
+    if (KiUserSharedData)
+    {
+        KsiWriteSharedSystemTime(&KiUserSharedData->InterruptTime, NewInterruptTime);
+        KsiWriteSharedSystemTime(&KiUserSharedData->SystemTime, NewSystemTime);
+        KsiWriteSharedSystemTime(&KiUserSharedData->TickCount, KsiTick.QuadPart);
+        KiUserSharedData->TickCountLowDeprecated = KsiTick.LowPart;
+    }
 
     if (!IsListEmpty(&KsTimerListHead))
     {
         PKTIMER FirstTimer = CONTAINING_RECORD(KsTimerListHead.Flink, KTIMER, TimerListEntry);
-        if (FirstTimer->DueTime.QuadPart <= NewSystemTime)
+        if ((ULONGLONG)FirstTimer->DueTime.QuadPart <= NewInterruptTime)
         {
             KsInsertQueueDpc(&KiTimerExpireDpc, NULL, NULL);
         }
@@ -174,7 +276,7 @@ KsSetTimer(
 {
     KIRQL OldIrql;
     BOOLEAN WasActive;
-    ULONGLONG CurrentSystemTime;
+    ULONGLONG CurrentInterruptTime;
 
     KsAcquireSpinLock(&KsTimerListLock, &OldIrql);
 
@@ -186,10 +288,10 @@ KsSetTimer(
     }
 
     // Konversi relative DueTime ke absolute
-    CurrentSystemTime = KsQuerySystemTime();
+    CurrentInterruptTime = KsQueryInterruptTime();
     if (DueTime.QuadPart < 0)
     {
-        Timer->DueTime.QuadPart = CurrentSystemTime - DueTime.QuadPart;
+        Timer->DueTime.QuadPart = CurrentInterruptTime - DueTime.QuadPart;
     }
     else
     {
@@ -291,12 +393,14 @@ KsiTimerExpirationDpcRoutine(
     IN PVOID SystemArgument2
 )
 {
-    ULONGLONG CurrentSystemTime = KsQuerySystemTime();
+    ULONGLONG CurrentInterruptTime = KsQueryInterruptTime();
 
     UNREFERENCED_PARAMETER(Dpc);
     UNREFERENCED_PARAMETER(DeferredContext);
     UNREFERENCED_PARAMETER(SystemArgument1);
     UNREFERENCED_PARAMETER(SystemArgument2);
 
-    KsiCheckTimerExpiration(CurrentSystemTime);
+    KsiCheckTimerExpiration(CurrentInterruptTime);
 }
+
+/* EOF */
