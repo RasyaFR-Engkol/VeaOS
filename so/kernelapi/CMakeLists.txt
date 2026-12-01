@@ -2,6 +2,7 @@ add_library(kernelapi SHARED
     processthread.c
     error.c
     main.c
+    api.c
 )
 
 target_include_directories(kernelapi PRIVATE

@@ -7,6 +7,7 @@
 #include <psdk/winuser.h>
 #include <psdk/resource.h>
 #include <psdk/msg.h>
+#include <psdk/veaso.h>
 #include <userapi.h>
 #include <rtl.h>
 

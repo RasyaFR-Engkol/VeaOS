@@ -16,6 +16,44 @@
  * REVISION   : Creating file processthread.c
  * --------------------------------------------------------------------- */
 
+/* PRIVATE ****************************************************************/
+
+static
+VOID
+UserpInitJobObjectAttributes(
+    OUT POBJECT_ATTRIBUTES ObjectAttributes,
+    IN LPSECURITY_ATTRIBUTES lpJobAttributes OPTIONAL,
+    IN PANSI_STRING ObjectName OPTIONAL
+)
+{
+    ULONG Attributes = 0;
+    PVOID SecurityDescriptor = NULL;
+
+    if (lpJobAttributes)
+    {
+        if (lpJobAttributes->bInheritHandle)
+        {
+            Attributes |= OBJ_INHERIT;
+        }
+        SecurityDescriptor = lpJobAttributes->lpSecurityDescriptor;
+    }
+
+    if (ObjectName)
+    {
+        Attributes |= OBJ_OPENIF;
+    }
+
+    InitializeObjectAttributes(
+        ObjectAttributes,
+        ObjectName,
+        Attributes,
+        NULL,
+        SecurityDescriptor
+    );
+}
+
+/* PUBLIC *****************************************************************/
+
 BOOL
 VEAPI
 CreateProcessA(
@@ -168,5 +206,143 @@ ExitProcess(
         __asm__ __volatile__("pause");
     }
 }
+
+HANDLE
+VEAPI
+CreateJobObjectA(
+    IN LPSECURITY_ATTRIBUTES lpJobAttributes OPTIONAL,
+    IN PSTR lpName OPTIONAL
+)
+{
+    VEASTATUS Status;
+    HANDLE hJob = NULL;
+    ANSI_STRING JobName;
+    PANSI_STRING pJobName = NULL;
+    OBJECT_ATTRIBUTES ObjectAttributes;
+
+    if (lpName && lpName[0] != '\0')
+    {
+        RtlInitAnsiString(&JobName, lpName);
+        pJobName = &JobName;
+    }
+
+    UserpInitJobObjectAttributes(&ObjectAttributes, lpJobAttributes, pJobName);
+
+    Status = VeaCreateJobObject(
+        &hJob,
+        JOB_OBJECT_ALL_ACCESS,
+        &ObjectAttributes
+    );
+
+    if (!VEA_SUCCESS(Status))
+    {
+        RtlSetLastVeapiError(Status);
+        return NULL;
+    }
+
+    if (Status == STATUS_OBJECT_NAME_EXISTS)
+    {
+        SetLastError(ERROR_ALREADY_EXISTS);
+    }
+    else
+    {
+        SetLastError(ERROR_SUCCESS);
+    }
+
+    return hJob;
+}
+
+HANDLE
+VEAPI
+OpenJobObjectA(
+    IN DWORD dwDesiredAccess,
+    IN BOOL bInheritHandle,
+    IN PSTR lpName
+)
+{
+#if 0
+    VEASTATUS Status;
+    HANDLE hJob = NULL;
+    ANSI_STRING JobName;
+    OBJECT_ATTRIBUTES ObjectAttributes;
+    ULONG Attributes = 0;
+
+    if (!lpName || lpName[0] == '\0')
+    {
+        SetLastError(ERROR_INVALID_PARAMETER);
+        return NULL;
+    }
+
+    if (bInheritHandle)
+    {
+        Attributes |= OBJ_INHERIT;
+    }
+
+    RtlInitAnsiString(&JobName, lpName);
+    InitializeObjectAttributes(
+        &ObjectAttributes,
+        &JobName,
+        Attributes,
+        NULL,
+        NULL
+    );
+
+    Status = VeaOpenJobObject(
+        &hJob,
+        (ACCESS_MASK)dwDesiredAccess,
+        &ObjectAttributes
+    );
+
+    if (!VEA_SUCCESS(Status))
+    {
+        RtlSetLastVeapiError(Status);
+        return NULL;
+    }
+
+    return hJob;
+#elif 1
+    DPRINT("OpenJobObjectA is unimplemented\n");
+    return NULL;
+#endif
+}
+
+BOOL
+VEAPI
+AssignProcessToJobObject(
+    IN HANDLE hJob,
+    IN HANDLE hProcess
+)
+{
+    VEASTATUS Status;
+
+    Status = VeaAssignProcessToJobObject(hJob, hProcess);
+    if (!VEA_SUCCESS(Status))
+    {
+        RtlSetLastVeapiError(Status);
+        return FALSE;
+    }
+
+    return TRUE;
+}
+
+BOOL
+VEAPI
+TerminateJobObject(
+    IN HANDLE hJob,
+    IN UINT uExitCode
+)
+{
+    VEASTATUS Status;
+
+    Status = VeaTerminateJobObject(hJob, (VEASTATUS)uExitCode);
+    if (!VEA_SUCCESS(Status))
+    {
+        RtlSetLastVeapiError(Status);
+        return FALSE;
+    }
+
+    return TRUE;
+}
+
 
 /* EOF */

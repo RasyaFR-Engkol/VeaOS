@@ -12,3 +12,4 @@
 #include <psdk/kernelapi.h>
 #include <vz_wrappers.h>
 
+#define UserSharedData          ((CONST KUSER_SHARED_DATA *)MM_SHARED_USER_DATA_VA)

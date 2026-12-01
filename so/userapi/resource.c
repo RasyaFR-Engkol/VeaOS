@@ -340,4 +340,30 @@ LoadStringA(
     return 0;
 }
 
+HMODULE
+VEAPI
+LoadLibraryA(
+    IN PCSTR lpLibFileName
+)
+{
+    ANSI_STRING DllName;
+    PVOID BaseAddress = NULL;
+    VEASTATUS Status;
+
+    if (!lpLibFileName || lpLibFileName[0] == '\0')
+    {
+        return NULL;
+    }
+
+    RtlInitAnsiString(&DllName, (PCHAR)lpLibFileName);
+
+    Status = LdrLoadDll(NULL, NULL, &DllName, &BaseAddress);
+    if (!VEA_SUCCESS(Status))
+    {
+        return NULL;
+    }
+
+    return (HMODULE)BaseAddress;
+}
+
 /* EOF */
