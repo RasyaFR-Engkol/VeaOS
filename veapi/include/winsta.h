@@ -20,8 +20,8 @@ typedef struct _DESKTOP_OBJECT
     PWINDOW_STATION_OBJECT  ParentWinSta;
     KSPIN_LOCK              Lock;
     LIST_ENTRY              WindowListHead;    
-    PVOID                   ForegroundWindow;  
-    PVOID                   FocusWindow;    
+    HWND                   ForegroundWindow;  
+    HWND                   FocusWindow;    
     ULONG                   BackgroundColor;  
     HWND                    TaskmanWindow;
     HWND                    ShellHookWindow; 

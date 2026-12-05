@@ -40,7 +40,47 @@ typedef struct _VEAPI_DISPLAY_DEVICE {
     LONG                     CursorY;
     BOOLEAN                  CursorVisible;
 } VEAPI_DISPLAY_DEVICE, *PVEAPI_DISPLAY_DEVICE;
-extern VEAPI_DISPLAY_DEVICE GpPrimaryDisplay;
+
+#define PDEV_DISPLAY        0x00000001
+#define PDEV_ENABLED        0x00000002
+#define PDEV_HARDWARE_ACCEL 0x00000004
+
+typedef struct _VEAGDI_DRIVER_FUNCTIONS {
+    PVOID   DriverContext;
+    DHPDEV  (VEAPI *DrvEnablePDEV)(PDEVICE_OBJECT DeviceObject,
+                                   PVIDEO_MODE_INFORMATION ModeInfo,
+                                   HDEV hdev);
+    VOID    (VEAPI *DrvCompletePDEV)(DHPDEV dhpdev, HDEV hdev);
+    VOID    (VEAPI *DrvDisablePDEV)(DHPDEV dhpdev);
+    BOOLEAN (VEAPI *DrvEnableSurface)(DHPDEV dhpdev, PVEAGDI_SURFACE OutSurface);
+    VOID    (VEAPI *DrvDisableSurface)(DHPDEV dhpdev);
+    BOOLEAN (VEAPI *DrvBitBlt)(PVEAGDI_SURFACE Dst, PVEAGDI_SURFACE Src,
+                               LONG DstX, LONG DstY, ULONG W, ULONG H, LONG SrcX, LONG SrcY);
+    BOOLEAN (VEAPI *DrvFillRect)(PVEAGDI_SURFACE Dst, LONG X, LONG Y,
+                                 ULONG W, ULONG H, ULONG ColorARGB);
+    VOID    (VEAPI *DrvPresentRect)(DHPDEV dhpdev, LONG X, LONG Y, ULONG W, ULONG H);
+    VOID    (VEAPI *DrvMovePointer)(DHPDEV dhpdev, LONG X, LONG Y);
+} VEAGDI_DRIVER_FUNCTIONS, *PVEAGDI_DRIVER_FUNCTIONS;
+
+typedef struct _GDI_PDEV {
+    LIST_ENTRY              ListEntry;
+    DHPDEV                  dhpdev;     
+    VEAGDI_DRIVER_FUNCTIONS pfn;        
+    VEAGDI_SURFACE          PrimarySurface;   
+    PVEAGDI_SURFACE         BackBuffer;    
+    LONG                    CursorX;
+    LONG                    CursorY;
+    ULONG                   Flags;       
+    PFILE_OBJECT            DisplayFileObject;
+} GDI_PDEV, *PGDI_PDEV;
+
+typedef struct _GDI_LDEV {
+    LIST_ENTRY              ListEntry;
+    ULONG                   RefCount;
+    VEAGDI_DRIVER_FUNCTIONS pfn;
+} GDI_LDEV, *PGDI_LDEV;
+
+extern PGDI_PDEV gPrimaryPdev;
 
 #define GDI_DC_MAGIC  0x43444947  /* 'GIDC' */
 
@@ -48,6 +88,7 @@ typedef struct _GDI_DC_OBJECT {
     ULONG       Magic;
     LIST_ENTRY  ListEntry;
     BOOLEAN Used;
+    PGDI_PDEV   pPdev;
     HDC     hDC;
     HWND    hWnd;
     LONG    OriginX;
@@ -69,6 +110,8 @@ typedef struct _GDI_DC_OBJECT {
     LONG    DirtyTop;
     LONG    DirtyRight;
     LONG    DirtyBottom;
+    BOOLEAN IsMemoryDc;
+    HBITMAP hBitmap;
 } GDI_DC_OBJECT, *PGDI_DC_OBJECT;
 
 #define WND_BORDER_WIDTH    3
@@ -87,7 +130,6 @@ ULONG   VEAPI VeaGdiGetPixel(IN HDC hdc, IN INT X, IN INT Y);
 BOOLEAN VEAPI VeaGdiLineTo(IN HDC hdc, IN INT X1, IN INT Y1, IN INT X2, IN INT Y2, IN ULONG ColorARGB);
 BOOLEAN VEAPI VeaGdiInvertRect(IN HDC hdc, IN CONST PRECT lprc);
 BOOLEAN VEAPI VeaGdiGradientFill(IN HDC hdc, IN CONST PRECT lprc, IN ULONG ColorStartARGB, IN ULONG ColorEndARGB, IN BOOLEAN Vertical);
-BOOLEAN VEAPI VeaGdiBitBlt(IN HDC hdc, IN INT DstX, IN INT DstY, IN ULONG Width, IN ULONG Height, IN CONST PULONG Pixels, IN ULONG SourceWidth, IN ULONG SourceHeight, IN INT SrcX, IN INT SrcY);
 BOOLEAN VEAPI VeaGdiTransparentBlt(IN HDC hdc, IN INT DstX, IN INT DstY, IN ULONG Width, IN ULONG Height, IN CONST PULONG Pixels, IN ULONG SourceWidth, IN ULONG SourceHeight, IN INT SrcX, IN INT SrcY, IN ULONG TransparentColorRGB);
 BOOLEAN VEAPI VeaGdiAlphaBlend(IN HDC hdc, IN INT DstX, IN INT DstY, IN ULONG Width, IN ULONG Height, IN CONST PULONG Pixels, IN ULONG SourceWidth, IN ULONG SourceHeight, IN INT SrcX, IN INT SrcY, IN UCHAR Alpha);
 BOOLEAN VEAPI VeaGdiDrawGlyph(IN HDC hdc, IN INT X, IN INT Y, IN CONST UCHAR GlyphBitmap[16], IN ULONG TextColorARGB, IN ULONG BkColorARGB, IN BOOLEAN TransparentBk);
@@ -310,13 +352,14 @@ typedef struct _GDI_LOADED_FACE {
 } GDI_LOADED_FACE, *PGDI_LOADED_FACE;
 
 typedef struct _GDI_FONT_OBJECT {
-    ULONG            Magic;
-    LIST_ENTRY       ListEntry;
-    PGDI_LOADED_FACE ParentFace;
-    ULONG            PixelHeight;
-    INT              Ascender;
-    INT              LineHeight;
-    GDI_CACHED_GLYPH Glyphs[FONT_CACHE_COUNT];
+    LIST_ENTRY        ListEntry;
+    ULONG             Magic;
+    ULONG             RefCount;       /* Jumlah HFONT aktif yang mereferensikan cache ini */
+    PGDI_LOADED_FACE  ParentFace;
+    ULONG             PixelHeight;
+    INT               Ascender;
+    INT               LineHeight;
+    GDI_CACHED_GLYPH  Glyphs[FONT_CACHE_COUNT];
 } GDI_FONT_OBJECT, *PGDI_FONT_OBJECT;
 
 #define DEFAULT_SYSTEM_FONT_PATH "D1P1:/VeaOS/Fonts/VerdanaNow.ttf"
@@ -411,12 +454,32 @@ typedef enum _VEA_GDI_BLIT_KIND
 } VEA_GDI_BLIT_KIND;
 
 static FORCEINLINE PVEAGDI_SURFACE
+EngGetPdevTargetSurface(
+    IN PGDI_PDEV pPdev
+)
+{
+    if (!pPdev || !(pPdev->Flags & PDEV_ENABLED))
+    {
+        return NULL;
+    }
+
+    return (pPdev->BackBuffer != NULL)
+           ? pPdev->BackBuffer
+           : &pPdev->PrimarySurface;
+}
+
+static FORCEINLINE PVEAGDI_SURFACE
 EngGetTargetSurface(VOID)
 {
-    return (GpPrimaryDisplay.BackBuffer != NULL)
-           ? GpPrimaryDisplay.BackBuffer
-           : &GpPrimaryDisplay.PrimarySurface;
+    return EngGetPdevTargetSurface(gPrimaryPdev);
 }
+
+BOOLEAN
+VEAPI
+EngQueryPrimaryDisplaySize(
+    OUT PULONG OutWidth  OPTIONAL,
+    OUT PULONG OutHeight OPTIONAL
+);
 
 VOID
 VEAPI
@@ -696,5 +759,226 @@ VEAPI
 GdipReleaseSurfaceViews(
     IN PGDI_SURFACE_VIEW_BATCH Batch
 );
+
+BOOLEAN
+VEAPI
+VeaGdiStretchBlt(
+    IN HDC   hdc,
+    IN INT   DstX,
+    IN INT   DstY,
+    IN ULONG DstWidth,
+    IN ULONG DstHeight,
+    IN HDC   hdcSrc,
+    IN INT   SrcX,
+    IN INT   SrcY,
+    IN ULONG SrcWidth,
+    IN ULONG SrcHeight
+);
+
+VOID
+VEAPI
+CurCompositeToPdevRect(
+    IN PGDI_PDEV pPdev,
+    IN LONG      ClipX,
+    IN LONG      ClipY,
+    IN ULONG     ClipW,
+    IN ULONG     ClipH
+);
+
+VOID
+VEAPI
+EngPresentPdevRect(
+    IN PGDI_PDEV pPdev,
+    IN LONG      X,
+    IN LONG      Y,
+    IN ULONG     Width,
+    IN ULONG     Height
+);
+
+#define GDI_BITMAP_MAGIC    0x504D5442UL /* 'BTMP' */
+#define GDI_MAX_BITMAP_DIM  8192UL
+
+typedef struct _GDI_BITMAP_OBJECT {
+    ULONG   Magic;
+    ULONG   Width;
+    ULONG   Height;
+    ULONG   Pitch;
+    ULONG   BitsPerPixel;
+    ULONG   PixelBytes;
+    LONG    SelectedByDc;   /* Jumlah Memory DC yang sedang memilih bitmap ini */
+    BOOLEAN StockObject;
+    PULONG  Pixels;         /* Buffer piksel 32-bpp ARGB di kernel pool */
+} GDI_BITMAP_OBJECT, *PGDI_BITMAP_OBJECT;
+
+VOID
+VEAPI
+GdipInitializeDefaultBitmap(VOID);
+
+PGDI_BITMAP_OBJECT
+VEAPI
+GdipValidateBitmapHandle(
+    IN HBITMAP hBitmap
+);
+
+PGDI_BITMAP_OBJECT
+VEAPI
+GdipResolveDcBitmap(
+    IN PGDI_DC_OBJECT Dc
+);
+
+HBITMAP
+VEAPI
+VeaGdiCreateBitmap(
+    IN INT         nWidth,
+    IN INT         nHeight,
+    IN UINT        nPlanes,
+    IN UINT        nBitCount,
+    IN CONST VOID *lpBits OPTIONAL
+);
+
+HBITMAP
+VEAPI
+VeaGdiCreateCompatibleBitmap(
+    IN HDC hdc,
+    IN INT nWidth,
+    IN INT nHeight
+);
+
+HDC
+VEAPI
+VeaGdiCreateCompatibleDC(
+    IN HDC hdc
+);
+
+BOOLEAN
+VEAPI
+VeaGdiGetBitmapInfo(
+    IN  HBITMAP hBitmap,
+    OUT PBITMAP OutBitmap
+);
+
+BOOLEAN
+VEAPI
+VeaGdiDeleteBitmap(
+    IN HBITMAP hBitmap
+);
+
+PGDI_DC_OBJECT
+VEAPI
+GdipAllocateDc(VOID);
+
+HBITMAP
+VEAPI
+GdipGetDefaultStockBitmap(VOID);
+
+PGDI_FONT_OBJECT
+GdipValidateFontHandle(
+    IN HFONT hFont
+);
+
+VOID
+GdipInitBitmapSourceSurface(
+    IN  PGDI_BITMAP_OBJECT Bmp,
+    OUT PVEAGDI_SURFACE    OutSurface
+);
+
+BOOLEAN
+VEAPI
+VeaGdiBitBlt(
+    IN HDC   hdc,
+    IN INT   DstX,
+    IN INT   DstY,
+    IN ULONG Width,
+    IN ULONG Height,
+    IN HDC   hdcSrc,
+    IN INT   SrcX,
+    IN INT   SrcY
+);
+
+#define CUR_OBJECT_MAGIC        0x43555253  /* 'CURS' */
+
+#define CUR_FLAG_SYSTEM         0x00000001
+#define CUR_FLAG_ICON           0x00000002
+
+typedef struct _CUR_OBJECT {
+    ULONG     Magic;
+    BOOLEAN   SystemCursor;
+    BOOLEAN   IsIcon;
+    ULONG     Width;
+    ULONG     Height;
+    LONG      HotX;
+    LONG      HotY;
+    PEPROCESS OwnerProcess;
+    ULONG     Pixels[1];    /* Variable-length Width * Height ARGB */
+} CUR_OBJECT, *PCUR_OBJECT;
+
+HCURSOR
+VEAPI
+VeaUserCreateCursor(
+    IN ULONG        Width,
+    IN ULONG        Height,
+    IN LONG         HotX,
+    IN LONG         HotY,
+    IN ULONG        Flags,
+    IN CONST ULONG *PixelsARGB
+);
+
+HCURSOR
+VEAPI
+VeaUserSetCursor(
+    IN HCURSOR hCursor
+);
+
+HCURSOR
+VEAPI
+VeaUserGetCursor(VOID);
+
+BOOLEAN
+VEAPI
+VeaUserDestroyCursor(
+    IN HCURSOR hCursor
+);
+
+BOOLEAN
+VEAPI
+VeaUserDrawIcon(
+    IN HDC   hdc,
+    IN INT   X,
+    IN INT   Y,
+    IN HICON hIcon,
+    IN ULONG Width,
+    IN ULONG Height
+);
+
+extern HCURSOR          gCurrentCursorHandle;
+extern HCURSOR          gDefaultArrowCursor;
+
+VOID
+VEAPI
+UserCleanupHandleObject(
+    IN HANDLE          hObj,
+    IN VEA_HANDLE_TYPE Type,
+    IN PVOID           Object
+);
+
+VOID
+VEAPI
+GdipCleanupHandleObject(
+    IN VEA_HANDLE_TYPE Type,
+    IN PVOID           Object
+);
+
+VOID
+VEAPI
+GdipCleanupFontObject(
+    IN PGDI_FONT_OBJECT FontObj
+);
+
+VOID
+VEAPI
+GdipCleanupFontResource(
+    IN PGDI_LOADED_FACE FaceObj
+);
+
 
 /* EOF */

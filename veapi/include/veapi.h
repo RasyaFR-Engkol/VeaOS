@@ -15,10 +15,13 @@
 #include <psdk/winuser.h>
 #include <psdk/video.h>
 #include <veapi3.h>
-#include <gdi.h>
 #include <winsta.h>
 #include <userapi2.h>
+#include <sysparam.h>
+#include <helper.h>
 #include <psdk/veamouse.h>
+#include <handle.h>
+#include <gdi.h>
 
 // FIXME
 #define MAX_INPUT_QUEUE 64
@@ -63,7 +66,7 @@ typedef struct _WND_OBJECT
     ULONG           ExStyle;
     HBRUSH          hbrBackground;
     CHAR            ClassName[64];
-    CHAR            Title[64];
+    PSTR            Title;
     PDESKTOP_OBJECT Desktop;
     LIST_ENTRY      DesktopListEntry;
     PEPROCESS       OwnerProcess;
@@ -85,6 +88,8 @@ typedef struct _WND_OBJECT
     ULONG           NormalWidth;
     ULONG           NormalHeight;
     ULONG_PTR       UserData;
+    BOOLEAN         BottomMost;
+    ULONG           TitleLen;
 } WND_OBJECT, *PWND_OBJECT;
 
 extern HWND IptFocusWindow;
@@ -110,6 +115,7 @@ typedef struct _USER_MESSAGE_QUEUE {
     ULONG         WakeBits;         /* Bitmask pesan yang sedang tersedia (QS_*) */
     BOOLEAN       QuitPosted;
     INT           QuitExitCode;
+    UCHAR         KeyState[256];
 } USER_MESSAGE_QUEUE, *PUSER_MESSAGE_QUEUE;
 
 #include <psdk/w32thread.h>
@@ -371,6 +377,10 @@ VEAPI
 VeaUserSetFocus(
     IN HWND hWnd
 );
+
+HWND
+VEAPI
+VeaUserGetFocus(VOID);
 
 VOID
 VEAPI
@@ -1090,5 +1100,71 @@ VeaUserUpdateWindow(
 
 #define MSG_POOL_ALLOCATE(_Size) UlAllocatePoolWithTag(NonPagedPool, _Size, 'gsMQ')
 #define MSG_POOL_FREE(_Pointer) UlFreePoolWithTag(_Pointer, 'gsMQ')
+
+ULONG
+MsgSnapshotDesktopTopLevelWindows(
+    OUT HWND **OutHwndList
+);
+
+typedef enum _MSG_MARSHAL_KIND {
+    MARSHAL_FIXED_STRUCT,   /* Struct datar tanpa pointer di dalamnya (WINDOWPOS, MINMAXINFO, RECT) */
+    MARSHAL_ANSI_STRING,    /* Null-terminated string (WM_SETTEXT, WM_WININICHANGE) */
+    MARSHAL_COPYDATA,       /* COPYDATASTRUCT + nested lpData */
+    MARSHAL_CREATESTRUCT    /* CREATESTRUCTA + nested lpszName & lpszClass */
+} MSG_MARSHAL_KIND;
+
+typedef struct _MSG_MARSHAL_ENTRY {
+    ULONG            Msg;
+    MSG_MARSHAL_KIND Kind;
+    ULONG            FixedSize;
+    BOOLEAN          WriteBack;  /* TRUE untuk IN/OUT seperti WM_WINDOWPOSCHANGING */
+} MSG_MARSHAL_ENTRY, *PMSG_MARSHAL_ENTRY;
+
+CONST MSG_MARSHAL_ENTRY *
+WndFindMarshalEntry(
+    IN ULONG Msg
+);
+
+VOID
+WndSendToBack(
+    IN PWND_OBJECT TopWnd
+);
+
+#define VEAPI_WALLPAPER_DEFAULT_REG_PATH    "/REGISTRY/MACHINE/SOFTWARE/VeaTeam/VeaOS/CurrentVersion/Wallpaper"
+#define VEAPI_WALLPAPER_DEFAULT_VALUE_NAME  "DefaultPath"
+
+VOID
+VEAPI
+SysParamInitialize(VOID);
+
+INT
+VEAPI
+VeaGdiGetObject(
+    IN  HGDIOBJ hObj,
+    IN  INT     cbSize,
+    OUT PVOID   lpBuffer OPTIONAL
+);
+
+VOID
+VEAPI
+UserCleanupHandleObject(
+    IN HANDLE          hObj,
+    IN VEA_HANDLE_TYPE Type,
+    IN PVOID           Object
+);
+
+SHORT
+VEAPI
+VeaUserGetKeyState(
+    IN INT nVirtKey
+);
+
+SHORT
+VEAPI
+VeaUserGetAsyncKeyState(
+    IN INT vKey
+);
+
+#define WND_MAX_TITLE_LEN 4096
 
 #endif
