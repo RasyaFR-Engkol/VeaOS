@@ -210,7 +210,6 @@ ObioParseDevice(
     Oip = ObioAllocateOip(ObjHeader->StackDepth);
     if (!Oip)
     {
-        if (FileObject->FileName.Buffer) UlFreePoolWithTag(FileObject->FileName.Buffer, 'maNI');
         ObDereferenceObject(FileObject);
         return STATUS_INSUFFICIENT_RESOURCES;
     }
@@ -245,13 +244,13 @@ ObioParseDevice(
 
     if (VEA_SUCCESS(Status))
     {
+        FileObject->Flags |= FO_HANDLE_CREATED;
         *ResolvedObject = FileObject;
         OpenPacket->FileObject = FileObject;
         OpenPacket->FinalStatus = Status;
     }
     else
     {
-        if (FileObject->FileName.Buffer) UlFreePoolWithTag(FileObject->FileName.Buffer, 'maNI');
         ObDereferenceObject(FileObject);
     }
 
