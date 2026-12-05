@@ -618,6 +618,108 @@ RtlpHeapUnlinkVirtual(IN OUT PHEAP Heap, IN PVOID BaseAddress, OUT PVOID *Region
     return FALSE;
 }
 
+static
+BOOLEAN
+RtlpHeapShouldUseVirtual(IN PHEAP Heap, IN SIZE_T Units)
+{
+    return (BOOLEAN)(Units > HEAP_MAX_BLOCK_UNITS - HEAP_MIN_BLOCK_UNITS ||
+                     Units > (Heap->VirtualMemoryThreshold >> HEAP_GRANULARITY_SHIFT));
+}
+
+static
+PHEAP_VIRTUAL_ALLOC_ENTRY
+RtlpHeapFindVirtual(IN PHEAP Heap, IN PVOID BaseAddress)
+{
+    PLIST_ENTRY Link;
+    PHEAP_VIRTUAL_ALLOC_ENTRY Virtual;
+
+    for (Link = Heap->VirtualAllocList.Flink; Link != &Heap->VirtualAllocList; Link = Link->Flink)
+    {
+        Virtual = CONTAINING_RECORD(Link, HEAP_VIRTUAL_ALLOC_ENTRY, Entry);
+        if ((PVOID)(&Virtual->BusyBlock + 1) == BaseAddress)
+        {
+            return Virtual;
+        }
+    }
+    return NULL;
+}
+
+static
+BOOLEAN
+RtlpHeapResizeInPlace(IN OUT PHEAP Heap, IN OUT PHEAP_SEGMENT Segment,
+                      IN OUT PHEAP_ENTRY Block, IN SIZE_T NewUnits, IN SIZE_T Size)
+{
+    PHEAP_ENTRY Next;
+    PHEAP_ENTRY Tail;
+    PHEAP_ENTRY After;
+    SIZE_T Units = Block->Size;
+    SIZE_T Remain;
+    UCHAR WasLast;
+
+    if (NewUnits > Units)
+    {
+        /* Grow: ambil block free tepat setelah kita */
+        if (Block->Flags & HEAP_ENTRY_LAST)
+        {
+            return FALSE;
+        }
+        Next = Block + Units;
+        if (!RtlpHeapEntryIsValid(Next) ||
+            (Next->Flags & HEAP_ENTRY_BUSY) ||
+            Units + Next->Size < NewUnits ||
+            Units + Next->Size > HEAP_MAX_BLOCK_UNITS)
+        {
+            return FALSE;
+        }
+
+        WasLast = (UCHAR)(Next->Flags & HEAP_ENTRY_LAST);
+        RtlpHeapUnlinkFreeBlock(Heap, (PHEAP_FREE_ENTRY)Next);
+        Units += Next->Size;
+
+        RtlpHeapSetEntry(Block, Units, Block->PreviousSize, (UCHAR)(HEAP_ENTRY_BUSY | WasLast), 0);
+        if (WasLast)
+        {
+            Segment->LastEntry = Block;
+        }
+        else
+        {
+            After = Block + Units;
+            After->PreviousSize = (USHORT)Units;
+            HEAP_ENTRY_UPDATE_CHECKSUM(After);
+        }
+    }
+
+    /* Shrink (atau buang kelebihan setelah grow): kembalikan ekor ke free list */
+    Remain = Block->Size - NewUnits;
+    if (Remain >= HEAP_MIN_BLOCK_UNITS)
+    {
+        WasLast = (UCHAR)(Block->Flags & HEAP_ENTRY_LAST);
+        Tail = Block + NewUnits;
+
+        RtlpHeapSetEntry(Tail, Remain, NewUnits, (UCHAR)(HEAP_ENTRY_BUSY | WasLast), 0);
+        RtlpHeapSetEntry(Block, NewUnits, Block->PreviousSize, HEAP_ENTRY_BUSY, 0);
+
+        if (WasLast)
+        {
+            Segment->LastEntry = Tail;
+        }
+        else
+        {
+            After = Tail + Remain;
+            After->PreviousSize = (USHORT)Remain;
+            HEAP_ENTRY_UPDATE_CHECKSUM(After);
+        }
+
+        /* Tail sengaja dibuat BUSY dulu supaya lolos validasi, lalu di-free + coalesce */
+        RtlpHeapFreeBlock(Heap, Segment, Tail);
+    }
+
+    Block->UnusedBytes = (UCHAR)(((SIZE_T)Block->Size << HEAP_GRANULARITY_SHIFT) -
+                                 sizeof(HEAP_ENTRY) - Size);
+    HEAP_ENTRY_UPDATE_CHECKSUM(Block);
+    return TRUE;
+}
+
 /* PUBLIC *****************************************************************************/
 
 PVOID
@@ -776,6 +878,97 @@ Fail:
     return NULL;
 }
 
+BOOLEAN
+VEAPI
+RtlDestroyHeap(PVOID HeapHandle)
+{
+    PHEAP Heap = (PHEAP)HeapHandle;
+    PRTL_CRITICAL_SECTION Lock;
+    PLIST_ENTRY Link;
+    PLIST_ENTRY Next;
+    PHEAP_SEGMENT Segment;
+    PHEAP_VIRTUAL_ALLOC_ENTRY Virtual;
+    PVOID Region;
+    PVOID HeapBase;
+    SIZE_T Zero = 0;
+    ULONG InternalFlags;
+    ULONG LockFlags;
+    BOOLEAN Result = TRUE;
+    VEASTATUS Status;
+
+    if (Heap == NULL || Heap->Signature != HEAP_SIGNATURE)
+    {
+        return FALSE;
+    }
+
+    HeapBase = HeapHandle;
+    InternalFlags = Heap->InternalFlags;
+    LockFlags = Heap->ForceFlags;
+    Lock = Heap->Lock;
+
+    RtlpHeapLock(Heap, LockFlags);
+    if (Heap->Signature != HEAP_SIGNATURE)
+    {
+        RtlpHeapUnlock(Heap, LockFlags);
+        return FALSE;
+    }
+
+    Heap->Signature = 0;
+
+    while (!IsListEmpty(&Heap->VirtualAllocList))
+    {
+        Virtual = CONTAINING_RECORD(Heap->VirtualAllocList.Flink,
+                                    HEAP_VIRTUAL_ALLOC_ENTRY, Entry);
+        RemoveEntryList(&Virtual->Entry);
+        Region = Virtual;
+        Status = VzFreeVirtualMemory(NtCurrentProcess(), &Region, &Zero, MEM_RELEASE);
+        if (!VEA_SUCCESS(Status))
+        {
+            Result = FALSE;
+        }
+    }
+
+    for (Link = Heap->SegmentList.Flink; Link != &Heap->SegmentList; Link = Next)
+    {
+        Segment = CONTAINING_RECORD(Link, HEAP_SEGMENT, SegmentListEntry);
+        Next = Link->Flink;
+        RemoveEntryList(&Segment->SegmentListEntry);
+
+        if (Segment->BaseAddress != HeapBase)
+        {
+            Region = Segment->BaseAddress;
+            Status = VzFreeVirtualMemory(NtCurrentProcess(), &Region, &Zero, MEM_RELEASE);
+            if (!VEA_SUCCESS(Status))
+            {
+                Result = FALSE;
+            }
+        }
+    }
+
+    RtlpHeapUnlock(Heap, LockFlags);
+
+    if (Lock != NULL && !(InternalFlags & HEAP_INT_USER_LOCK))
+    {
+        Status = RtlDeleteCriticalSection(Lock);
+        if (!VEA_SUCCESS(Status))
+        {
+            Result = FALSE;
+        }
+    }
+
+    if (!(InternalFlags & HEAP_INT_USER_MEMORY))
+    {
+        Region = HeapBase;
+        Status = VzFreeVirtualMemory(NtCurrentProcess(), &Region, &Zero, MEM_RELEASE);
+        if (!VEA_SUCCESS(Status))
+        {
+            Result = FALSE;
+        }
+    }
+
+    return Result;
+}
+
 PVOID
 VEAPI
 RtlAllocateHeap(PVOID HeapHandle, ULONG Flags, SIZE_T Size)
@@ -869,6 +1062,157 @@ RtlFreeHeap(PVOID HeapHandle, ULONG Flags, PVOID BaseAddress)
         VzFreeVirtualMemory(NtCurrentProcess(), &Region, &Zero, MEM_RELEASE);
     }
     return Result;
+}
+
+SIZE_T
+VEAPI
+RtlSizeHeap(PVOID HeapHandle, ULONG Flags, PVOID BaseAddress)
+{
+    PHEAP Heap = (PHEAP)HeapHandle;
+    PHEAP_ENTRY Block;
+    PHEAP_SEGMENT Segment;
+    PHEAP_VIRTUAL_ALLOC_ENTRY Virtual;
+    SIZE_T Result = (SIZE_T)-1;
+
+    if (Heap == NULL || Heap->Signature != HEAP_SIGNATURE ||
+        BaseAddress == NULL ||
+        ((ULONG_PTR)BaseAddress & (HEAP_GRANULARITY - 1)) != 0)
+    {
+        return (SIZE_T)-1;
+    }
+
+    Flags = (Flags | Heap->ForceFlags) & HEAP_NO_SERIALIZE;
+    Block = (PHEAP_ENTRY)BaseAddress - 1;
+
+    RtlpHeapLock(Heap, Flags);
+    Segment = RtlpHeapFindSegment(Heap, Block);
+    if (Segment != NULL)
+    {
+        if (RtlpHeapValidateBlock(Segment, Block))
+        {
+            Result = ((SIZE_T)Block->Size << HEAP_GRANULARITY_SHIFT) -
+                     sizeof(HEAP_ENTRY) - Block->UnusedBytes;
+        }
+    }
+    else
+    {
+        Virtual = RtlpHeapFindVirtual(Heap, BaseAddress);
+        if (Virtual != NULL)
+        {
+            Result = Virtual->CommitSize - sizeof(HEAP_VIRTUAL_ALLOC_ENTRY);
+        }
+    }
+    RtlpHeapUnlock(Heap, Flags);
+
+    return Result;
+}
+
+PVOID
+VEAPI
+RtlReAllocateHeap(PVOID HeapHandle, ULONG Flags, PVOID BaseAddress, SIZE_T Size)
+{
+    PHEAP Heap = (PHEAP)HeapHandle;
+    PHEAP_ENTRY Block;
+    PHEAP_SEGMENT Segment;
+    PHEAP_VIRTUAL_ALLOC_ENTRY Virtual;
+    PVOID NewPtr;
+    SIZE_T OldSize = 0;
+    SIZE_T Units;
+    ULONG AllocFlags;
+    BOOLEAN Valid = FALSE;
+    BOOLEAN Done = FALSE;
+
+    if (Heap == NULL || Heap->Signature != HEAP_SIGNATURE ||
+        BaseAddress == NULL ||
+        ((ULONG_PTR)BaseAddress & (HEAP_GRANULARITY - 1)) != 0)
+    {
+        return NULL;
+    }
+
+    Flags = (Flags | Heap->ForceFlags) & HEAP_REALLOC_VALID_MASK;
+
+    if (Size > Heap->MaximumAllocationSize || Size > HEAP_HARD_MAX_ALLOC)
+    {
+        if (Flags & HEAP_GENERATE_EXCEPTIONS)
+        {
+            RtlRaiseStatus(STATUS_NO_MEMORY);
+        }
+        return NULL;
+    }
+
+    Units = (Size + sizeof(HEAP_ENTRY) + HEAP_GRANULARITY - 1) >> HEAP_GRANULARITY_SHIFT;
+    if (Units < HEAP_MIN_BLOCK_UNITS)
+    {
+        Units = HEAP_MIN_BLOCK_UNITS;
+    }
+
+    Block = (PHEAP_ENTRY)BaseAddress - 1;
+
+    RtlpHeapLock(Heap, Flags);
+    Segment = RtlpHeapFindSegment(Heap, Block);
+    if (Segment != NULL)
+    {
+        if (RtlpHeapValidateBlock(Segment, Block))
+        {
+            Valid = TRUE;
+            OldSize = ((SIZE_T)Block->Size << HEAP_GRANULARITY_SHIFT) -
+                      sizeof(HEAP_ENTRY) - Block->UnusedBytes;
+
+            /* Hanya coba in place kalau ukuran baru masih layak jadi block biasa */
+            if (!RtlpHeapShouldUseVirtual(Heap, Units))
+            {
+                Done = RtlpHeapResizeInPlace(Heap, Segment, Block, Units, Size);
+            }
+        }
+    }
+    else
+    {
+        Virtual = RtlpHeapFindVirtual(Heap, BaseAddress);
+        if (Virtual != NULL)
+        {
+            Valid = TRUE;
+            OldSize = Virtual->CommitSize - sizeof(HEAP_VIRTUAL_ALLOC_ENTRY);
+
+            /* Virtual tetap virtual selama masih muat dan masih layak virtual */
+            if (Size <= OldSize && RtlpHeapShouldUseVirtual(Heap, Units))
+            {
+                Done = TRUE;
+                OldSize = Size;         /* tidak ada yang perlu di-zero */
+            }
+        }
+    }
+    RtlpHeapUnlock(Heap, Flags);
+
+    if (!Valid)
+    {
+        return NULL;
+    }
+
+    if (Done)
+    {
+        if ((Flags & HEAP_ZERO_MEMORY) && Size > OldSize)
+        {
+            RtlZeroMemory((PUCHAR)BaseAddress + OldSize, Size - OldSize);
+        }
+        return BaseAddress;
+    }
+
+    if (Flags & HEAP_REALLOC_IN_PLACE_ONLY)
+    {
+        return NULL;
+    }
+
+    /* Jalur pindah: alloc baru, copy, free lama (lock dipegang terpisah di tiap fungsi) */
+    AllocFlags = Flags & (HEAP_NO_SERIALIZE | HEAP_GENERATE_EXCEPTIONS | HEAP_ZERO_MEMORY);
+    NewPtr = RtlAllocateHeap(HeapHandle, AllocFlags, Size);
+    if (NewPtr == NULL)
+    {
+        return NULL;                    /* block lama tetap valid, sama seperti NT */
+    }
+
+    RtlCopyMemory(NewPtr, BaseAddress, (OldSize < Size) ? OldSize : Size);
+    RtlFreeHeap(HeapHandle, Flags & HEAP_NO_SERIALIZE, BaseAddress);
+    return NewPtr;
 }
 
 #endif
