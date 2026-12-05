@@ -18,6 +18,7 @@
 /* VARIABLE ***************************************************************/
 
 HANDLE hSmApiPort = NULL;
+HANDLE hBaseNamedObjects = NULL;
 
 /* PUBLIC *****************************************************************/
 
@@ -26,6 +27,7 @@ VEAPI
 CsrServerInitialization(VOID)
 {
     OBJECT_ATTRIBUTES ObjAttr;
+    ANSI_STRING DirName;
     ANSI_STRING VeaPortName;
     ANSI_STRING SbPortName;
     ANSI_STRING SmPortName;
@@ -34,6 +36,19 @@ CsrServerInitialization(VOID)
     VEASTATUS Status;
 
     CsrpInitializeProcessList();
+
+    //
+    // Create /BaseNamedObjects directory
+    //
+
+    RtlInitAnsiString(&DirName, "/BaseNamedObjects");
+    InitializeObjectAttributes(&ObjAttr, &DirName, OBJ_CASE_INSENSITIVE | OBJ_PERMANENT, NULL, NULL);
+    Status = VzCreateDirectoryNamespace(&hBaseNamedObjects, DIRECTORY_ALL_ACCESS, &ObjAttr);
+    if (!VEA_SUCCESS(Status))
+    {
+        KdPrintf("[CSRSRV] Failed to create /BaseNamedObjects: 0x%08X\n\r", Status);
+        return Status;
+    }
 
     //
     // Create /VeaApiPort
