@@ -49,7 +49,7 @@ PtCfsCompareRoutine(
 VOID
 VEAPI
 PtEnqueueThreadCfs(
-    PKRUNQUEUE RunQueue, 
+    PKRUNQUEUE RunQueue,
     PKTHREAD Thread
 )
 {
@@ -57,18 +57,24 @@ PtEnqueueThreadCfs(
 
     ULONG_PTR Flags = PtpSaveAndDisableInterrupts();
 
-    // Bersihkan pointer node sebelum dimasukkan ke tree
+    /* Cegah double-enqueue atau memasukkan thread yang masih Running / Terminated */
+    if (Thread->InCfsTree || Thread->State == Terminated)
+    {
+        DPRINT("[CFS-WARN] Invalid enqueue Thread=%p State=%d InCfsTree=%u\n",
+               Thread, Thread->State, Thread->InCfsTree);
+        PtpRestoreInterrupts(Flags);
+        return;
+    }
+
     Thread->CfsNode.Left = NULL;
     Thread->CfsNode.Right = NULL;
     Thread->CfsNode.Parent = NULL;
 
-    // Ubah status thread menjadi Ready
     Thread->State = Ready;
+    Thread->InCfsTree = TRUE;
 
-    // Masukkan ke dalam Red-Black Tree CFS
     RtlInsertElementRb(&RunQueue->CfsTree, &Thread->CfsNode);
 
-    // Update akumulasi statistik RunQueue
     RunQueue->RunningTasks++;
     RunQueue->TotalWeight += Thread->Weight;
 
@@ -78,7 +84,7 @@ PtEnqueueThreadCfs(
 VOID
 VEAPI
 PtDequeueThreadCfs(
-    PKRUNQUEUE RunQueue, 
+    PKRUNQUEUE RunQueue,
     PKTHREAD Thread
 )
 {
@@ -86,15 +92,29 @@ PtDequeueThreadCfs(
 
     ULONG_PTR Flags = PtpSaveAndDisableInterrupts();
 
-    RtlDeleteElementRb(&RunQueue->CfsTree, &Thread->CfsNode);
+    if (!Thread->InCfsTree)
+    {
+        PtpRestoreInterrupts(Flags);
+        return;
+    }
 
-    if (RunQueue->RunningTasks > 0) {
+    RtlDeleteElementRb(&RunQueue->CfsTree, &Thread->CfsNode);
+    Thread->InCfsTree = FALSE;
+    Thread->CfsNode.Left = NULL;
+    Thread->CfsNode.Right = NULL;
+    Thread->CfsNode.Parent = NULL;
+
+    if (RunQueue->RunningTasks > 0)
+    {
         RunQueue->RunningTasks--;
     }
-    
-    if (RunQueue->TotalWeight >= Thread->Weight) {
+
+    if (RunQueue->TotalWeight >= Thread->Weight)
+    {
         RunQueue->TotalWeight -= Thread->Weight;
-    } else {
+    }
+    else
+    {
         RunQueue->TotalWeight = 0;
     }
 
@@ -113,7 +133,8 @@ PtPickNextThreadCfs(PKRUNQUEUE RunQueue)
 
     PRTL_BALANCED_NODE LeftmostNode = RtlGetLeftmostNodeRb(&RunQueue->CfsTree);
 
-    if (!LeftmostNode) {
+    if (!LeftmostNode)
+    {
         RunQueue->CurrentThread = NULL;
         PtpRestoreInterrupts(Flags);
         return NULL;
@@ -122,14 +143,22 @@ PtPickNextThreadCfs(PKRUNQUEUE RunQueue)
     NextThread = CONTAINING_RECORD(LeftmostNode, KTHREAD, CfsNode);
 
     RtlDeleteElementRb(&RunQueue->CfsTree, &NextThread->CfsNode);
+    NextThread->InCfsTree = FALSE;
+    NextThread->CfsNode.Left = NULL;
+    NextThread->CfsNode.Right = NULL;
+    NextThread->CfsNode.Parent = NULL;
 
-    if (RunQueue->RunningTasks > 0) {
+    if (RunQueue->RunningTasks > 0)
+    {
         RunQueue->RunningTasks--;
     }
 
-    if (RunQueue->TotalWeight >= NextThread->Weight) {
+    if (RunQueue->TotalWeight >= NextThread->Weight)
+    {
         RunQueue->TotalWeight -= NextThread->Weight;
-    } else {
+    }
+    else
+    {
         RunQueue->TotalWeight = 0;
     }
 

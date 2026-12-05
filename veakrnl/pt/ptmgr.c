@@ -57,10 +57,7 @@ PtpLookupSystemSoEntryPoint(
         return STATUS_PROCEDURE_NOT_FOUND;
     }
 
-    /* Pakai RtlGetElfSymbolAddress agar aman baik untuk st_value relatif maupun ber-image-base */
-    ULONG_PTR ResolvedAddr = RtlGetElfSymbolAddress(Header, (ULONG_PTR)PtpSystemSoBase, SymbolName);
-    *EntryPoint = (PVOID)ResolvedAddr;
-
+    *EntryPoint = (PVOID)RtlGetElfSymbolAddress(Header, (ULONG_PTR)PtpSystemSoBase, SymbolName);
     return STATUS_SUCCESS;
 }
 

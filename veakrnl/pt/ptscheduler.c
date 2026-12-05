@@ -290,6 +290,47 @@ KsDelayExecutionThread(
 
 VEASTATUS
 VEAPI
+VeaDelayExecution(
+    IN BOOLEAN        Alertable,
+    IN PLARGE_INTEGER DelayInterval
+)
+{
+    LARGE_INTEGER SafeInterval;
+    KPROCESSOR_MODE PreviousMode = KeGetPreviousMode();
+
+    if (DelayInterval == NULL)
+    {
+        return STATUS_INVALID_PARAMETER;
+    }
+
+    if (PreviousMode != KernelMode)
+    {
+        _VEA_TRY
+        {
+            if ((ULONG_PTR)DelayInterval > (ULONG_PTR)MM_HIGHEST_USER_ADDRESS)
+            {
+                _VEA_YIELD(return STATUS_ACCESS_VIOLATION);
+            }
+
+            ProbeForReadLargeInteger(DelayInterval);
+            SafeInterval = *DelayInterval;
+        }
+        _VEA_EXCEPT(VEA_EXCEPTION_EXECUTE_HANDLER)
+        {
+            _VEA_YIELD(return STATUS_ACCESS_VIOLATION);
+        }
+        _VEA_END;
+    }
+    else
+    {
+        SafeInterval = *DelayInterval;
+    }
+
+    return KsDelayExecutionThread(PreviousMode, Alertable, &SafeInterval);
+}
+
+VEASTATUS
+VEAPI
 VeaYieldExecution(VOID)
 {
     PtYieldThread();

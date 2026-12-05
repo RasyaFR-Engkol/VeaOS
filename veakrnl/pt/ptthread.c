@@ -70,8 +70,6 @@ PiThreadStartup(VOID)
 
     KeLowerIrql(PASSIVE_LEVEL);
 
-    DPRINT("PiThreadStartup()\n");
-
     if (StartFrame->UserThread)
     {
         if (StartFrame->SystemRoutine)
@@ -204,14 +202,13 @@ PtpExitThread(
     CurrentThread->ExitStatus = ExitStatus;
     CurrentThread->Tcb.State = Terminated;
 
-    DPRINT("%p Thread exit with status: 0x%x\n", CurrentThread, CurrentThread->ExitStatus);
-
     BOOLEAN WasInProcessList = !IsListEmpty(&CurrentThread->ThreadListEntry);
     if (WasInProcessList)
     {
         RemoveEntryList(&CurrentThread->ThreadListEntry);
         InitializeListHead(&CurrentThread->ThreadListEntry);
     }
+    PtpRestoreInterrupts(Flags);
 
     KsSignalDispatcherObject(&CurrentThread->Tcb.Dispatcher);
 
@@ -283,12 +280,17 @@ PtpExitThread(
         ObDereferenceObject(ParentProcess);
     }
 
-    Flags = PtpSaveAndDisableInterrupts();
+    /* Tahan 1 referensi untuk PtpReaperThreadRoutine sebelum CID table melepas referensinya */
+    ObReferenceObject(CurrentThread);
+
     if (CurrentThread->Cid.UniqueThread)
     {
         UlDestroyHandle(PtpCidTable, CurrentThread->Cid.UniqueThread);
         CurrentThread->Cid.UniqueThread = NULL;
     }
+
+    Flags = PtpSaveAndDisableInterrupts();
+    CurrentThread->Settings.DeadThread = TRUE;
     InsertTailList(&PtDeadThreadListHead, &CurrentThread->ThreadListEntry);
     PtYieldThread();
     PtpRestoreInterrupts(Flags);
@@ -575,6 +577,12 @@ PtpReaperThreadRoutine(
                 MmDeleteKernelStack(DeadThread->Tcb.InitialStack, DeadThread->Tcb.LargeStack);
                 DeadThread->Tcb.StackLimit = NULL;
                 DeadThread->Tcb.KernelStack = NULL;
+            }
+
+            if (DeadThread->Tcb.InCfsTree)
+            {
+                DPRINT("[CFS-ERR] DeadThread %p masih di CfsTree saat akan di-free!\n", DeadThread);
+                // PtDequeueThreadCfs(&PtRunQueue[0], &DeadThread->Tcb);
             }
 
             // Hancurkan / dereference object ETHREAD
@@ -1525,6 +1533,65 @@ VeaTerminateThread(
     Status = PtpTerminateThread(Thread, ExitStatus, FALSE);
     ObDereferenceObject(Thread);
     return Status;
+}
+
+VOID
+VEAPI
+PtDeleteThread(
+    IN PVOID Object
+)
+{
+    PETHREAD Thread = (PETHREAD)Object;
+    if (!Thread)
+    {
+        return;
+    }
+
+    for (ULONG i = 0; i < MAX_CPU; i++)
+    {
+        PKRUNQUEUE RunQueue = &PtRunQueue[i];
+        ULONG_PTR Flags = PtpSaveAndDisableInterrupts();
+
+        /* Cek cepat lewat flag InCfsTree */
+        if (Thread->Tcb.InCfsTree)
+        {
+            DPRINT("[PT-BUG] ETHREAD %p (TID=%p, State=%d) di-delete saat InCfsTree=1 di CPU %lu!\n",
+                   Thread,
+                   Thread->Cid.UniqueThread,
+                   Thread->Tcb.State,
+                   i);
+            PtDequeueThreadCfs(RunQueue, &Thread->Tcb);
+        }
+        else
+        {
+            /* Jaring pengaman kalau ada jalur yang bypass InCfsTree */
+            PRTL_BALANCED_NODE Node = RtlGetLeftmostNodeRb(&RunQueue->CfsTree);
+            while (Node != NULL)
+            {
+                if (Node == &Thread->Tcb.CfsNode)
+                {
+                    DPRINT("[PT-BUG] ETHREAD %p (TID=%p, State=%d) nyangkut di CfsTree CPU %lu tanpa InCfsTree!\n",
+                           Thread,
+                           Thread->Cid.UniqueThread,
+                           Thread->Tcb.State,
+                           i);
+                    RtlDeleteElementRb(&RunQueue->CfsTree, Node);
+                    if (RunQueue->RunningTasks > 0) RunQueue->RunningTasks--;
+                    break;
+                }
+                Node = RtlGetNextNodeRb(Node);
+            }
+        }
+
+        PtpRestoreInterrupts(Flags);
+    }
+
+    /* Pastikan handle CID juga sudah dibersihkan */
+    if (Thread->Cid.UniqueThread)
+    {
+        UlDestroyHandle(PtpCidTable, Thread->Cid.UniqueThread);
+        Thread->Cid.UniqueThread = NULL;
+    }
 }
 
 /* EOF */

@@ -36,7 +36,7 @@ PtpInitSystem0(VOID)
     PtInitializer.ObjectSize = sizeof(ETHREAD);
     PtInitializer.AllowAttachByDefault = FALSE;
     PtInitializer.CreateRoutine = NULL;
-    PtInitializer.DeleteRoutine = NULL; // TODO: PtDeleteThread
+    PtInitializer.DeleteRoutine = PtDeleteThread;
     PtInitializer.ParseRoutine = NULL;
     PtInitializer.InterruptHandler = NULL;
     PtInitializer.PoolTag = 'Pt  ';
