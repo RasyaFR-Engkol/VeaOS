@@ -108,3 +108,47 @@ KsSetEvent(
     return PreviousState;
 }
 
+LONG
+VEAPI
+KsPulseEvent(
+    IN PKEVENT Event,
+    IN BOOLEAN Wait
+)
+{
+    KIRQL OldIrql;
+    LONG PreviousState;
+    PKTHREAD Thread;
+
+    /* Lock */
+    OldIrql = KsAcquireDispatcherLock();
+
+    /* Save previous state */
+    PreviousState = Event->Header.SignalState;
+
+    /* Only wake waiters if it was not signaled and someone is waiting */
+    if (!(PreviousState) && !(IsListEmpty(&Event->Header.WaitListHead)))
+    {
+        /* Signal temporarily so KsWaitTest can satisfy the waiters */
+        Event->Header.SignalState = 1;
+        KsWaitTest(&Event->Header);
+    }
+
+    /* Always end as non-signaled */
+    Event->Header.SignalState = 0;
+
+    if (!Wait)
+    {
+        KsReleaseDispatcherLock(OldIrql);
+    }
+    else
+    {
+        Thread = PtGetCurrentThread();
+        Thread->WaitNext = TRUE;
+        Thread->WaitIrql = OldIrql;
+    }
+
+    /* Return previous state */
+    return PreviousState;
+}
+
+/* EOF */
