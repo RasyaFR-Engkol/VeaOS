@@ -406,8 +406,46 @@ ObInsertObject(
 
         if (Status == STATUS_SUCCESS && FoundObject != NULL)
         {
+            if (Info->Attributes.Attributes & OBJ_OPENIF)
+            {
+                POBJECT_HEADER NewHeader   = OBJECT_TO_OBJECT_HEADER(Object);
+                POBJECT_HEADER FoundHeader = OBJECT_TO_OBJECT_HEADER(FoundObject);
+
+                if (NewHeader->Type != FoundHeader->Type)
+                {
+                    ObDereferenceObject(FoundObject);
+                    Status = STATUS_OBJECT_TYPE_MISMATCH;
+                    goto fail;
+                }
+
+                if (FoundHeader->Type != NULL)
+                {
+                    SfMapGenericMask(&DesiredAccess, &FoundHeader->Type->GenericMapping);
+                }
+
+                /* Buat handle untuk FoundObject di handle table proses caller */
+                Status = ObpCreateHandle(
+                    FoundObject,
+                    Info->Attributes.Attributes,
+                    AccessMode,
+                    DesiredAccess,
+                    Handle
+                );
+
+                /* Lepas referensi lookup FoundObject & hancurkan Object baru yang batal dipakai */
+                ObDereferenceObject(FoundObject);
+                ObDereferenceObject(Object);
+
+                if (!VEA_SUCCESS(Status))
+                {
+                    return Status;
+                }
+
+                return STATUS_OBJECT_NAME_EXISTS;
+            }
+
             DPRINT("[OB] ObInsertObject FAIL: Name collision for '%Z' (FoundObject=%p)\n", 
-                   &Info->Name, FoundObject);
+                &Info->Name, FoundObject);
             ObDereferenceObject(FoundObject);
             Status = STATUS_OBJECT_NAME_COLLISION;
             goto fail;
