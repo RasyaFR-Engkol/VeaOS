@@ -540,6 +540,20 @@ ObCreateSymbolicLinkToObject(
 
 VEASTATUS
 VEAPI
+ObCreateSymbolicObject2(
+    PCHAR LinkName,
+    PVOID TargetObject
+)
+{
+    return ObCreateSymbolicLinkToObject(
+        ObpRootDirectoryObject,
+        LinkName,
+        TargetObject
+    );
+}
+
+VEASTATUS
+VEAPI
 ObDeleteSymbolicLink(
     PVOID ParentDirectory,
     PCHAR LinkName
