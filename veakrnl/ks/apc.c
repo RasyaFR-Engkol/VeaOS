@@ -371,7 +371,7 @@ KsiInitializeUserApc(
     _VEA_TRY
     {
         // Probe & validasi batas alamat User Mode (< 0x80000000)
-        if (NewEsp >= 0x80000000 || (NewEsp + FrameSize) >= 0x80000000)
+        if (NewEsp >= MM_USER_PROBE_ADDRESS || (NewEsp + FrameSize) >= MM_USER_PROBE_ADDRESS)
         {
             _VEA_LEAVE;
         }
