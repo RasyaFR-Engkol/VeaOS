@@ -42,10 +42,17 @@ SmpStrEqualI(
     IN PCHAR Str2
 );
 
+VEASTATUS
+VEAPI
+SmpBuildSystemEnvironment(
+    IN PCHAR BootEnvp OPTIONAL
+);
+
 extern CHAR SmpSubSystemPath[260];
 extern CHAR SmpSessionUiPath[260];
 extern CHAR SmpVeapiPath[260];
 extern BOOLEAN SmpMiniVeaMode;
 extern BOOLEAN SmpUseWinTerminal;
+extern PCHAR SmpDefaultEnvironment;
 
 /* EOF */

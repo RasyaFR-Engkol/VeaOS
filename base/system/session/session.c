@@ -69,9 +69,6 @@ SmpStartSubsystem(
         return STATUS_SUCCESS;
     }
 
-    /* JALUR B: Mode Grafis -> Luncurkan CSRSS dulu, baru VeaLogonScr */
-    KdPrintf("[SMSS] Step 4: Meluncurkan Subsystem %s...\n\r", SubSysPath);
-
     Status = SmpExecuteImage(SubSysPath, SubSysPath, Environment, FALSE, &CsrssInfo);
     if (!VEA_SUCCESS(Status))
     {
@@ -136,20 +133,29 @@ _main(
     Status = SmpLoadConfiguration(argc, argv, envp);
     if (!VEA_SUCCESS(Status))
     {
-        KdPrintf("[SMSS] Step 2 GAGAL: 0x%08X\n", Status);
+        KdPrintf("[SMSS] Failed to load configuration: 0x%08X\n", Status);
         return Status;
+    }
+
+    Status = SmpBuildSystemEnvironment(envp);
+    if (VEA_SUCCESS(Status) && SmpDefaultEnvironment)
+    {
+        if (NtCurrentPeb() && NtCurrentPeb()->ProcessParameters)
+        {
+            NtCurrentPeb()->ProcessParameters->Environment = SmpDefaultEnvironment;
+        }
     }
 
     Status = SmpInitializeKnownDlls();
     if (!VEA_SUCCESS(Status))
     {
-        KdPrintf("[SMSS] Peringatan: /KnownDLLs gagal diinisialisasi: 0x%08X\n", Status);
+        KdPrintf("[SMSS] Warning: /KnownDLLs failed to initialize: 0x%08X\n", Status);
     }
 
     Status = SmpCreateApiPort();
     if (!VEA_SUCCESS(Status))
     {
-        KdPrintf("[SMSS] Step 3 failed: 0x%x\n", Status);
+        KdPrintf("[SMSS] Failed to create API port: 0x%x\n", Status);
         return Status;
     }
 
@@ -170,7 +176,7 @@ _main(
         SmpUseWinTerminal,
         SmpSubSystemPath,
         SmpSessionUiPath,
-        envp,
+        SmpDefaultEnvironment ? SmpDefaultEnvironment : envp,
         &hCsrssProc,
         &hUiProc
     );
@@ -180,8 +186,6 @@ _main(
         KdPrintf("[SMSS] Step 4 failed: 0x%08X\n\r", Status);
         return Status;
     }
-    
-    KdPrintf("[SMSS] Boot sesi awal selesai! Memasuki mode standby...\n\r");
 
 ExecuteLoop:
     while (1)

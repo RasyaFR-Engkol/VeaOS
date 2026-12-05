@@ -214,8 +214,6 @@ SmpCreateApiPort(
         return Status;
     }
 
-    KdPrintf("[SMSS] Port /SmApiPort berhasil dibuat (Handle=%p)\n", SmpApiPort);
-
     /* Nyalakan listener thread LPC */
     Status = RtlCreateUserThread(
         NtCurrentProcess(),
@@ -236,6 +234,5 @@ SmpCreateApiPort(
         return Status;
     }
 
-    KdPrintf("[SMSS] Worker thread LPC berjalan (TID=%p)\n", ClientId.UniqueThread);
     return STATUS_SUCCESS;
 }

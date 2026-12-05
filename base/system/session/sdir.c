@@ -80,18 +80,9 @@ SmpInitializeNamespace(VOID)
     Status = SmpCreateObjectDirectory("/Sessions", &SmpSessionsDirHandle);
     if (!VEA_SUCCESS(Status))
     {
-        KdPrintf("[SMSS] Gagal membuat /Sessions: 0x%08X\n", Status);
+        KdPrintf("[SMSS] failed to create /Sessions: 0x%08X\n", Status);
         return Status;
     }
-    KdPrintf("[SMSS] Direktori /Sessions siap.\n");
-
-    Status = SmpCreateObjectDirectory("/DosDevices", &SmpDosDevicesDirHandle);
-    if (!VEA_SUCCESS(Status))
-    {
-        KdPrintf("[SMSS] Gagal membuat /DosDevices: 0x%08X\n", Status);
-        return Status;
-    }
-    KdPrintf("[SMSS] Direktori /DosDevices siap.\n");
 
     RtlInitAnsiString(&BootDirPath, "/D1P1:/VeaOS");
     InitializeObjectAttributes(&ObjAttr, &BootDirPath, OBJ_CASE_INSENSITIVE, NULL, NULL);
@@ -112,12 +103,11 @@ SmpInitializeNamespace(VOID)
 
     if (!VEA_SUCCESS(Status))
     {
-        KdPrintf("[SMSS] FATAL: Gagal akses /D1P1:/VeaOS: 0x%08X\n", Status);
+        KdPrintf("[SMSS] FATAL: failed to access /D1P1:/VeaOS: 0x%08X\n", Status);
         return Status;
     }
 
     VzClose(BootDirHandle);
-    KdPrintf("[SMSS] Akses /D1P1:/VeaOS terverifikasi!\n");
 
     return STATUS_SUCCESS;
 }

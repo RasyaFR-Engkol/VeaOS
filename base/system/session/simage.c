@@ -43,7 +43,6 @@ SmpExecuteImage(
     RtlInitAnsiString(&CurDirStr, "/D1P1:/VeaOS/SystemReserved");
 
     /* 1. Rakit ProcessParameters (akan disalin RtlCreateUserProcess ke PEB anak) */
-    KdPrintf("[SMSS/EXEC] 1. Sebelum RtlCreateProcessParameters (%s)\n\r", ImagePath);
     Status = RtlCreateProcessParameters(
         &ProcessParams,
         &ImageStr,
@@ -64,7 +63,6 @@ SmpExecuteImage(
     }
 
     /* 2. Buat proses + address space + initial thread (dalam keadaan Suspended) */
-    KdPrintf("[SMSS/EXEC] 2. Sebelum RtlCreateUserProcess (%s)\n\r", ImagePath);
     Status = RtlCreateUserProcess(
         &ImageStr,
         OBJ_CASE_INSENSITIVE,
@@ -78,7 +76,6 @@ SmpExecuteImage(
         ProcessInfo
     );
 
-    KdPrintf("[SMSS/EXEC] 3. Sesudah RtlCreateUserProcess: 0x%08X\n\r", Status);
     RtlDestroyProcessParameters(ProcessParams);
 
     if (!VEA_SUCCESS(Status))
@@ -86,11 +83,6 @@ SmpExecuteImage(
         KdPrintf("[SMSS] RtlCreateUserProcess gagal (%s): 0x%08X\n\r", ImagePath, Status);
         return Status;
     }
-
-    KdPrintf("[SMSS] Proses %s dibuat (PID=0x%X, TID=0x%X)\n\r",
-             ImagePath,
-             ProcessInfo->ClientId.UniqueProcess,
-             ProcessInfo->ClientId.UniqueThread);
 
     /* 3. Jalankan thread utama proses anak jika tidak diminta tetap suspended */
     if (!StartSuspended)

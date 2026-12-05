@@ -236,12 +236,11 @@ SmpInitializeKnownDlls(VOID)
     Status = VzCreateDirectoryNamespace(&KnownDllsDirHandle, DIRECTORY_ALL_ACCESS, &DirAttr);
     if (!VEA_SUCCESS(Status))
     {
-        KdPrintf("[SMSS/KnownDLLs] Gagal membuat /KnownDLLs: 0x%08X\n", Status);
+        KdPrintf("[SMSS/KnownDLLs] failed to create /KnownDLLs: 0x%08X\n", Status);
         return Status;
     }
 
     VzClose(KnownDllsDirHandle);
-    KdPrintf("[SMSS/KnownDLLs] Direktori /KnownDLLs siap.\n");
 
     /* 2. Coba baca daftar KnownDLLs dari Registry */
     RtlInitAnsiString(&KeyPath, "/REGISTRY/MACHINE/SYSTEM/CurrentControlSet/Control/SessionManager/KnownDLLs");
@@ -250,13 +249,11 @@ SmpInitializeKnownDlls(VOID)
     Status = VzOpenVeaKey(&KnownDllsKeyHandle, KEY_READ, &KeyAttr);
     if (VEA_SUCCESS(Status))
     {
-        KdPrintf("[SMSS/KnownDLLs] Membaca daftar dari Registry...\n");
         SmpLoadKnownDllsFromRegistry(KnownDllsKeyHandle);
         VzClose(KnownDllsKeyHandle);
     }
     else
     {
-        KdPrintf("[SMSS/KnownDLLs] Key Registry belum ada (0x%08X), pakai daftar fallback.\n", Status);
         for (ULONG i = 0; SmpFallbackKnownDlls[i] != NULL; i++)
         {
             SmpPreloadSingleKnownDll(SmpFallbackKnownDlls[i]);
