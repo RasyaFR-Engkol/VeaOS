@@ -146,6 +146,7 @@ SSI_DEF(SystemExtendServiceTableInformation)
     EntryPoint = (PDRIVER_INITIALIZE)ModuleEntry->EntryPoint;
     Status = EntryPoint(NULL);
     DPRINT("VEAPI STATUS: 0x%x\n", Status);
+    DPRINT("VEAPI ENTRY POINT: %p\n", EntryPoint);  
     if (!VEA_SUCCESS(Status))
     {
         return Status;

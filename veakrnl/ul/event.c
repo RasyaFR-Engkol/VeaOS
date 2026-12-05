@@ -224,6 +224,70 @@ VeaSetEvent(
 
 VEASTATUS
 VEAPI
+VeaResetEvent(
+    IN HANDLE EventHandle,
+    OUT PLONG PreviousState OPTIONAL
+)
+{
+    KPROCESSOR_MODE PreviousMode;
+    PKEVENT EventObject;
+    LONG LocalPreviousState;
+    VEASTATUS Status;
+
+    PreviousMode = KeGetPreviousMode();
+    EventObject = NULL;
+
+    if (PreviousState != NULL && PreviousMode == UserMode)
+    {
+        _VEA_TRY
+        {
+            ProbeForWrite(PreviousState, sizeof(LONG), sizeof(ULONG));
+        }
+        _VEA_EXCEPT(VEA_EXCEPTION_EXECUTE_HANDLER)
+        {
+            return STATUS_ACCESS_VIOLATION;
+        }
+        _VEA_END;
+    }
+
+    Status = ObReferenceObjectByHandle(
+        EventHandle,
+        EVENT_MODIFY_STATE,
+        UlEventObjectType,
+        PreviousMode,
+        (PVOID*)&EventObject
+    );
+    if (!VEA_SUCCESS(Status))
+        return Status;
+
+    LocalPreviousState = KsResetEvent(EventObject);
+    ObDereferenceObject(EventObject);
+
+    if (PreviousState != NULL)
+    {
+        if (PreviousMode == UserMode)
+        {
+            _VEA_TRY
+            {
+                *PreviousState = LocalPreviousState;
+            }
+            _VEA_EXCEPT(VEA_EXCEPTION_EXECUTE_HANDLER)
+            {
+                return STATUS_ACCESS_VIOLATION;
+            }
+            _VEA_END;
+        }
+        else
+        {
+            *PreviousState = LocalPreviousState;
+        }
+    }
+
+    return STATUS_SUCCESS;
+}
+
+VEASTATUS
+VEAPI
 VeaOpenEvent(
     OUT PHANDLE EventHandle,
     IN ACCESS_MASK DesiredAccess,
@@ -296,6 +360,70 @@ VeaOpenEvent(
     else
     {
         *EventHandle = LocalEventHandle;
+    }
+
+    return STATUS_SUCCESS;
+}
+
+VEASTATUS
+VEAPI
+VeaPulseEvent(
+    IN HANDLE EventHandle,
+    OUT PLONG PreviousState OPTIONAL
+)
+{
+    KPROCESSOR_MODE PreviousMode;
+    PKEVENT EventObject;
+    LONG LocalPreviousState;
+    VEASTATUS Status;
+
+    PreviousMode = KeGetPreviousMode();
+    EventObject = NULL;
+
+    if (PreviousState != NULL && PreviousMode == UserMode)
+    {
+        _VEA_TRY
+        {
+            ProbeForWrite(PreviousState, sizeof(LONG), sizeof(ULONG));
+        }
+        _VEA_EXCEPT(VEA_EXCEPTION_EXECUTE_HANDLER)
+        {
+            return STATUS_ACCESS_VIOLATION;
+        }
+        _VEA_END;
+    }
+
+    Status = ObReferenceObjectByHandle(
+        EventHandle,
+        EVENT_MODIFY_STATE,
+        UlEventObjectType,
+        PreviousMode,
+        (PVOID*)&EventObject
+    );
+    if (!VEA_SUCCESS(Status))
+        return Status;
+
+    LocalPreviousState = KsPulseEvent(EventObject, FALSE);
+    ObDereferenceObject(EventObject);
+
+    if (PreviousState != NULL)
+    {
+        if (PreviousMode == UserMode)
+        {
+            _VEA_TRY
+            {
+                *PreviousState = LocalPreviousState;
+            }
+            _VEA_EXCEPT(VEA_EXCEPTION_EXECUTE_HANDLER)
+            {
+                return STATUS_ACCESS_VIOLATION;
+            }
+            _VEA_END;
+        }
+        else
+        {
+            *PreviousState = LocalPreviousState;
+        }
     }
 
     return STATUS_SUCCESS;
