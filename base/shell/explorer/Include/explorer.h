@@ -59,4 +59,10 @@ VOID ExpTrayNotyOnTick(IN HWND hWnd);
 VOID ExpTrayNotyPaint(IN HDC hdc, IN const RECT *pTrayRc);
 BOOL ExpTrayNotyOnCopyData(IN HWND hSenderWnd, IN PCOPYDATASTRUCT pCds);
 
+HWND
+VEAPI
+ExpInitProgman(VOID);
+
+#define PROGMAN_CLASS_NAME "Progman"
+
 #define EXP_TRAY_NOTIFY_DATA    1

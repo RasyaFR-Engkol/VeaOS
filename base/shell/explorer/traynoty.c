@@ -118,7 +118,7 @@ ExpTrayNotyOnTick(IN HWND hWnd)
 
     UNREFERENCED_PARAMETER(hWnd);
 
-    // GetLocalTime(&Now);
+    GetLocalTime(&Now);
 
     if (Now.wMinute != gNotyState.LastTime.wMinute ||
         Now.wHour   != gNotyState.LastTime.wHour)

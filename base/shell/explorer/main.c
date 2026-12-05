@@ -30,6 +30,12 @@ WinMain(
     INT nShowCmd
 )
 {
+    HWND hProgmanWnd = ExpInitProgman();
+    if (!hProgmanWnd)
+    {
+        return 1;
+    }
+
     HWND hTrayWnd = ExpCreateTrayWindow(hInstance);
     if (!hTrayWnd)
     {
@@ -43,5 +49,6 @@ WinMain(
         DispatchMessageA(&msg);
     }
 
+    DestroyWindow(hProgmanWnd);
     return (INT)msg.wParam;
 }

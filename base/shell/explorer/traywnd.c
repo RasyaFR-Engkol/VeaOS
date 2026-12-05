@@ -258,7 +258,7 @@ ExpTrayWndProc(
                 NULL
             );
 
-            // SSetTimer(hWnd, EXP_IDT_SHELL_TICK, 1000, NULL);
+            SetTimer(hWnd, EXP_IDT_SHELL_TICK, 1000, NULL);
 
             ExpTaskInit(gTrayState.hWnd);
             ExpTrayNotyInit(gTrayState.hWnd);
