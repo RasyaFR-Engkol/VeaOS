@@ -564,25 +564,36 @@ VeaUserSwitchDesktop(
     /* Validasi FocusWindow milik TargetDesktop sebelum disalin ke IptFocusWindow */
     HWND RestoredFocus = NULL;
     KsAcquireSpinLock(&TargetDesktop->Lock, &OldIrql);
-    PWND_OBJECT FocusObj = (PWND_OBJECT)TargetDesktop->FocusWindow;
-    if (FocusObj != NULL && FocusObj->Magic == WND_OBJECT_MAGIC && FocusObj->Used)
-    {
-        RestoredFocus = FocusObj->hWnd;
-    }
-    else
-    {
-        TargetDesktop->FocusWindow = NULL;
-    }
+    RestoredFocus = TargetDesktop->FocusWindow;
     KsReleaseSpinLock(&TargetDesktop->Lock, OldIrql);
+
+    if (RestoredFocus != NULL)
+    {
+        PWND_OBJECT FocusObj = WndLookupHandle(RestoredFocus);
+        if (FocusObj != NULL)
+        {
+            RestoredFocus = FocusObj->hWnd;
+            WndDereference(FocusObj);
+        }
+        else
+        {
+            KsAcquireSpinLock(&TargetDesktop->Lock, &OldIrql);
+            if (TargetDesktop->FocusWindow == RestoredFocus)
+            {
+                TargetDesktop->FocusWindow = NULL;
+            }
+            KsReleaseSpinLock(&TargetDesktop->Lock, OldIrql);
+            RestoredFocus = NULL;
+        }
+    }
     IptFocusWindow = RestoredFocus;
 
-    ULONG ScrW = GpPrimaryDisplay.PrimarySurface.Width;
-    ULONG ScrH = GpPrimaryDisplay.PrimarySurface.Height;
+    ULONG ScrW = 0;
+    ULONG ScrH = 0;
+    SysParamGetScreenSize(&ScrW, &ScrH);
     if (ScrW > 0 && ScrH > 0)
     {
-        EngHidePointer();
         EngFillDesktopRect(0, 0, ScrW, ScrH, WndGetDesktopBgColor(TargetDesktop));
-        EngShowPointer();
     }
 
     gCaptureWindow = NULL;

@@ -16,6 +16,43 @@
  * REVISION   : Creating file process.c
  * --------------------------------------------------------------------- */
 
+VOID
+VEAPI
+UserCleanupHandleObject(
+    IN HANDLE          hObj,
+    IN VEA_HANDLE_TYPE Type,
+    IN PVOID           Object
+)
+{
+    if (!Object)
+    {
+        return;
+    }
+
+    switch (Type)
+    {
+        case VEA_TYPE_CURSOR:
+        {
+            if (gCurrentCursorHandle == (HCURSOR)hObj)
+            {
+                VeaUserSetCursor(gDefaultArrowCursor);
+            }
+            PCUR_OBJECT Cur = (PCUR_OBJECT)Object;
+            Cur->Magic = 0;
+            WND_POOL_FREE(Cur);
+            break;
+        }
+
+        case VEA_TYPE_WINDOW:
+            WndDereference((PWND_OBJECT)Object);
+            break;
+
+        default:
+            WND_POOL_FREE(Object);
+            break;
+    }
+}
+
 VEASTATUS
 VEAPI
 UserProcessCallout(
@@ -27,6 +64,7 @@ UserProcessCallout(
     {
         WndCleanupProcessWindows(Process);
         WndCleanupProcessClasses(Process);
+        VpDestroyProcessHandles(Process);
     }
     // TODO
 

@@ -41,8 +41,9 @@ Return Value:
 
 --*/
 {
-    ULONG ScrW = GpPrimaryDisplay.PrimarySurface.Width;
-    ULONG ScrH = GpPrimaryDisplay.PrimarySurface.Height;
+    ULONG ScrW = 0;
+    ULONG ScrH = 0;
+    SysParamGetScreenSize(&ScrW, &ScrH);
     if (ScrW == 0) ScrW = 800;
     if (ScrH == 0) ScrH = 600;
 
@@ -492,6 +493,11 @@ Return Value:
         {
             WndBringToFront(Wnd);
         }
+        else if (hWndInsertAfter == HWND_BOTTOM)
+        {
+            Wnd->BottomMost = TRUE;
+            WndSendToBack(Wnd);
+        }
     }
 
     BOOLEAN Moved   = (NewX != OldX || NewY != OldY);
@@ -500,7 +506,8 @@ Return Value:
     if (NowVisible && !(uFlags & SWP_NOREDRAW) &&
         (GpActiveDesktop == NULL || Wnd->Desktop == GpActiveDesktop))
     {
-        PVEAGDI_SURFACE Back = GpPrimaryDisplay.BackBuffer;
+        PVEAGDI_SURFACE Target = EngGetTargetSurface();
+        PVEAGDI_SURFACE Back   = (Target && Target->Scan0 && !Target->IsPrimary) ? Target : NULL;
         ULONG BgColor = WndGetDesktopBgColor(GpActiveDesktop);
 
         BOOLEAN FullyCovered = (NewX <= OldX &&
@@ -508,7 +515,7 @@ Return Value:
                                 (NewX + (LONG)NewW) >= (OldX + (LONG)OldW) &&
                                 (NewY + (LONG)NewH) >= (OldY + (LONG)OldH));
 
-        if (!IsChild && WasVisible && Moved && !Resized && Back && Back->Scan0)
+        if (!IsChild && WasVisible && Moved && !Resized && Back)
         {
             /* Copy visual window lama ke posisi baru di BackBuffer agar langsung ikut bergeser */
             WndBlitMoveWindow(Back, OldX, OldY, NewX, NewY, (LONG)NewW, (LONG)NewH);
@@ -557,7 +564,7 @@ Return Value:
             /* Gambar shadow baru di BackBuffer (tanpa present), lalu 1x present UnionRect */
             WndDrawWindowBottomShadow(Wnd, FALSE);
 
-            LONG ShadowPad = 8; /* Sesuaikan dengan tinggi shadow bawah window kamu */
+            LONG ShadowPad = 8;
             LONG UnionL = (OldX < NewX) ? OldX : NewX;
             LONG UnionT = (OldY < NewY) ? OldY : NewY;
             LONG UnionR = ((OldR > NewR) ? OldR : NewR) + ShadowPad;
@@ -575,15 +582,7 @@ Return Value:
         }
         else if (!IsChild && WasVisible && (Moved || Resized) && !FullyCovered)
         {
-            if (Back && Back->Scan0)
-            {
-                EngFillRect32(Back, (ULONG)OldX, (ULONG)OldY, OldW, OldH, BgColor);
-                EngPresentRect(OldX, OldY, OldW, OldH);
-            }
-            else
-            {
-                EngFillDesktopRect(OldX, OldY, OldW, OldH, BgColor);
-            }
+            EngFillDesktopRect(OldX, OldY, OldW, OldH, BgColor);
         }
 
         WndInvalidateChildWindows(Wnd->hWnd);
@@ -651,6 +650,11 @@ Return Value:
 {
     PWND_OBJECT Wnd = WndLookupHandle(hWnd);
     if (!Wnd)
+    {
+        return;
+    }
+
+    if ((Wnd->Style & WS_CHILD) || ((Wnd->Style & WS_CAPTION) != WS_CAPTION))
     {
         return;
     }
@@ -770,7 +774,7 @@ Return Value:
         }
     }
 
-    PWND_OBJECT FgWnd = (PWND_OBJECT)Desk->ForegroundWindow;
+    PWND_OBJECT FgWnd = WndLookupHandleLocked(Desk->ForegroundWindow);
     if (FgWnd != NULL &&
         FgWnd->Magic == WND_OBJECT_MAGIC &&
         FgWnd->Used &&

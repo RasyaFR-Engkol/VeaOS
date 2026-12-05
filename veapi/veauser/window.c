@@ -30,7 +30,104 @@ ULONG gHotCaptionBtn     = CAPTION_BTN_NONE;
 HWND  gPressedCaptionWnd = NULL;
 ULONG gPressedCaptionBtn = CAPTION_BTN_NONE;
 
+CONST MSG_MARSHAL_ENTRY gMarshalTable[] = {
+    { WM_CREATE,            MARSHAL_CREATESTRUCT, sizeof(CREATESTRUCTA), FALSE },
+    { WM_COPYDATA,          MARSHAL_COPYDATA,     sizeof(COPYDATASTRUCT), FALSE },
+    { WM_WINDOWPOSCHANGING, MARSHAL_FIXED_STRUCT, sizeof(WINDOWPOS),     TRUE  },
+    { WM_WINDOWPOSCHANGED,  MARSHAL_FIXED_STRUCT, sizeof(WINDOWPOS),     FALSE },
+    { WM_GETMINMAXINFO,     MARSHAL_FIXED_STRUCT, sizeof(MINMAXINFO),    TRUE  },
+    { WM_SETTEXT,           MARSHAL_ANSI_STRING,  0,                     FALSE },
+};
+
 /* PRIVATE *****************************************************************************/
+
+CONST MSG_MARSHAL_ENTRY *
+WndFindMarshalEntry(
+    IN ULONG Msg
+)
+{
+    for (ULONG i = 0; i < (sizeof(gMarshalTable) / sizeof(gMarshalTable[0])); i++)
+    {
+        if (gMarshalTable[i].Msg == Msg)
+        {
+            return &gMarshalTable[i];
+        }
+    }
+    return NULL;
+}
+
+static BOOLEAN
+WndSetTitleInternal(
+    IN PWND_OBJECT Wnd,
+    IN PCSTR       SourceTitle,
+    IN BOOLEAN     IsUser
+)
+{
+    if (!Wnd) return FALSE;
+
+    if (!SourceTitle)
+    {
+        if (Wnd->Title)
+        {
+            WND_POOL_FREE(Wnd->Title);
+            Wnd->Title = NULL;
+        }
+        Wnd->TitleLen = 0;
+        return TRUE;
+    }
+
+    ULONG Len = 0;
+    _VEA_TRY
+    {
+        while (Len < WND_MAX_TITLE_LEN)
+        {
+            if (IsUser)
+            {
+                ProbeForRead((PVOID)(SourceTitle + Len), 1, sizeof(UCHAR));
+            }
+            if (SourceTitle[Len] == '\0')
+            {
+                break;
+            }
+            Len++;
+        }
+    }
+    _VEA_EXCEPT(VEA_EXCEPTION_EXECUTE_HANDLER)
+    {
+        return FALSE;
+    }
+    _VEA_END;
+
+    PSTR NewBuf = (PSTR)WND_POOL_ALLOC(Len + 1);
+    if (!NewBuf)
+    {
+        return FALSE;
+    }
+
+    if (Len > 0)
+    {
+        _VEA_TRY
+        {
+            RtlCopyMemory(NewBuf, (PVOID)SourceTitle, Len);
+        }
+        _VEA_EXCEPT(VEA_EXCEPTION_EXECUTE_HANDLER)
+        {
+            WND_POOL_FREE(NewBuf);
+            return FALSE;
+        }
+        _VEA_END;
+    }
+    NewBuf[Len] = '\0';
+
+    if (Wnd->Title)
+    {
+        WND_POOL_FREE(Wnd->Title);
+    }
+
+    Wnd->Title    = NewBuf;
+    Wnd->TitleLen = Len;
+    return TRUE;
+}
 
 BOOLEAN
 WndIsTaskbarEligible(
@@ -572,6 +669,8 @@ Return Value:
 
     KsAcquireSpinLock(&gWindowListLock, &OldIrql);
 
+    TopWnd->BottomMost = FALSE;
+
     /* 1. Pindahkan TopWnd lebih dulu ke GroupHead */
     RemoveEntryList(&TopWnd->GlobalListEntry);
     InsertTailList(&GroupHead, &TopWnd->GlobalListEntry);
@@ -651,6 +750,134 @@ Return Value:
     }
 
     /* 4. Masukkan kembali [TopWnd, Child1, Child2, ...] */
+    while (!IsListEmpty(&GroupHead))
+    {
+        Entry = RemoveHeadList(&GroupHead);
+        InsertTailList(InsertTarget, Entry);
+    }
+
+    KsReleaseSpinLock(&gWindowListLock, OldIrql);
+}
+
+VOID
+WndSendToBack(
+    IN PWND_OBJECT TopWnd
+)
+/*++
+
+Routine Description:
+
+    This routine lowers a top-level window and all of its child descendants to
+    the back of the global Z-order while preserving their relative ordering.
+    Regular windows are placed immediately above any bottom-most desktop
+    window (such as Progman), if one is present.
+
+Arguments:
+
+    TopWnd - Supplies a pointer to the top-level window object to send to the
+             back. Child windows are ignored.
+
+Return Value:
+
+    None.
+
+--*/
+{
+    LIST_ENTRY GroupHead;
+    PLIST_ENTRY Entry;
+    KIRQL OldIrql;
+
+    if (!TopWnd || (TopWnd->Style & WS_CHILD))
+    {
+        return;
+    }
+
+    InitializeListHead(&GroupHead);
+
+    KsAcquireSpinLock(&gWindowListLock, &OldIrql);
+
+    /* 1. Pindahkan TopWnd lebih dulu ke GroupHead */
+    RemoveEntryList(&TopWnd->GlobalListEntry);
+    InsertTailList(&GroupHead, &TopWnd->GlobalListEntry);
+
+    /* 2. Kumpulkan semua descendant WS_CHILD milik TopWnd */
+    Entry = gWindowListHead.Flink;
+    while (Entry != &gWindowListHead)
+    {
+        PLIST_ENTRY Next = Entry->Flink;
+        PWND_OBJECT Wnd = CONTAINING_RECORD(Entry, WND_OBJECT, GlobalListEntry);
+
+        if ((Wnd->Style & WS_CHILD) && Wnd->hWndParent != NULL)
+        {
+            BOOLEAN BelongsToGroup = FALSE;
+            PWND_OBJECT Cur = Wnd;
+            ULONG Depth = 0;
+
+            while (Cur && (Cur->Style & WS_CHILD) && Cur->hWndParent != NULL && Depth < 64)
+            {
+                if (Cur->hWndParent == TopWnd->hWnd)
+                {
+                    BelongsToGroup = TRUE;
+                    break;
+                }
+
+                PWND_OBJECT P = WndLookupHandleLocked(Cur->hWndParent);
+                if (!P)
+                {
+                    PLIST_ENTRY GEntry;
+                    for (GEntry = GroupHead.Flink; GEntry != &GroupHead; GEntry = GEntry->Flink)
+                    {
+                        PWND_OBJECT GWnd = CONTAINING_RECORD(GEntry, WND_OBJECT, GlobalListEntry);
+                        if (GWnd->hWnd == Cur->hWndParent &&
+                            GWnd->Magic == WND_OBJECT_MAGIC && GWnd->Used)
+                        {
+                            P = GWnd;
+                            break;
+                        }
+                    }
+                }
+
+                if (!P)
+                {
+                    break;
+                }
+                if (P == TopWnd)
+                {
+                    BelongsToGroup = TRUE;
+                    break;
+                }
+                Cur = P;
+                Depth++;
+            }
+
+            if (BelongsToGroup)
+            {
+                RemoveEntryList(&Wnd->GlobalListEntry);
+                InsertTailList(&GroupHead, &Wnd->GlobalListEntry);
+            }
+        }
+
+        Entry = Next;
+    }
+
+    /* 3. Tentukan titik sisip paling belakang:
+          - Jika TopWnd adalah window BottomMost (Progman), taruh di paling awal list.
+          - Jika TopWnd window biasa, lewati window BottomMost agar tidak tenggelam di bawah desktop. */
+    PLIST_ENTRY InsertTarget = gWindowListHead.Flink;
+    if (!TopWnd->BottomMost)
+    {
+        while (InsertTarget != &gWindowListHead)
+        {
+            PWND_OBJECT CurWnd = CONTAINING_RECORD(InsertTarget, WND_OBJECT, GlobalListEntry);
+            if (!CurWnd->BottomMost)
+            {
+                break;
+            }
+            InsertTarget = InsertTarget->Flink;
+        }
+    }
+
+    /* 4. Sisipkan [TopWnd, Child1, Child2, ...] tepat sebelum InsertTarget */
     while (!IsListEmpty(&GroupHead))
     {
         Entry = RemoveHeadList(&GroupHead);
@@ -974,6 +1201,11 @@ Return Value:
             GDI_POOL_FREE(Wnd->ShadowBackup);
             Wnd->ShadowBackup = NULL;
         }
+        if (Wnd->Title != NULL)
+        {
+            WND_POOL_FREE(Wnd->Title);
+            Wnd->Title = NULL;
+        }
         WND_POOL_FREE(Wnd);
     }
 }
@@ -1042,42 +1274,20 @@ PWND_OBJECT
 WndLookupHandleLocked(
     IN HWND hWnd
 )
-/*++
-
-Routine Description:
-
-    This routine validates a window handle and locates its corresponding
-    active window object in the global window list without incrementing its
-    reference count.
-
-    N.B. The global window list lock must be held by the caller.
-
-Arguments:
-
-    hWnd - Supplies the window handle to look up.
-
-Return Value:
-
-    PWND_OBJECT - Returns a pointer to the matching active window object, or
-                  NULL if the handle is invalid, in user-mode address space,
-                  or not found.
-
---*/
 {
-    PLIST_ENTRY Entry;
-
-    if (!hWnd || MI_IS_USER_ADDRESS((ULONG_PTR)hWnd))
+    if (!hWnd)
     {
         return NULL;
     }
 
-    for (Entry = gWindowListHead.Flink; Entry != &gWindowListHead; Entry = Entry->Flink)
+    PWND_OBJECT Wnd = (PWND_OBJECT)VpLookupHandle(
+        (HANDLE)hWnd,
+        VEA_TYPE_WINDOW,
+        FALSE
+    );
+    if (Wnd && Wnd->Magic == WND_OBJECT_MAGIC && Wnd->Used)
     {
-        PWND_OBJECT Wnd = CONTAINING_RECORD(Entry, WND_OBJECT, GlobalListEntry);
-        if (Wnd == (PWND_OBJECT)hWnd && Wnd->Magic == WND_OBJECT_MAGIC && Wnd->Used)
-        {
-            return Wnd;
-        }
+        return Wnd;
     }
 
     return NULL;
@@ -1087,33 +1297,11 @@ PWND_OBJECT
 WndLookupHandle(
     IN HWND hWnd
 )
-/*++
-
-Routine Description:
-
-    This routine acquires the global window list spinlock, validates the
-    specified window handle, and returns a referenced pointer to the matching
-    active window object.
-
-    N.B. The caller is responsible for calling WndDereference on the returned
-         window object when finished.
-
-Arguments:
-
-    hWnd - Supplies the window handle to look up.
-
-Return Value:
-
-    PWND_OBJECT - Returns a referenced pointer to the matching active window
-                  object, or NULL if the handle is invalid or not found.
-
---*/
 {
-    PLIST_ENTRY Entry;
     KIRQL OldIrql;
     PWND_OBJECT Found = NULL;
 
-    if (!hWnd || MI_IS_USER_ADDRESS((ULONG_PTR)hWnd))
+    if (!hWnd)
     {
         return NULL;
     }
@@ -1121,15 +1309,15 @@ Return Value:
     WndEnsureListsInitialized();
 
     KsAcquireSpinLock(&gWindowListLock, &OldIrql);
-    for (Entry = gWindowListHead.Flink; Entry != &gWindowListHead; Entry = Entry->Flink)
+    PWND_OBJECT Wnd = (PWND_OBJECT)VpLookupHandle(
+        (HANDLE)hWnd,
+        VEA_TYPE_WINDOW,
+        FALSE
+    );
+    if (Wnd && Wnd->Magic == WND_OBJECT_MAGIC && Wnd->Used)
     {
-        PWND_OBJECT Wnd = CONTAINING_RECORD(Entry, WND_OBJECT, GlobalListEntry);
-        if (Wnd == (PWND_OBJECT)hWnd && Wnd->Magic == WND_OBJECT_MAGIC && Wnd->Used)
-        {
-            WndReference(Wnd);
-            Found = Wnd;
-            break;
-        }
+        WndReference(Wnd);
+        Found = Wnd;
     }
     KsReleaseSpinLock(&gWindowListLock, OldIrql);
 
@@ -1194,122 +1382,192 @@ Return Value:
     Args->wParam      = wParam;
     Args->lParam      = lParam;
 
-    if (Msg == WM_CREATE && lParam == 0)
+    CONST MSG_MARSHAL_ENTRY *Entry = WndFindMarshalEntry(Msg);
+    if (Entry != NULL)
     {
-        ULONG TitleLen = 0;
-        ULONG ClassLen = 0;
+        ULONG OffsetStruct = sizeof(WNDPROC_CALLBACK_ARGS);
 
-        while (TitleLen < (sizeof(Wnd->Title) - 1) && Wnd->Title[TitleLen] != '\0')
+        if (Entry->Kind == MARSHAL_CREATESTRUCT && lParam == 0)
         {
-            TitleLen++;
-        }
-        while (ClassLen < (sizeof(Wnd->ClassName) - 1) && Wnd->ClassName[ClassLen] != '\0')
-        {
-            ClassLen++;
-        }
+            ULONG TitleLen = (Wnd->Title != NULL) ? Wnd->TitleLen : 0;
+            ULONG ClassLen = 0;
+            while (ClassLen < (sizeof(Wnd->ClassName) - 1) && Wnd->ClassName[ClassLen] != '\0') ClassLen++;
 
-        ULONG OffsetCs    = sizeof(WNDPROC_CALLBACK_ARGS);
-        ULONG OffsetTitle = OffsetCs + sizeof(CREATESTRUCTA);
-        ULONG OffsetClass = OffsetTitle + TitleLen + 1;
-        InputLength       = OffsetClass + ClassLen + 1;
+            ULONG OffsetTitle = OffsetStruct + sizeof(CREATESTRUCTA);
+            ULONG OffsetClass = OffsetTitle + TitleLen + 1;
+            InputLength       = OffsetClass + ClassLen + 1;
 
-        PCREATESTRUCTA Cs = (PCREATESTRUCTA)(Payload + OffsetCs);
-        Cs->lpCreateParams = Wnd->lpCreateParams;
-        Cs->hInstance      = Wnd->hInstance;
-        Cs->hMenu          = Wnd->hMenu;
-        Cs->hwndParent     = Wnd->hWndParent;
-        Cs->cx             = (INT)Wnd->Width;
-        Cs->cy             = (INT)Wnd->Height;
-        Cs->x              = (INT)Wnd->X;
-        Cs->y              = (INT)Wnd->Y;
-        Cs->style          = (LONG)Wnd->Style;
-        Cs->dwExStyle      = Wnd->ExStyle;
-
-        /* Simpan offset relatif terhadap awal CREATESTRUCTA */
-        Cs->lpszName       = (PSTR)(ULONG_PTR)(OffsetTitle - OffsetCs);
-        Cs->lpszClass      = (PSTR)(ULONG_PTR)(OffsetClass - OffsetCs);
-
-        if (TitleLen > 0)
-        {
-            RtlCopyMemory(Payload + OffsetTitle, Wnd->Title, TitleLen);
-        }
-        Payload[OffsetTitle + TitleLen] = '\0';
-
-        if (ClassLen > 0)
-        {
-            RtlCopyMemory(Payload + OffsetClass, Wnd->ClassName, ClassLen);
-        }
-        Payload[OffsetClass + ClassLen] = '\0';
-
-        /* Tandai lParam dengan offset relatif CREATESTRUCTA dari awal Args */
-        Args->lParam = (LPARAM)OffsetCs;
-    }
-    else if (Msg == WM_COPYDATA && lParam != 0)
-    {
-        COPYDATASTRUCT CapturedCds;
-
-        _VEA_TRY
-        {
-            RtlCopyMemory(&CapturedCds, (PVOID)lParam, sizeof(COPYDATASTRUCT));
-        }
-        _VEA_EXCEPT(VEA_EXCEPTION_EXECUTE_HANDLER)
-        {
-            return 0;
-        }
-        _VEA_END;
-
-        if (CapturedCds.cbData > 0 && CapturedCds.lpData == NULL)
-        {
-            return 0;
-        }
-
-        ULONG OffsetCds  = sizeof(WNDPROC_CALLBACK_ARGS);
-        ULONG OffsetData = OffsetCds + sizeof(COPYDATASTRUCT);
-        InputLength      = OffsetData + CapturedCds.cbData;
-
-        if (InputLength > sizeof(StackPayload))
-        {
-            Payload = (PUCHAR)MSG_POOL_ALLOCATE(InputLength);
-            if (!Payload)
+            if (InputLength > sizeof(StackPayload))
             {
-                return 0;
+                Payload = (PUCHAR)MSG_POOL_ALLOCATE(InputLength);
+                if (!Payload) return 0;
+                PoolAllocated = TRUE;
+                RtlZeroMemory(Payload, InputLength);
+                Args = (PWNDPROC_CALLBACK_ARGS)Payload;
+                Args->lpfnWndProc = Wnd->lpfnWndProc;
+                Args->hWnd        = Wnd->hWnd;
+                Args->Msg         = Msg;
+                Args->wParam      = wParam;
             }
-            PoolAllocated = TRUE;
-            RtlZeroMemory(Payload, InputLength);
 
-            Args = (PWNDPROC_CALLBACK_ARGS)Payload;
-            Args->lpfnWndProc = Wnd->lpfnWndProc;
-            Args->hWnd        = Wnd->hWnd;
-            Args->Msg         = Msg;
-            Args->wParam      = wParam;
+            PCREATESTRUCTA Cs = (PCREATESTRUCTA)(Payload + OffsetStruct);
+            Cs->lpCreateParams = Wnd->lpCreateParams;
+            Cs->hInstance      = Wnd->hInstance;
+            Cs->hMenu          = Wnd->hMenu;
+            Cs->hwndParent     = Wnd->hWndParent;
+            Cs->cx             = (INT)Wnd->Width;
+            Cs->cy             = (INT)Wnd->Height;
+            Cs->x              = (INT)Wnd->X;
+            Cs->y              = (INT)Wnd->Y;
+            Cs->style          = (LONG)Wnd->Style;
+            Cs->dwExStyle      = Wnd->ExStyle;
+
+            /* Simpan offset dari awal Args (Base), bukan awal Cs, agar seragam untuk fixup generik */
+            Cs->lpszName       = (PSTR)(ULONG_PTR)OffsetTitle;
+            Cs->lpszClass      = (PSTR)(ULONG_PTR)OffsetClass;
+
+            if (TitleLen > 0) RtlCopyMemory(Payload + OffsetTitle, Wnd->Title, TitleLen);
+            Payload[OffsetTitle + TitleLen] = '\0';
+
+            if (ClassLen > 0) RtlCopyMemory(Payload + OffsetClass, Wnd->ClassName, ClassLen);
+            Payload[OffsetClass + ClassLen] = '\0';
+
+            Args->lParam          = (LPARAM)OffsetStruct;
+            Args->Flags          |= WNDPROC_FLAG_LPARAM_OFFSET;
+            Args->FixupOffsets[0] = OffsetStruct + FIELD_OFFSET(CREATESTRUCTA, lpszName);
+            Args->FixupOffsets[1] = OffsetStruct + FIELD_OFFSET(CREATESTRUCTA, lpszClass);
+            Args->FixupCount      = 2;
         }
-
-        PCOPYDATASTRUCT DstCds = (PCOPYDATASTRUCT)(Payload + OffsetCds);
-        DstCds->dwData = CapturedCds.dwData;
-        DstCds->cbData = CapturedCds.cbData;
-        DstCds->lpData = (CapturedCds.cbData > 0)
-            ? (PVOID)(ULONG_PTR)(OffsetData - OffsetCds)
-            : NULL;
-
-        if (CapturedCds.cbData > 0)
+        else if (Entry->Kind == MARSHAL_FIXED_STRUCT && lParam != 0)
         {
+            InputLength = OffsetStruct + Entry->FixedSize;
+
+            if (InputLength > sizeof(StackPayload))
+            {
+                Payload = (PUCHAR)MSG_POOL_ALLOCATE(InputLength);
+                if (!Payload) return 0;
+                PoolAllocated = TRUE;
+                RtlZeroMemory(Payload, InputLength);
+                Args = (PWNDPROC_CALLBACK_ARGS)Payload;
+                Args->lpfnWndProc = Wnd->lpfnWndProc;
+                Args->hWnd        = Wnd->hWnd;
+                Args->Msg         = Msg;
+                Args->wParam      = wParam;
+            }
+
             _VEA_TRY
             {
-                RtlCopyMemory(Payload + OffsetData, CapturedCds.lpData, CapturedCds.cbData);
+                RtlCopyMemory(Payload + OffsetStruct, (PVOID)lParam, Entry->FixedSize);
             }
             _VEA_EXCEPT(VEA_EXCEPTION_EXECUTE_HANDLER)
             {
-                if (PoolAllocated)
-                {
-                    MSG_POOL_FREE(Payload);
-                }
+                if (PoolAllocated) MSG_POOL_FREE(Payload);
                 return 0;
             }
             _VEA_END;
-        }
 
-        /* Tandai lParam dengan offset relatif COPYDATASTRUCT dari awal Args */
-        Args->lParam = (LPARAM)OffsetCds;
+            Args->lParam = (LPARAM)OffsetStruct;
+            Args->Flags |= WNDPROC_FLAG_LPARAM_OFFSET;
+        }
+        else if (Entry->Kind == MARSHAL_COPYDATA && lParam != 0)
+        {
+            COPYDATASTRUCT CapturedCds;
+            _VEA_TRY
+            {
+                RtlCopyMemory(&CapturedCds, (PVOID)lParam, sizeof(COPYDATASTRUCT));
+            }
+            _VEA_EXCEPT(VEA_EXCEPTION_EXECUTE_HANDLER)
+            {
+                return 0;
+            }
+            _VEA_END;
+
+            if (CapturedCds.cbData > 0 && CapturedCds.lpData == NULL) return 0;
+
+            ULONG OffsetData = OffsetStruct + sizeof(COPYDATASTRUCT);
+            InputLength      = OffsetData + CapturedCds.cbData;
+
+            if (InputLength > sizeof(StackPayload))
+            {
+                Payload = (PUCHAR)MSG_POOL_ALLOCATE(InputLength);
+                if (!Payload) return 0;
+                PoolAllocated = TRUE;
+                RtlZeroMemory(Payload, InputLength);
+                Args = (PWNDPROC_CALLBACK_ARGS)Payload;
+                Args->lpfnWndProc = Wnd->lpfnWndProc;
+                Args->hWnd        = Wnd->hWnd;
+                Args->Msg         = Msg;
+                Args->wParam      = wParam;
+            }
+
+            PCOPYDATASTRUCT DstCds = (PCOPYDATASTRUCT)(Payload + OffsetStruct);
+            DstCds->dwData = CapturedCds.dwData;
+            DstCds->cbData = CapturedCds.cbData;
+            DstCds->lpData = (CapturedCds.cbData > 0) ? (PVOID)(ULONG_PTR)OffsetData : NULL;
+
+            if (CapturedCds.cbData > 0)
+            {
+                _VEA_TRY
+                {
+                    RtlCopyMemory(Payload + OffsetData, CapturedCds.lpData, CapturedCds.cbData);
+                }
+                _VEA_EXCEPT(VEA_EXCEPTION_EXECUTE_HANDLER)
+                {
+                    if (PoolAllocated) MSG_POOL_FREE(Payload);
+                    return 0;
+                }
+                _VEA_END;
+
+                Args->FixupOffsets[0] = OffsetStruct + FIELD_OFFSET(COPYDATASTRUCT, lpData);
+                Args->FixupCount      = 1;
+            }
+
+            Args->lParam = (LPARAM)OffsetStruct;
+            Args->Flags |= WNDPROC_FLAG_LPARAM_OFFSET;
+        }
+        else if (Entry->Kind == MARSHAL_ANSI_STRING && lParam != 0)
+        {
+            ULONG StrLen = 0;
+            _VEA_TRY
+            {
+                PCSTR SrcStr = (PCSTR)lParam;
+                while (StrLen < 4096 && SrcStr[StrLen] != '\0') StrLen++;
+            }
+            _VEA_EXCEPT(VEA_EXCEPTION_EXECUTE_HANDLER)
+            {
+                return 0;
+            }
+            _VEA_END;
+
+            InputLength = OffsetStruct + StrLen + 1;
+            if (InputLength > sizeof(StackPayload))
+            {
+                Payload = (PUCHAR)MSG_POOL_ALLOCATE(InputLength);
+                if (!Payload) return 0;
+                PoolAllocated = TRUE;
+                RtlZeroMemory(Payload, InputLength);
+                Args = (PWNDPROC_CALLBACK_ARGS)Payload;
+                Args->lpfnWndProc = Wnd->lpfnWndProc;
+                Args->hWnd        = Wnd->hWnd;
+                Args->Msg         = Msg;
+                Args->wParam      = wParam;
+            }
+
+            _VEA_TRY
+            {
+                if (StrLen > 0) RtlCopyMemory(Payload + OffsetStruct, (PVOID)lParam, StrLen);
+                Payload[OffsetStruct + StrLen] = '\0';
+            }
+            _VEA_EXCEPT(VEA_EXCEPTION_EXECUTE_HANDLER)
+            {
+                if (PoolAllocated) MSG_POOL_FREE(Payload);
+                return 0;
+            }
+            _VEA_END;
+
+            Args->lParam = (LPARAM)OffsetStruct;
+            Args->Flags |= WNDPROC_FLAG_LPARAM_OFFSET;
+        }
     }
 
     Status = KsUserModeCallback(
@@ -1405,11 +1663,11 @@ Return Value:
             KsAcquireSpinLock(&Wnd->Desktop->Lock, &OldIrql);
 
             RemoveEntryList(&Wnd->DesktopListEntry);
-            if (Wnd->Desktop->ForegroundWindow == Wnd)
+            if (Wnd->Desktop->ForegroundWindow == Wnd->hWnd)
             {
                 Wnd->Desktop->ForegroundWindow = NULL;
             }
-            if (Wnd->Desktop->FocusWindow == Wnd)
+            if (Wnd->Desktop->FocusWindow == Wnd->hWnd)
             {
                 Wnd->Desktop->FocusWindow = NULL;
             }
@@ -1563,9 +1821,6 @@ Return Value:
     }
     InsertTailList(&gClassListHead, &Cls->ListEntry);
     KsReleaseSpinLock(&gClassListLock, OldIrql);
-
-    KdPrintf("[VEAPI/WND] Registered class '%s' -> WndProc=0x%p\n",
-             Cls->ClassName, Cls->lpfnWndProc);
     return TRUE;
 }
 
@@ -1788,7 +2043,6 @@ Return Value:
 --*/
 {
     CHAR LocalClass[64];
-    CHAR LocalTitle[64];
     PWND_CLASS_OBJECT FoundClass = NULL;
     BOOLEAN IsUser = (KeGetPreviousMode() == UserMode);
     BOOLEAN IsChild = ((Style & WS_CHILD) != 0);
@@ -1806,18 +2060,6 @@ Return Value:
         LocalClass[0] == '\0')
     {
         return NULL;
-    }
-
-    if (WindowName)
-    {
-        if (!WndCopyStringSafe(LocalTitle, WindowName, sizeof(LocalTitle), IsUser))
-        {
-            return NULL;
-        }
-    }
-    else
-    {
-        LocalTitle[0] = '\0';
     }
 
     FoundClass = WndFindClassByName(LocalClass, (PEPROCESS)PtGetCurrentProcess());
@@ -1859,9 +2101,20 @@ Return Value:
 
     RtlZeroMemory(Wnd, sizeof(WND_OBJECT));
 
+    HWND hWnd = (HWND)VpCreateHandle(
+        Wnd,
+        VEA_TYPE_WINDOW,
+        VEA_HENTRY_PUBLIC
+    );
+    if (!hWnd)
+    {
+        WND_POOL_FREE(Wnd);
+        return NULL;
+    }
+
     Wnd->Magic          = WND_OBJECT_MAGIC;
     Wnd->Used           = TRUE;
-    Wnd->hWnd           = (HWND)Wnd;
+    Wnd->hWnd           = hWnd;
     Wnd->hWndParent     = hWndParent;
     Wnd->hMenu          = hMenu;
     Wnd->hInstance      = hInstance;
@@ -1892,7 +2145,13 @@ Return Value:
     }
 
     RtlCopyMemory(Wnd->ClassName, LocalClass, sizeof(LocalClass));
-    RtlCopyMemory(Wnd->Title, LocalTitle, sizeof(LocalTitle));
+
+    if (!WndSetTitleInternal(Wnd, WindowName, IsUser))
+    {
+        VpDestroyHandle(hWnd, VEA_TYPE_WINDOW, FALSE);
+        WND_POOL_FREE(Wnd);
+        return NULL;
+    }
 
     /* Daftarkan ke global window list */
     KsAcquireSpinLock(&gWindowListLock, &OldIrql);
@@ -1922,8 +2181,8 @@ Return Value:
         /* Hanya top-level window yang mengambil alih fokus di desktop-nya sendiri */
         if (!IsChild)
         {
-            TargetDesktop->ForegroundWindow = Wnd;
-            TargetDesktop->FocusWindow      = Wnd;
+            TargetDesktop->ForegroundWindow = Wnd->hWnd;
+            TargetDesktop->FocusWindow      = Wnd->hWnd;
         }
 
         KsReleaseSpinLock(&TargetDesktop->Lock, OldIrql);
@@ -1939,10 +2198,6 @@ Return Value:
     {
         IptFocusWindow = Wnd->hWnd;
     }
-
-    KdPrintf("[VEAPI/WND] Created HWND=%p ('%s', class='%s') at (%ld,%ld %lux%lu)\n",
-             Wnd->hWnd, Wnd->Title, Wnd->ClassName,
-             Wnd->X, Wnd->Y, Wnd->Width, Wnd->Height);
 
     /* Tembak callback WM_CREATE pertama kali ke Ring 3 */
     CreatedHwnd = Wnd->hWnd;
@@ -2011,6 +2266,23 @@ Return Value:
 
 --*/
 {
+    if (hWnd == HWND_BROADCAST)
+    {
+        HWND *Targets = NULL;
+        ULONG Count = MsgSnapshotDesktopTopLevelWindows(&Targets);
+
+        for (ULONG i = 0; i < Count; i++)
+        {
+            MsgPostToWindow(Targets[i], Msg, wParam, lParam, FALSE);
+        }
+
+        if (Targets)
+        {
+            MSG_POOL_FREE(Targets);
+        }
+        return TRUE;
+    }
+
     PWND_OBJECT Wnd = WndLookupHandle(hWnd);
     if (!Wnd)
     {
@@ -2171,7 +2443,6 @@ Return Value:
 --*/
 {
     PWND_OBJECT NewWnd = NULL;
-    PWND_OBJECT OldWnd = NULL;
     HWND OldHwnd = NULL;
     HWND NewHwnd = NULL;
     KIRQL OldIrql;
@@ -2199,13 +2470,9 @@ Return Value:
     {
         KsAcquireSpinLock(&Desktop->Lock, &OldIrql);
 
-        OldWnd = (PWND_OBJECT)Desktop->FocusWindow;
-        if (OldWnd != NULL && OldWnd->Magic == WND_OBJECT_MAGIC && OldWnd->Used)
-        {
-            OldHwnd = OldWnd->hWnd;
-        }
+        OldHwnd = Desktop->FocusWindow;
 
-        Desktop->FocusWindow = NewWnd;
+        Desktop->FocusWindow = NewHwnd;
 
         KsReleaseSpinLock(&Desktop->Lock, OldIrql);
     }
@@ -2234,6 +2501,35 @@ Return Value:
     }
 
     return OldHwnd;
+}
+
+HWND
+VEAPI
+VeaUserGetFocus(VOID)
+{
+    PDESKTOP_OBJECT Desktop = GpActiveDesktop;
+    HWND FocusHwnd;
+    KIRQL OldIrql;
+
+    if (Desktop != NULL)
+    {
+        KsAcquireSpinLock(&Desktop->Lock, &OldIrql);
+        FocusHwnd = Desktop->FocusWindow;
+        KsReleaseSpinLock(&Desktop->Lock, OldIrql);
+    }
+    else
+    {
+        FocusHwnd = IptFocusWindow;
+    }
+
+    PWND_OBJECT FocusWnd = WndLookupHandle(FocusHwnd);
+    if (FocusWnd != NULL)
+    {
+        FocusHwnd = FocusWnd->hWnd;
+        WndDereference(FocusWnd);
+    }
+
+    return FocusHwnd;
 }
 
 BOOLEAN
@@ -2326,8 +2622,8 @@ Return Value:
             {
                 KsAcquireSpinLock(&Desktop->Lock, &DeskIrql);
 
-                PWND_OBJECT PrevFg    = (PWND_OBJECT)Desktop->ForegroundWindow;
-                PWND_OBJECT PrevFocus = (PWND_OBJECT)Desktop->FocusWindow;
+                PWND_OBJECT PrevFg    = WndLookupHandleLocked(Desktop->ForegroundWindow);
+                PWND_OBJECT PrevFocus = WndLookupHandleLocked(Desktop->FocusWindow);
                 BOOLEAN HadFocus = (PrevFocus != NULL &&
                                     PrevFocus->Magic == WND_OBJECT_MAGIC &&
                                     PrevFocus->Used &&
@@ -2338,7 +2634,7 @@ Return Value:
                     WasFg = (PrevFg == Wnd);
                     if (WasFg)
                     {
-                        Desktop->ForegroundWindow = NextTop;
+                        Desktop->ForegroundWindow = NextTop ? NextTop->hWnd : NULL;
                     }
 
                     if (HadFocus || WasFg)
@@ -2347,7 +2643,7 @@ Return Value:
                         {
                             OldFocusHwnd = PrevFocus->hWnd;
                         }
-                        Desktop->FocusWindow = NextTop;
+                        Desktop->FocusWindow = NextTop ? NextTop->hWnd : NULL;
                         NewFocusHwnd = NextTop ? NextTop->hWnd : NULL;
 
                         if (GpActiveDesktop == NULL || Desktop == GpActiveDesktop)
@@ -2359,7 +2655,7 @@ Return Value:
                 else if (HadFocus)
                 {
                     OldFocusHwnd = PrevFocus->hWnd;
-                    Desktop->FocusWindow = FallbackAnc;
+                    Desktop->FocusWindow = FallbackAnc ? FallbackAnc->hWnd : NULL;
                     NewFocusHwnd = FallbackAnc ? FallbackAnc->hWnd : NULL;
 
                     if (GpActiveDesktop == NULL || Desktop == GpActiveDesktop)
@@ -2429,8 +2725,9 @@ Return Value:
     }
     else if (!IsChild && (nCmdShow == SW_MAXIMIZE || nCmdShow == SW_SHOWMAXIMIZED))
     {
-        ULONG ScrW = GpPrimaryDisplay.PrimarySurface.Width;
-        ULONG ScrH = GpPrimaryDisplay.PrimarySurface.Height;
+        ULONG ScrW = 0;
+        ULONG ScrH = 0;
+        SysParamGetScreenSize(&ScrW, &ScrH);
         if (ScrW == 0) ScrW = 800;
         if (ScrH == 0) ScrH = 600;
 
@@ -2511,7 +2808,8 @@ Return Value:
             }
         }
 
-        ULONG ScrH = GpPrimaryDisplay.PrimarySurface.Height;
+        ULONG ScrH = 0;
+        SysParamGetScreenSize(NULL, &ScrH);
         if (ScrH == 0) ScrH = 600;
 
         LONG  OldX = Wnd->X;
@@ -2562,8 +2860,8 @@ Return Value:
         {
             KsAcquireSpinLock(&Desktop->Lock, &DeskIrql);
 
-            PWND_OBJECT PrevFg    = (PWND_OBJECT)Desktop->ForegroundWindow;
-            PWND_OBJECT PrevFocus = (PWND_OBJECT)Desktop->FocusWindow;
+            PWND_OBJECT PrevFg    = WndLookupHandleLocked(Desktop->ForegroundWindow);
+            PWND_OBJECT PrevFocus = WndLookupHandleLocked(Desktop->FocusWindow);
             BOOLEAN HadFocus = (PrevFocus != NULL &&
                                 PrevFocus->Magic == WND_OBJECT_MAGIC &&
                                 PrevFocus->Used &&
@@ -2572,7 +2870,7 @@ Return Value:
             WasFg = (PrevFg == Wnd);
             if (WasFg)
             {
-                Desktop->ForegroundWindow = NextTop;
+                Desktop->ForegroundWindow = NextTop ? NextTop->hWnd : NULL;
             }
 
             if (HadFocus || WasFg)
@@ -2581,7 +2879,7 @@ Return Value:
                 {
                     OldFocusHwnd = PrevFocus->hWnd;
                 }
-                Desktop->FocusWindow = NextTop;
+                Desktop->FocusWindow = NextTop ? NextTop->hWnd : NULL;
                 NewFocusHwnd = NextTop ? NextTop->hWnd : NULL;
 
                 if (GpActiveDesktop == NULL || Desktop == GpActiveDesktop)
@@ -2756,7 +3054,7 @@ Return Value:
 
     if (Depth > 32)
     {
-        KdPrintf("[VEAPI/WND] DestroyWindow batas kedalaman rekursi tercapai (hWnd=%p)\n", hWnd);
+        KdPrintf("[VEAPI/WND] DestroyWindow recursion reaches (hWnd=%p)\n", hWnd);
         return FALSE;
     }
 
@@ -2862,6 +3160,13 @@ Return Value:
 
     KsAcquireSpinLock(&gWindowListLock, &OldIrql);
 
+    if (!VpDestroyHandle((HANDLE)hWnd, VEA_TYPE_WINDOW, FALSE))
+    {
+        KsReleaseSpinLock(&gWindowListLock, OldIrql);
+        WndDereference(Wnd);
+        return TRUE;
+    }
+
     if (IsChild)
     {
         FallbackAnc = WndFindVisibleAncestorLocked(Wnd);
@@ -2897,17 +3202,17 @@ Return Value:
             Wnd->DesktopListEntry.Blink = NULL;
         }
 
-        WasFg            = (Desktop->ForegroundWindow == Wnd);
-        BOOLEAN HadFocus = (Desktop->FocusWindow == Wnd);
+        WasFg            = (Desktop->ForegroundWindow == Wnd->hWnd);
+        BOOLEAN HadFocus = (Desktop->FocusWindow == Wnd->hWnd);
 
         if (WasFg)
         {
-            Desktop->ForegroundWindow = NextTop;
+            Desktop->ForegroundWindow = NextTop ? NextTop->hWnd : NULL;
         }
 
         if (!IsChild && (HadFocus || WasFg))
         {
-            Desktop->FocusWindow = NextTop;
+            Desktop->FocusWindow = NextTop ? NextTop->hWnd : NULL;
             NewFocusHwnd = NextTop ? NextTop->hWnd : NULL;
             if (GpActiveDesktop == NULL || Desktop == GpActiveDesktop)
             {
@@ -2916,7 +3221,7 @@ Return Value:
         }
         else if (IsChild && HadFocus)
         {
-            Desktop->FocusWindow = FallbackAnc;
+            Desktop->FocusWindow = FallbackAnc ? FallbackAnc->hWnd : NULL;
             NewFocusHwnd = FallbackAnc ? FallbackAnc->hWnd : NULL;
             if (GpActiveDesktop == NULL || Desktop == GpActiveDesktop)
             {
@@ -3063,8 +3368,8 @@ Return Value:
 
             if (!(Wnd->Style & WS_CHILD))
             {
-                Desktop->ForegroundWindow = Wnd;
-                Desktop->FocusWindow      = Wnd;
+                Desktop->ForegroundWindow = Wnd->hWnd;
+                Desktop->FocusWindow      = Wnd->hWnd;
             }
 
             KsReleaseSpinLock(&Desktop->Lock, DeskIrql);
@@ -3285,6 +3590,8 @@ Return Value:
 {
     LONG ScreenW;
     LONG ScreenH;
+    ULONG ScrW = 0;
+    ULONG ScrH = 0;
     BOOLEAN Moved = FALSE;
 
     if (!Mou)
@@ -3292,10 +3599,9 @@ Return Value:
         return;
     }
 
-    ScreenW = (LONG)GpPrimaryDisplay.PrimarySurface.Width;
-    ScreenH = (LONG)GpPrimaryDisplay.PrimarySurface.Height;
-    if (ScreenW <= 0) ScreenW = 800;
-    if (ScreenH <= 0) ScreenH = 600;
+    SysParamGetScreenSize(&ScrW, &ScrH);
+    ScreenW = (ScrW > 0) ? (LONG)ScrW : 800;
+    ScreenH = (ScrH > 0) ? (LONG)ScrH : 600;
 
     if (Mou->Flags & MOUSE_MOVE_ABSOLUTE)
     {
@@ -3315,8 +3621,10 @@ Return Value:
     if (gCursorX >= ScreenW) gCursorX = ScreenW - 1;
     if (gCursorY >= ScreenH) gCursorY = ScreenH - 1;
 
-    GpPrimaryDisplay.CursorX = gCursorX;
-    GpPrimaryDisplay.CursorY = gCursorY;
+    if (Moved)
+    {
+        EngMovePointer(gCursorX, gCursorY);
+    }
 
     if (Mou->ButtonFlags & MOUSE_LEFT_BUTTON_DOWN)
     {
@@ -3374,7 +3682,10 @@ Return Value:
         HWND ActiveTaskHwnd     = NULL;
         BOOLEAN FgChanged       = FALSE;
 
-        WndBringToFront(ActiveTop);
+        if (!ActiveTop->BottomMost && !(ActiveTop->ExStyle & WS_EX_NOACTIVATE))
+        {
+            WndBringToFront(ActiveTop);
+        }
 
         BOOLEAN ShouldChangeFocus = ((Target->Style & WS_CHILD) != 0);
 
@@ -3385,8 +3696,8 @@ Return Value:
             KsAcquireSpinLock(&gWindowListLock, &ListIrql);
             KsAcquireSpinLock(&Desktop->Lock, &DeskIrql);
 
-            PWND_OBJECT PrevFg    = (PWND_OBJECT)Desktop->ForegroundWindow;
-            PWND_OBJECT PrevFocus = (PWND_OBJECT)Desktop->FocusWindow;
+            PWND_OBJECT PrevFg    = WndLookupHandleLocked(Desktop->ForegroundWindow);
+            PWND_OBJECT PrevFocus = WndLookupHandleLocked(Desktop->FocusWindow);
 
             if (!ShouldChangeFocus)
             {
@@ -3411,7 +3722,7 @@ Return Value:
                 ActiveTaskHwnd = WndIsTaskbarEligible(Desktop, ActiveTop) ? ActiveTop->hWnd : NULL;
             }
 
-            Desktop->ForegroundWindow = ActiveTop;
+            Desktop->ForegroundWindow = ActiveTop->hWnd;
 
             if (ShouldChangeFocus)
             {
@@ -3420,7 +3731,7 @@ Return Value:
                 {
                     OldFocusHwnd = PrevFocus->hWnd;
                 }
-                Desktop->FocusWindow = Target;
+                Desktop->FocusWindow = Target->hWnd;
                 NewFocusHwnd = Target->hWnd;
             }
 
@@ -4001,12 +4312,15 @@ Return Value:
     }
 
     KsAcquireSpinLock(&Desk->Lock, &OldIrql);
-    PWND_OBJECT Fg = (PWND_OBJECT)Desk->ForegroundWindow;
-    if (Fg && Fg->Magic == WND_OBJECT_MAGIC && Fg->Used)
+    FgHwnd = Desk->ForegroundWindow;
+    KsReleaseSpinLock(&Desk->Lock, OldIrql);
+
+    PWND_OBJECT Fg = WndLookupHandle(FgHwnd);
+    if (Fg)
     {
         FgHwnd = Fg->hWnd;
+        WndDereference(Fg);
     }
-    KsReleaseSpinLock(&Desk->Lock, OldIrql);
 
     return FgHwnd;
 }
@@ -4065,24 +4379,34 @@ Return Value:
     if (Desk != NULL)
     {
         KIRQL OldIrql;
-        PWND_OBJECT PrevFg    = (PWND_OBJECT)Desk->ForegroundWindow;
-        PWND_OBJECT PrevFocus = (PWND_OBJECT)Desk->FocusWindow;
+        KIRQL ListIrql;
+        HWND PrevFgHwnd;
+        HWND PrevFocusHwnd;
 
-        if (PrevFocus && PrevFocus != TargetTop &&
-            PrevFocus->Magic == WND_OBJECT_MAGIC && PrevFocus->Used)
+        KsAcquireSpinLock(&Desk->Lock, &OldIrql);
+        PrevFgHwnd = Desk->ForegroundWindow;
+        PrevFocusHwnd = Desk->FocusWindow;
+        Desk->ForegroundWindow = TargetTop->hWnd;
+        Desk->FocusWindow      = TargetTop->hWnd;
+        KsReleaseSpinLock(&Desk->Lock, OldIrql);
+
+        PWND_OBJECT PrevFg = WndLookupHandle(PrevFgHwnd);
+        PWND_OBJECT PrevFocus = WndLookupHandle(PrevFocusHwnd);
+
+        if (PrevFocus && PrevFocus != TargetTop)
         {
             OldFocusHwnd = PrevFocus->hWnd;
         }
 
-        KsAcquireSpinLock(&Desk->Lock, &OldIrql);
-        Desk->ForegroundWindow = TargetTop;
-        Desk->FocusWindow      = TargetTop;
-        KsReleaseSpinLock(&Desk->Lock, OldIrql);
-
-        if (PrevFg && PrevFg != TargetTop && PrevFg->Magic == WND_OBJECT_MAGIC && PrevFg->Used)
+        if (PrevFg && PrevFg != TargetTop)
         {
+            KsAcquireSpinLock(&gWindowListLock, &ListIrql);
             PrevFg->NeedsPaint = TRUE;
+            KsReleaseSpinLock(&gWindowListLock, ListIrql);
         }
+
+        if (PrevFg) WndDereference(PrevFg);
+        if (PrevFocus) WndDereference(PrevFocus);
     }
 
     IptFocusWindow = NewFocusHwnd;
@@ -4142,7 +4466,6 @@ Return Value:
 
 --*/
 {
-    CHAR LocalBuf[64];
     BOOLEAN IsUser = (KeGetPreviousMode() == UserMode);
     KIRQL OldIrql;
 
@@ -4166,35 +4489,50 @@ Return Value:
         return 0;
     }
 
+    INT Cap = (nMaxCount < WND_MAX_TITLE_LEN) ? nMaxCount : WND_MAX_TITLE_LEN;
+    PCHAR TempBuf = (PCHAR)WND_POOL_ALLOC((SIZE_T)Cap);
+    if (!TempBuf)
+    {
+        WndDereference(Wnd);
+        return 0;
+    }
+    RtlZeroMemory(TempBuf, (SIZE_T)Cap);
+
     KsAcquireSpinLock(&gWindowListLock, &OldIrql);
-    RtlCopyMemory(LocalBuf, Wnd->Title, sizeof(LocalBuf));
+    if (Wnd->Title != NULL)
+    {
+        INT i = 0;
+        while (i < (Cap - 1) && Wnd->Title[i] != '\0')
+        {
+            TempBuf[i] = Wnd->Title[i];
+            i++;
+        }
+        TempBuf[i] = '\0';
+    }
     KsReleaseSpinLock(&gWindowListLock, OldIrql);
     WndDereference(Wnd);
 
-    INT CopyLen = 0;
-    while (CopyLen < (nMaxCount - 1) && CopyLen < (INT)(sizeof(LocalBuf) - 1) && LocalBuf[CopyLen] != '\0')
-    {
-        CopyLen++;
-    }
-    LocalBuf[CopyLen] = '\0';
+    INT CopyLen = (INT)RtlRawStringLength(TempBuf);
 
     if (IsUser)
     {
         _VEA_TRY
         {
-            RtlCopyMemory(lpString, LocalBuf, (SIZE_T)CopyLen + 1);
+            RtlCopyMemory(lpString, TempBuf, (SIZE_T)CopyLen + 1);
         }
         _VEA_EXCEPT(1)
         {
+            WND_POOL_FREE(TempBuf);
             return 0;
         }
         _VEA_END
     }
     else
     {
-        RtlCopyMemory(lpString, LocalBuf, (SIZE_T)CopyLen + 1);
+        RtlCopyMemory(lpString, TempBuf, (SIZE_T)CopyLen + 1);
     }
 
+    WND_POOL_FREE(TempBuf);
     return CopyLen;
 }
 
@@ -4230,19 +4568,8 @@ Return Value:
 
 --*/
 {
-    CHAR LocalBuf[64];
     BOOLEAN IsUser = (KeGetPreviousMode() == UserMode);
     KIRQL OldIrql;
-
-    RtlZeroMemory(LocalBuf, sizeof(LocalBuf));
-
-    if (lpString != NULL)
-    {
-        if (!WndCopyStringSafe(LocalBuf, (PCHAR)lpString, sizeof(LocalBuf), IsUser))
-        {
-            return FALSE;
-        }
-    }
 
     PWND_OBJECT Wnd = WndLookupHandle(hWnd);
     if (!Wnd)
@@ -4250,16 +4577,49 @@ Return Value:
         return FALSE;
     }
 
+    PCHAR TempBuf = (PCHAR)WND_POOL_ALLOC(WND_MAX_TITLE_LEN);
+    if (!TempBuf)
+    {
+        WndDereference(Wnd);
+        return FALSE;
+    }
+    RtlZeroMemory(TempBuf, WND_MAX_TITLE_LEN);
+
+    if (lpString != NULL)
+    {
+        if (!WndCopyStringSafe(TempBuf, (PCHAR)lpString, WND_MAX_TITLE_LEN, IsUser))
+        {
+            WND_POOL_FREE(TempBuf);
+            WndDereference(Wnd);
+            return FALSE;
+        }
+    }
+
+    /* Alokasi pas seukuran string aslinya biar tidak boros 4KB per window */
+    SIZE_T NewLen = RtlRawStringLength(TempBuf) + 1;
+    PCHAR NewTitle = (PCHAR)WND_POOL_ALLOC(NewLen);
+    if (!NewTitle)
+    {
+        WND_POOL_FREE(TempBuf);
+        WndDereference(Wnd);
+        return FALSE;
+    }
+    RtlCopyMemory(NewTitle, TempBuf, NewLen);
+    WND_POOL_FREE(TempBuf);
+
+    PCHAR OldTitle = NULL;
     BOOLEAN Changed = FALSE;
     BOOLEAN ShouldRedraw = FALSE;
     BOOLEAN IsChildOrBorderless = ((Wnd->Style & WS_CHILD) != 0) ||
                                   ((Wnd->Style & WS_POPUP) && ((Wnd->Style & WS_CAPTION) != WS_CAPTION));
 
     KsAcquireSpinLock(&gWindowListLock, &OldIrql);
-    if (RtlCompareMemory(Wnd->Title, LocalBuf, sizeof(LocalBuf)) != sizeof(LocalBuf))
+    if (Wnd->Title == NULL || RtlRawStringCompare(Wnd->Title, NewTitle) != 0)
     {
-        RtlCopyMemory(Wnd->Title, LocalBuf, sizeof(LocalBuf));
-        Changed = TRUE;
+        OldTitle   = Wnd->Title;
+        Wnd->Title = NewTitle;
+        NewTitle   = NULL;
+        Changed    = TRUE;
 
         if (WndIsEffectivelyVisibleLocked(Wnd))
         {
@@ -4271,6 +4631,15 @@ Return Value:
         }
     }
     KsReleaseSpinLock(&gWindowListLock, OldIrql);
+
+    if (NewTitle != NULL)
+    {
+        WND_POOL_FREE(NewTitle);
+    }
+    if (OldTitle != NULL)
+    {
+        WND_POOL_FREE(OldTitle);
+    }
 
     if (Changed && ShouldRedraw)
     {
@@ -5022,7 +5391,7 @@ Return Value:
             {
                 KsAcquireSpinLock(&Desktop->Lock, &DeskIrql);
 
-                PWND_OBJECT PrevFocus = (PWND_OBJECT)Desktop->FocusWindow;
+                PWND_OBJECT PrevFocus = WndLookupHandleLocked(Desktop->FocusWindow);
                 if (PrevFocus != NULL &&
                     PrevFocus->Magic == WND_OBJECT_MAGIC &&
                     PrevFocus->Used &&

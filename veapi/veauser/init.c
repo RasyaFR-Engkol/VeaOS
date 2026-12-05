@@ -27,11 +27,19 @@ UserInitialize(VOID)
 
     GdipInitializeLookasideLists();
 
+    Status = VpHandleTableInitialize();
+    if (!VEA_SUCCESS(Status))
+    {
+        return Status;
+    }
+
     Status = InitVideo();
     if (!VEA_SUCCESS(Status))
     {
         KsBugCheckEx(VIDEO_DRIVER_INIT_FAILURE, Status, 0, 0, 0);
     }
+
+    SysParamInitialize();
 
     Status = UserInitializeWindowStations();
     if (!VEA_SUCCESS(Status))

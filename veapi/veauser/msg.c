@@ -16,9 +16,94 @@
  * --------------------------------------------------------------------- */
 
 
+/* VARIABLE ***************************************************************/
+
 LIST_ENTRY gThreadQueueListHead;
 BOOLEAN    gMsgSubsystemReady = FALSE;
 KSPIN_LOCK gThreadQueueListLock;
+
+/* PUBLIC *****************************************************************/
+
+ULONG
+MsgSnapshotDesktopTopLevelWindows(
+    OUT HWND **OutHwndList
+)
+{
+    PTHREADINFO pti = (PTHREADINFO)PtGetCurrentThreadVeapiThread();
+    PDESKTOP_OBJECT Desk = (pti && pti->rpdesk) ? pti->rpdesk : GpActiveDesktop;
+    KIRQL ListIrql, DeskIrql;
+
+    if (!Desk || !OutHwndList)
+    {
+        return 0;
+    }
+
+    *OutHwndList = NULL;
+
+    /* Pass 1: Hitung total top-level window aktif */
+    ULONG Capacity = 0;
+    KsAcquireSpinLock(&gWindowListLock, &ListIrql);
+    KsAcquireSpinLock(&Desk->Lock, &DeskIrql);
+
+    for (PLIST_ENTRY Entry = Desk->WindowListHead.Flink;
+         Entry != &Desk->WindowListHead;
+         Entry = Entry->Flink)
+    {
+        PWND_OBJECT Window = CONTAINING_RECORD(Entry, WND_OBJECT, DesktopListEntry);
+        if (Window->Magic == WND_OBJECT_MAGIC &&
+            Window->Used &&
+            ((Window->Style & WS_CHILD) == 0))
+        {
+            Capacity++;
+        }
+    }
+
+    KsReleaseSpinLock(&Desk->Lock, DeskIrql);
+    KsReleaseSpinLock(&gWindowListLock, ListIrql);
+
+    if (Capacity == 0)
+    {
+        return 0;
+    }
+
+    /* Tambah sedikit headroom kalau ada window baru muncul di antara 2 lock */
+    Capacity += 8;
+    HWND *Buffer = (HWND *)MSG_POOL_ALLOCATE(Capacity * sizeof(HWND));
+    if (!Buffer)
+    {
+        return 0;
+    }
+
+    /* Pass 2: Salin semua HWND top-level */
+    ULONG Count = 0;
+    KsAcquireSpinLock(&gWindowListLock, &ListIrql);
+    KsAcquireSpinLock(&Desk->Lock, &DeskIrql);
+
+    for (PLIST_ENTRY Entry = Desk->WindowListHead.Flink;
+         Entry != &Desk->WindowListHead && Count < Capacity;
+         Entry = Entry->Flink)
+    {
+        PWND_OBJECT Window = CONTAINING_RECORD(Entry, WND_OBJECT, DesktopListEntry);
+        if (Window->Magic == WND_OBJECT_MAGIC &&
+            Window->Used &&
+            ((Window->Style & WS_CHILD) == 0))
+        {
+            Buffer[Count++] = Window->hWnd;
+        }
+    }
+
+    KsReleaseSpinLock(&Desk->Lock, DeskIrql);
+    KsReleaseSpinLock(&gWindowListLock, ListIrql);
+
+    if (Count == 0)
+    {
+        MSG_POOL_FREE(Buffer);
+        return 0;
+    }
+
+    *OutHwndList = Buffer;
+    return Count;
+}
 
 static BOOLEAN
 MsgIsRawMouseMessage(
@@ -54,6 +139,21 @@ MsgTranslateMouseForWindow(
 
     /* Tanya ke WndProc / DefWindowProcA titik kursor kena area apa */
     LRESULT Hit = WndInvokeUserProc(TargetWnd, WM_NCHITTEST, 0, Msg->lParam);
+
+    while (Hit == HTTRANSPARENT && (TargetWnd->Style & WS_CHILD) && TargetWnd->hWndParent != NULL)
+    {
+        PWND_OBJECT ParentWnd = WndLookupHandle(TargetWnd->hWndParent);
+
+        if (ParentWnd->OwnerThread != TargetWnd->OwnerThread)
+        {
+            Hit = HTCLIENT;
+            break;
+        }
+
+        TargetWnd = ParentWnd;
+        Msg->hwnd = TargetWnd->hWnd;
+        Hit = WndInvokeUserProc(TargetWnd, WM_NCHITTEST, 0, Msg->lParam);
+    }
 
     /* Beri kesempatan WndProc / DefWindowProcA mengganti bentuk kursor */
     LONG_PTR CursorLParam = ((LONG_PTR)(USHORT)Msg->message << 16) | ((ULONG_PTR)(USHORT)Hit);
@@ -471,6 +571,47 @@ MsgInternalReadMessage(
                 {
                     MsgTranslateMouseForWindow(TargetWnd, &LocalMsg);
                 }
+
+                if (DoRemove &&
+                    (LocalMsg.message == WM_KEYDOWN || LocalMsg.message == WM_KEYUP ||
+                    LocalMsg.message == WM_SYSKEYDOWN || LocalMsg.message == WM_SYSKEYUP))
+                {
+                    UCHAR Vk = (UCHAR)(LocalMsg.wParam & 0xFF);
+                    BOOLEAN IsUp = (LocalMsg.message == WM_KEYUP || LocalMsg.message == WM_SYSKEYUP);
+
+                    KsAcquireSpinLock(&Queue->Lock, &OldIrql);
+                    if (IsUp)
+                        Queue->KeyState[Vk] &= ~0x80;
+                    else
+                    {
+                        Queue->KeyState[Vk] |= 0x80;
+                        Queue->KeyState[Vk] ^= 0x01; /* Toggle bit */
+                    }
+
+                    /* Sinkronkan modifier gabungan (Shift, Ctrl, Alt) */
+                    if (Vk == VK_LSHIFT || Vk == VK_RSHIFT)
+                    {
+                        if ((Queue->KeyState[VK_LSHIFT] | Queue->KeyState[VK_RSHIFT]) & 0x80)
+                            Queue->KeyState[VK_SHIFT] |= 0x80;
+                        else
+                            Queue->KeyState[VK_SHIFT] &= ~0x80;
+                    }
+                    else if (Vk == VK_LCONTROL || Vk == VK_RCONTROL)
+                    {
+                        if ((Queue->KeyState[VK_LCONTROL] | Queue->KeyState[VK_RCONTROL]) & 0x80)
+                            Queue->KeyState[VK_CONTROL] |= 0x80;
+                        else
+                            Queue->KeyState[VK_CONTROL] &= ~0x80;
+                    }
+                    else if (Vk == VK_LMENU || Vk == VK_RMENU)
+                    {
+                        if ((Queue->KeyState[VK_LMENU] | Queue->KeyState[VK_RMENU]) & 0x80)
+                            Queue->KeyState[VK_MENU] |= 0x80;
+                        else
+                            Queue->KeyState[VK_MENU] &= ~0x80;
+                    }
+                    KsReleaseSpinLock(&Queue->Lock, OldIrql);
+                }
                 
                 WndDereference(TargetWnd);
             }
@@ -656,6 +797,7 @@ MsgGetThreadQueue(
     InitializeListHead(&NewQ->PostListHead);
     InitializeListHead(&NewQ->InputListHead);
     InitializeListHead(&NewQ->SentListHead);
+    RtlCopyMemory(NewQ->KeyState, IptAsyncKeyState, sizeof(NewQ->KeyState));
 
     KsAcquireSpinLock(&gThreadQueueListLock, &OldIrql);
     for (Entry = gThreadQueueListHead.Flink;
@@ -900,14 +1042,7 @@ MsgPostInputMessage(
     if (Desktop != NULL)
     {
         KsAcquireSpinLock(&Desktop->Lock, &OldIrql);
-        if (Desktop->FocusWindow != NULL)
-        {
-            PWND_OBJECT FocusWnd = (PWND_OBJECT)Desktop->FocusWindow;
-            if (FocusWnd->Magic == WND_OBJECT_MAGIC && FocusWnd->Used)
-            {
-                TargetHwnd = FocusWnd->hWnd;
-            }
-        }
+        TargetHwnd = Desktop->FocusWindow;
         KsReleaseSpinLock(&Desktop->Lock, OldIrql);
     }
     else
@@ -969,6 +1104,23 @@ VeaUserPostMessage(
             lParam,
             FALSE
         );
+    }
+
+    if (hWnd == HWND_BROADCAST)
+    {
+        HWND *Targets = NULL;
+        ULONG Count = MsgSnapshotDesktopTopLevelWindows(&Targets);
+
+        for (ULONG i = 0; i < Count; i++)
+        {
+            MsgPostToWindow(Targets[i], Msg, wParam, lParam, FALSE);
+        }
+
+        if (Targets)
+        {
+            MSG_POOL_FREE(Targets);
+        }
+        return TRUE;
     }
 
     return MsgPostToWindow(hWnd, Msg, wParam, lParam, FALSE);
@@ -1067,56 +1219,20 @@ MsgSendMessageToThread(
     KIRQL OldIrql;
     PVOID KernelCopyData = NULL;
 
-    if (Message == WM_COPYDATA && lParam != 0)
+    CONST MSG_MARSHAL_ENTRY *Entry = WndFindMarshalEntry(Message);
+    if (Entry != NULL && lParam != 0)
     {
-        COPYDATASTRUCT CapturedCds;
+        BOOLEAN IsUser = (KeGetPreviousMode() == UserMode);
 
-        if (KeGetPreviousMode() == UserMode)
+        if (Entry->Kind == MARSHAL_FIXED_STRUCT)
         {
+            KernelCopyData = MSG_POOL_ALLOCATE(Entry->FixedSize);
+            if (!KernelCopyData) return 0;
+
             _VEA_TRY
             {
-                ProbeForRead((PVOID)lParam, sizeof(COPYDATASTRUCT), sizeof(UCHAR));
-                RtlCopyMemory(&CapturedCds, (PVOID)lParam, sizeof(COPYDATASTRUCT));
-
-                if (CapturedCds.cbData > 0)
-                {
-                    if (!CapturedCds.lpData)
-                    {
-                        _VEA_YIELD(return 0;);
-                    }
-                    ProbeForRead(CapturedCds.lpData, CapturedCds.cbData, sizeof(UCHAR));
-                }
-            }
-            _VEA_EXCEPT(VEA_EXCEPTION_EXECUTE_HANDLER)
-            {
-                return 0;
-            }
-            _VEA_END;
-        }
-        else
-        {
-            RtlCopyMemory(&CapturedCds, (PVOID)lParam, sizeof(COPYDATASTRUCT));
-        }
-
-        ULONG TotalSize = sizeof(COPYDATASTRUCT) + CapturedCds.cbData;
-        KernelCopyData = MSG_POOL_ALLOCATE(TotalSize);
-        if (!KernelCopyData)
-        {
-            return 0;
-        }
-
-        PCOPYDATASTRUCT OutCds = (PCOPYDATASTRUCT)KernelCopyData;
-        OutCds->dwData = CapturedCds.dwData;
-        OutCds->cbData = CapturedCds.cbData;
-        OutCds->lpData = (CapturedCds.cbData > 0)
-            ? (PVOID)((PUCHAR)KernelCopyData + sizeof(COPYDATASTRUCT))
-            : NULL;
-
-        if (CapturedCds.cbData > 0)
-        {
-            _VEA_TRY
-            {
-                RtlCopyMemory(OutCds->lpData, CapturedCds.lpData, CapturedCds.cbData);
+                if (IsUser) ProbeForRead((PVOID)lParam, Entry->FixedSize, sizeof(UCHAR));
+                RtlCopyMemory(KernelCopyData, (PVOID)lParam, Entry->FixedSize);
             }
             _VEA_EXCEPT(VEA_EXCEPTION_EXECUTE_HANDLER)
             {
@@ -1124,6 +1240,84 @@ MsgSendMessageToThread(
                 return 0;
             }
             _VEA_END;
+        }
+        else if (Entry->Kind == MARSHAL_ANSI_STRING)
+        {
+            ULONG StrLen = 0;
+            _VEA_TRY
+            {
+                PCSTR SrcStr = (PCSTR)lParam;
+                while (StrLen < 4096)
+                {
+                    if (IsUser) ProbeForRead((PVOID)(SrcStr + StrLen), 1, sizeof(UCHAR));
+                    if (SrcStr[StrLen] == '\0') break;
+                    StrLen++;
+                }
+            }
+            _VEA_EXCEPT(VEA_EXCEPTION_EXECUTE_HANDLER)
+            {
+                return 0;
+            }
+            _VEA_END;
+
+            KernelCopyData = MSG_POOL_ALLOCATE(StrLen + 1);
+            if (!KernelCopyData) return 0;
+
+            _VEA_TRY
+            {
+                if (StrLen > 0) RtlCopyMemory(KernelCopyData, (PVOID)lParam, StrLen);
+                ((PUCHAR)KernelCopyData)[StrLen] = '\0';
+            }
+            _VEA_EXCEPT(VEA_EXCEPTION_EXECUTE_HANDLER)
+            {
+                MSG_POOL_FREE(KernelCopyData);
+                return 0;
+            }
+            _VEA_END;
+        }
+        else if (Entry->Kind == MARSHAL_COPYDATA)
+        {
+            COPYDATASTRUCT CapturedCds;
+            _VEA_TRY
+            {
+                if (IsUser) ProbeForRead((PVOID)lParam, sizeof(COPYDATASTRUCT), sizeof(UCHAR));
+                RtlCopyMemory(&CapturedCds, (PVOID)lParam, sizeof(COPYDATASTRUCT));
+                if (CapturedCds.cbData > 0)
+                {
+                    if (!CapturedCds.lpData) _VEA_YIELD(return 0;);
+                    if (IsUser) ProbeForRead(CapturedCds.lpData, CapturedCds.cbData, sizeof(UCHAR));
+                }
+            }
+            _VEA_EXCEPT(VEA_EXCEPTION_EXECUTE_HANDLER)
+            {
+                return 0;
+            }
+            _VEA_END;
+
+            ULONG TotalSize = sizeof(COPYDATASTRUCT) + CapturedCds.cbData;
+            KernelCopyData = MSG_POOL_ALLOCATE(TotalSize);
+            if (!KernelCopyData) return 0;
+
+            PCOPYDATASTRUCT OutCds = (PCOPYDATASTRUCT)KernelCopyData;
+            OutCds->dwData = CapturedCds.dwData;
+            OutCds->cbData = CapturedCds.cbData;
+            OutCds->lpData = (CapturedCds.cbData > 0)
+                ? (PVOID)((PUCHAR)KernelCopyData + sizeof(COPYDATASTRUCT))
+                : NULL;
+
+            if (CapturedCds.cbData > 0)
+            {
+                _VEA_TRY
+                {
+                    RtlCopyMemory(OutCds->lpData, CapturedCds.lpData, CapturedCds.cbData);
+                }
+                _VEA_EXCEPT(VEA_EXCEPTION_EXECUTE_HANDLER)
+                {
+                    MSG_POOL_FREE(KernelCopyData);
+                    return 0;
+                }
+                _VEA_END;
+            }
         }
     }
 

@@ -244,4 +244,38 @@ VeaUserGetAsyncKeyState(
     return (IptAsyncKeyState[vKey] & 0x80) ? (SHORT)0x8000 : 0;
 }
 
+SHORT
+VEAPI
+VeaUserGetKeyState(
+    IN INT nVirtKey
+)
+{
+    if (nVirtKey < 0 || nVirtKey >= 256)
+    {
+        return 0;
+    }
+
+    UCHAR State = 0;
+    PUSER_MESSAGE_QUEUE Queue = MsgGetThreadQueue((PETHREAD)PtGetCurrentThread(), FALSE);
+
+    if (Queue != NULL)
+    {
+        KIRQL OldIrql;
+        KsAcquireSpinLock(&Queue->Lock, &OldIrql);
+        State = Queue->KeyState[nVirtKey];
+        KsReleaseSpinLock(&Queue->Lock, OldIrql);
+        MsgDereferenceQueue(Queue);
+    }
+    else
+    {
+        /* Fallback jika thread belum punya message queue */
+        State = IptAsyncKeyState[nVirtKey];
+    }
+
+    SHORT Result = 0;
+    if (State & 0x80) Result |= (SHORT)0x8000;
+    if (State & 0x01) Result |= 0x0001;
+    return Result;
+}
+
 /* EOF */
