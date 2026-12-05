@@ -68,3 +68,8 @@ SVC_(CreateJobObject, 3)              /* SSN 66 */
 SVC_(AssignProcessToJobObject, 2)     /* SSN 67 */
 SVC_(TerminateJobObject, 2)           /* SSN 68 */
 SVC_(QuerySystemTime, 1)              /* SSN 69 */
+SVC_(DelayExecution, 2)               /* SSN 70 */
+SVC_(CreateKey, 7)                    /* SSN 71 */
+SVC_(PulseEvent, 2)                   /* SSN 72 */
+SVC_(ResetEvent, 2)                   /* SSN 73 */
+SVC_(OpenSection, 3)                  /* SSN 74 */
