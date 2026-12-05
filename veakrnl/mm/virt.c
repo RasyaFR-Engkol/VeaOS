@@ -1,12 +1,9 @@
 #include <veakrnl.h>
 
-PMM_VAD MmVadRoot = NULL;
-RTL_AVL_TREE MmKernelVadTree;
-static PMM_VAD MmBootstrapPool = NULL;
-static ULONG MmBootstrapIndex = 0;
-static PMM_VAD MmVadFreeList = NULL;
+extern KSPIN_LOCK MmSystemSpaceLock;
 KSPIN_LOCK MmVmmLock;
 RTL_AVL_TREE MmSectionBasedTree;
+static PMM_VAD MmVadFreeList = NULL;
 
 LONG 
 VEAPI
@@ -20,110 +17,81 @@ MmpCompareVad(PRTL_BALANCED_NODE NodeA, PRTL_BALANCED_NODE NodeB)
     return 0;
 }
 
-BOOLEAN 
-VEAPI 
+BOOLEAN
+VEAPI
 MmInitializeVmm(VOID)
 {
-    MmKernelVadTree.Root = NULL;
-    MmKernelVadTree.CompareRoutine = MmpCompareVad;
-    MmVadRoot = NULL;
+    ULONG PipBytes = MmTotalPages * sizeof(PIP);
+    ULONG SysPteStartVa = ((ULONG)MmPipDatabase + PipBytes + 0x3FFFFF) & ~0x3FFFFF;
+    if (SysPteStartVa < 0xC2000000UL)
+    {
+        SysPteStartVa = 0xC2000000UL;
+    }
+
+    ULONG SysPteEndVa   = 0xCF000000UL; /* Tepat di bawah KPCR/GDT/Stack (0xD0000000) */
+    ULONG PoolExpStartVa = 0xD0800000UL; /* Di atas KPCR/GDT/TSS (0xD03AE000) */
+    ULONG PoolExpEndVa   = 0xDF000000UL; /* Di bawah MI_TEMP_ZERO_VA (0xDFC00000) */
+
+    ULONG SysPteCount  = (SysPteEndVa - SysPteStartVa) >> PAGE_SHIFT;
+    ULONG PoolExpCount = (PoolExpEndVa - PoolExpStartVa) >> PAGE_SHIFT;
+
     KsInitializeSpinlock(&MmVmmLock);
+    KsInitializeSpinlock(&MmSystemSpaceLock);
+    KsInitializeSpinlock(&MmKernelMemoryAreaLock);
+
+    RtlInitializeAvlTree(&MmKernelMemoryAreaTree);
+    MmKernelMemoryAreaTree.CompareRoutine = MmpCompareVad;
+
+    MiInitializeSystemPtes(MiAddressToPte(SysPteStartVa), SysPteCount, SystemPteSpace);
+    MiInitializeSystemPtes(MiAddressToPte(PoolExpStartVa), PoolExpCount, NonPagedPoolExpansion);
+
     return TRUE;
 }
 
-PMM_VAD VEAPI MmpAllocateVadNode(VOID)
+PMM_VAD
+VEAPI
+MmpAllocateVadNode(VOID)
 {
     KIRQL OldIrql;
 
-    // 1. Ambil dari Lookaside / Free List
+    /* 1. Fast-path: ambil dari free-list jika ada bekas VAD yang di-free */
     KsAcquireSpinLock(&MmVmmLock, &OldIrql);
-    if (MmVadFreeList) {
+    if (MmVadFreeList)
+    {
         PMM_VAD ReusedNode = MmVadFreeList;
         MmVadFreeList = (PMM_VAD)ReusedNode->CoreNode.Left;
         KsReleaseSpinLock(&MmVmmLock, OldIrql);
+
         RtlZeroMemory(ReusedNode, sizeof(MM_VAD));
         return ReusedNode;
     }
     KsReleaseSpinLock(&MmVmmLock, OldIrql);
 
-    // 2. Ambil dari Bootstrap Pool jika masih ada slot
-    if (!MmBootstrapPool) {
-        ULONG PhysPage = MmAllocateContiguousPhysicalPages(16);
-        if (PhysPage == 0) {
-            DPRINT("VMM FATAL: Failed to allocate physical pages for Bootstrap Pool!\n\r");
-            return NULL;
-        }
-
-        ULONG BootstrapVa = PhysPage + 0xC0000000;
-
-        for (ULONG i = 0; i < 16; i++) {
-            ULONG CurrentVa = BootstrapVa + (i * PAGE_SIZE);
-            ULONG CurrentPhys = PhysPage + (i * PAGE_SIZE);
-
-            if (!MmpEnsurePageTable(CurrentVa)) {
-                kdp_print("VMM FATAL: Failed to ensure Bootstrap Page Table!\n\r");
-                for (ULONG j = 0; j < i; j++) {
-                    ULONG MappedVa = BootstrapVa + (j * PAGE_SIZE);
-                    PMMPTE MappedPte = MiAddressToPte(MappedVa);
-                    MI_ERASE_PTE(MappedPte);
-                    MMI_INVALIDATE_TLB(MappedVa);
-                }
-                MmFreeContiguousPhysicalPages(PhysPage, 16);
-                return NULL;
-            }
-
-            // Map PTE ke Alamat Fisik Bootstrap Pool
-            PMMPTE pte = MM_GET_PTE(CurrentVa);
-            if (!pte->Hard.Valid) {
-                MMI_WRITE_PTE_VALID(pte, CurrentPhys >> 12);
-                MMI_INVALIDATE_TLB(CurrentVa);
-            }
-        }
-
-        MmBootstrapPool = (PMM_VAD)BootstrapVa;
-        RtlZeroMemory(MmBootstrapPool, 16 * PAGE_SIZE);
-    }
-
-    if (MmBootstrapIndex < ((16 * 4096) / sizeof(MM_VAD))) {
-        PMM_VAD Node = &MmBootstrapPool[MmBootstrapIndex++];
-        RtlZeroMemory(Node, sizeof(MM_VAD));
-        return Node;
-    }
-
-    // 3. EXPAND VAD POOL SECARA MANDIRI (Tanpa panggil UlAllocatePoolWithTag!)
-    // Alokasikan 1 Page Fisik baru khusus VAD, potong-potong jadi Node, lalu masukkan ke Free List
-    ULONG NewPagePhys = MmAllocatePhysicalPage();
-    if (NewPagePhys == 0) {
-        kdp_print("VMM FATAL: Out of physical memory for VAD nodes!\n\r");
+    /* 2. Alokasi langsung dari NonPagedPool (aman karena pool sudah pakai SysPTE) */
+    PMM_VAD NewNode = (PMM_VAD)UlAllocatePoolWithTag(NonPagedPool, sizeof(MM_VAD), ' daV');
+    if (!NewNode)
+    {
+        DPRINT("VMM FATAL: Out of NonPagedPool for MM_VAD node!\n");
         return NULL;
     }
 
-    PMM_VAD NewPageVa = (PMM_VAD)(NewPagePhys + 0xC0000000); // Identity/Direct Mapping
-    RtlZeroMemory(NewPageVa, 4096);
-
-    ULONG NodesInPage = 4096 / sizeof(MM_VAD);
-
-    KsAcquireSpinLock(&MmVmmLock, &OldIrql);
-    // Masukkan node ke-2 sampai terakhir ke MmVadFreeList
-    for (ULONG i = 1; i < NodesInPage; i++) {
-        NewPageVa[i].CoreNode.Left = (PRTL_BALANCED_NODE)MmVadFreeList;
-        MmVadFreeList = &NewPageVa[i];
-    }
-    KsReleaseSpinLock(&MmVmmLock, OldIrql);
-
-    // Kembalikan node ke-0 untuk pemanggil saat ini
-    return &NewPageVa[0];
+    RtlZeroMemory(NewNode, sizeof(MM_VAD));
+    return NewNode;
 }
 
-VOID VEAPI MmpFreeVadNode(PMM_VAD VadNode)
+VOID
+VEAPI
+MmpFreeVadNode(PMM_VAD VadNode)
 {
     KIRQL OldIrql;
-    KsAcquireSpinLock(&MmVmmLock, &OldIrql);
-    
+
+    if (!VadNode) return;
+
     RtlZeroMemory(VadNode, sizeof(MM_VAD));
+
+    KsAcquireSpinLock(&MmVmmLock, &OldIrql);
     VadNode->CoreNode.Left = (PRTL_BALANCED_NODE)MmVadFreeList;
     MmVadFreeList = VadNode;
-    
     KsReleaseSpinLock(&MmVmmLock, OldIrql);
 }
 
@@ -161,171 +129,6 @@ MmpGetFirstAvlNode(IN PRTL_AVL_TREE Tree)
         Node = Node->Left;
     }
     return Node;
-}
-
-static 
-ULONG 
-VEAPI
-MmpFindFreeVirtualGap(ULONG PageCount, ULONG* LastVpnChecked)
-{
-    ULONG Candidate = *LastVpnChecked;
-    PRTL_BALANCED_NODE CurrentNode = MmpGetFirstAvlNode(&MmKernelVadTree);
-    
-    while (CurrentNode != NULL) {
-        PMM_VAD Vad = (PMM_VAD)CurrentNode;
-        
-        if (Vad->EndingVpn >= Candidate) {
-            /* Wajib cek Vad->StartingVpn > Candidate agar tidak unsigned underflow */
-            if (Vad->StartingVpn > Candidate &&
-                (Vad->StartingVpn - Candidate) >= PageCount) {
-                *LastVpnChecked = Candidate;
-                return Candidate << 12;
-            }
-            Candidate = Vad->EndingVpn + 1;
-        }
-        CurrentNode = RtlGetNextNodeAvl(CurrentNode);
-    }
-    
-    *LastVpnChecked = Candidate;
-    return 0;
-}
-
-ULONG 
-VEAPI 
-MmAllocateVirtualRange(ULONG PageCount)
-{
-    PMM_VAD NewVad = MmpAllocateVadNode();
-    if (!NewVad) {
-        return 0;
-    }
-
-    KIRQL OldIrql;
-    ULONG StartingKva = 0xC1000000; 
-    ULONG LastVpnChecked = StartingKva >> 12;
-    ULONG AllocatedVa = 0;
-
-    if (PageCount == 0 || PageCount > (0xFFC00000 - StartingKva) / PAGE_SIZE) {
-        DPRINT("VMM FATAL: Invalid PageCount=%u (Caller=%p)\n",
-           PageCount, __builtin_return_address(0));
-        MmpFreeVadNode(NewVad);
-        return 0;
-    }
-
-    KsAcquireSpinLock(&MmVmmLock, &OldIrql);
-
-    if (!MmKernelVadTree.Root) {
-        AllocatedVa = StartingKva;
-    } else {
-        AllocatedVa = MmpFindFreeVirtualGap(PageCount, &LastVpnChecked);
-        if (AllocatedVa == 0) AllocatedVa = LastVpnChecked << 12;
-    }
-
-    if (AllocatedVa < StartingKva ||
-        (AllocatedVa + (PageCount * PAGE_SIZE)) <= AllocatedVa ||
-        (AllocatedVa + (PageCount * PAGE_SIZE)) >= 0xFFC00000) {
-        kdp_print("VMM FATAL: Kernel Virtual Space Exhausted!\n\r");
-        KsReleaseSpinLock(&MmVmmLock, OldIrql);
-        MmpFreeVadNode(NewVad);
-        return 0;
-    }
-
-    NewVad->StartingVpn = AllocatedVa >> 12;
-    NewVad->EndingVpn = NewVad->StartingVpn + PageCount - 1;
-
-    if (MmpFindOverlappingVad(&MmKernelVadTree, NewVad->StartingVpn, NewVad->EndingVpn)) {
-        DPRINT("VMM FATAL: Overlapping kernel VAD [%05X..%05X]!\n",
-               NewVad->StartingVpn, NewVad->EndingVpn);
-        KsReleaseSpinLock(&MmVmmLock, OldIrql);
-        MmpFreeVadNode(NewVad);
-        return 0;
-    }
-
-    RtlInsertElementAvl(&MmKernelVadTree, (PRTL_BALANCED_NODE)NewVad);
-    MmVadRoot = (PMM_VAD)MmKernelVadTree.Root;
-
-    KsReleaseSpinLock(&MmVmmLock, OldIrql);
-    return AllocatedVa;
-}
-
-VOID 
-VEAPI 
-MmFreeVirtualRange(ULONG VirtualAddress)
-{
-    KIRQL OldIrql;
-    ULONG VpnTarget = VirtualAddress >> 12;
-
-    KsAcquireSpinLock(&MmVmmLock, &OldIrql);
-    PMM_VAD VadToFree = MmpFindVadByVpn(MmKernelVadTree.Root, VpnTarget);
-    if (!VadToFree) {
-        kdp_print("VMM WARNING: Tried to free unallocated virtual address!\n\r");
-        KsReleaseSpinLock(&MmVmmLock, OldIrql);
-        return;
-    }
-
-    if (VpnTarget != VadToFree->StartingVpn) {
-        kdp_print("VMM WARNING: Tried to free from middle of a VAD!\n\r");
-        KsReleaseSpinLock(&MmVmmLock, OldIrql);
-        return;
-    }
-
-    ULONG PageCount = (VadToFree->EndingVpn - VadToFree->StartingVpn) + 1;
-    ULONG CurrentVa = VadToFree->StartingVpn << 12;
-
-    for (ULONG i = 0; i < PageCount; i++, CurrentVa += 4096) {
-        if (!MM_GET_PDE(CurrentVa)->Hard.Valid) {
-            continue;
-        }
-
-        PMMPTE pte = MM_GET_PTE(CurrentVa);
-        
-        if (pte->Hard.Valid) {
-            ULONG PhysAddress = pte->Hard.PageFrameNumber << 12;
-
-            // Hapus pemetaan di Page Table Entry
-            pte->Hard.Valid = 0;
-            pte->Hard.PageFrameNumber = 0;
-
-            // Beri tahu CPU bahwa cache alamat ini udah basi
-            MMI_INVALIDATE_TLB(CurrentVa);
-
-            // Recycle the frame only after the old mapping has been invalidated.
-            MmFreePhysicalPage(PhysAddress);
-        }
-    }
-
-    RtlDeleteElementAvl(&MmKernelVadTree, (PRTL_BALANCED_NODE)VadToFree);
-
-    MmVadRoot = (PMM_VAD)MmKernelVadTree.Root;
-    KsReleaseSpinLock(&MmVmmLock, OldIrql);
-
-    MmpFreeVadNode(VadToFree);
-}
-
-ULONG
-VEAPI
-MmGetVirtualRangePageCount(ULONG VirtualAddress)
-{
-    KIRQL OldIrql;
-    ULONG PageCount = 0;
-
-    if (VirtualAddress & (PAGE_SIZE - 1))
-    {
-        return 0;
-    }
-
-    KsAcquireSpinLock(&MmVmmLock, &OldIrql);
-
-    PMM_VAD Vad = MmpFindVadByVpn(
-        MmKernelVadTree.Root,
-        VirtualAddress >> 12
-    );
-    if (Vad && Vad->StartingVpn == (VirtualAddress >> 12))
-    {
-        PageCount = Vad->EndingVpn - Vad->StartingVpn + 1;
-    }
-
-    KsReleaseSpinLock(&MmVmmLock, OldIrql);
-    return PageCount;
 }
 
 LONG VEAPI MmpCompareBasedNode(PRTL_BALANCED_NODE NodeA, PRTL_BALANCED_NODE NodeB)
@@ -417,18 +220,14 @@ PRTL_AVL_TREE
 VEAPI
 MmpGetVadTree(IN PEPROCESS Process, IN ULONG Vpn, OUT PKSPIN_LOCK *Lock)
 {
-    if (!MM_VPN_IS_USER(Vpn))
-    {
-        *Lock = &MmVmmLock;
-        return &MmKernelVadTree;
-    }
- 
+    (VOID)Vpn;
+
     if (Process == NULL || !Process->AddressSpaceInitialized)
     {
         *Lock = NULL;
         return NULL;
     }
- 
+
     *Lock = &Process->VadLock;
     return &Process->VadRoot;
 }
@@ -495,21 +294,17 @@ VEAPI
 MmpInsertVadAt(IN PRTL_AVL_TREE Tree, IN PKSPIN_LOCK Lock, IN PMM_VAD Vad)
 {
     KIRQL OldIrql;
- 
+
     KsAcquireSpinLock(Lock, &OldIrql);
- 
+
     if (MmpFindOverlappingVad(Tree, Vad->StartingVpn, Vad->EndingVpn))
     {
         KsReleaseSpinLock(Lock, OldIrql);
         return STATUS_CONFLICTING_ADDRESSES;
     }
- 
+
     RtlInsertElementAvl(Tree, (PRTL_BALANCED_NODE)Vad);
-    if (Tree == &MmKernelVadTree)
-    {
-        MmVadRoot = (PMM_VAD)MmKernelVadTree.Root;
-    }
- 
+
     KsReleaseSpinLock(Lock, OldIrql);
     return STATUS_SUCCESS;
 }
@@ -523,30 +318,26 @@ MmpInsertVadAnywhere(IN PRTL_AVL_TREE Tree, IN PKSPIN_LOCK Lock,
 {
     KIRQL OldIrql;
     ULONG Vpn;
- 
+
     if (PageCount == 0 || AlignPages == 0 || (AlignPages & (AlignPages - 1)))
     {
         return STATUS_INVALID_PARAMETER;
     }
- 
+
     KsAcquireSpinLock(Lock, &OldIrql);
- 
+
     Vpn = MmpFindGapInTree(Tree, PageCount, LowVpn, HighVpnExclusive, AlignPages);
     if (Vpn == 0)
     {
         KsReleaseSpinLock(Lock, OldIrql);
         return STATUS_NO_MEMORY;
     }
- 
+
     Vad->StartingVpn = Vpn;
     Vad->EndingVpn = Vpn + PageCount - 1;
- 
+
     RtlInsertElementAvl(Tree, (PRTL_BALANCED_NODE)Vad);
-    if (Tree == &MmKernelVadTree)
-    {
-        MmVadRoot = (PMM_VAD)MmKernelVadTree.Root;
-    }
- 
+
     KsReleaseSpinLock(Lock, OldIrql);
     return STATUS_SUCCESS;
 }

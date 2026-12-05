@@ -18,7 +18,13 @@ MmAllocatePoolPages(POOL_TYPE PoolType, ULONG NumberOfPages)
  
     /* Keep one unmapped page after each pool allocation as an overrun guard. */
     ReservedPages = NumberOfPages + 1;
-    VirtualAddress = MmAllocateVirtualRange(ReservedPages);
+    PMMPTE StartPte = MiReserveSystemPtes(ReservedPages, NonPagedPoolExpansion);
+    if (!StartPte)
+    {
+        kdp_print("MM FATAL: Failed to reserve PTEs for Pool!\n\r");
+        return NULL;
+    }
+    VirtualAddress = (ULONG)MiPteToAddress(StartPte);
     if (VirtualAddress == 0) {
         kdp_print("MM FATAL: Failed to get Virtual Range for Pool!\n\r");
         return NULL;
@@ -72,7 +78,7 @@ Failure:
     }
     else
     {
-        MmFreeVirtualRange(VirtualAddress);
+        MiReleaseSystemPtes(StartPte, ReservedPages, NonPagedPoolExpansion);
     }
     return NULL;
 }
@@ -118,17 +124,23 @@ MmAllocateContiguousMemory(
         return NULL;
     }
 
-    VirtualAddress = MmMapIoSpace(
-        PhysicalAddress,
-        (ULONG)NumberOfBytes,
-        MmCached
-    );
-    if (!VirtualAddress)
+    PMMPTE BasePte = MiReserveSystemPtes(PageCount + 1, SystemPteSpace);
+    if (!BasePte)
     {
         MmFreeContiguousPhysicalPages(PhysicalAddress, PageCount);
         return NULL;
     }
+    BasePte[0].Long = PageCount;
+    PMMPTE DataPte = BasePte + 1;
+    VirtualAddress = MiPteToAddress(DataPte);
 
+    for (ULONG i = 0; i < PageCount; i++)
+    {
+        MMPTE TempPte;
+        MI_MAKE_VALID_PTE(TempPte, (PhysicalAddress >> 12) + i, 0, 1);
+        MI_WRITE_VALID_PTE(&DataPte[i], TempPte);
+        MMI_INVALIDATE_TLB((ULONG)VirtualAddress + (i * PAGE_SIZE));
+    }
     return VirtualAddress;
 }
 
@@ -145,8 +157,10 @@ MmFreeContiguousMemory(IN PVOID BaseAddress)
         return;
     }
 
-    PageCount = MmGetVirtualRangePageCount((ULONG)BaseAddress);
-    if (PageCount == 0)
+    PMMPTE DataPte = MiAddressToPte(BaseAddress);
+    PMMPTE MetaPte = DataPte - 1;
+    PageCount = MetaPte->Long;
+    if (PageCount == 0 || MetaPte->Hard.Valid)
     {
         kdp_print("MM WARNING: Tried to free an invalid contiguous allocation!\n\r");
         return;
@@ -160,20 +174,13 @@ MmFreeContiguousMemory(IN PVOID BaseAddress)
         return;
     }
 
-    for (ULONG i = 1; i < PageCount; i++)
+    for (ULONG i = 0; i < PageCount; i++)
     {
-        CurrentPhysicalAddress = MmGetPhysicalAddress(
-            (PVOID)((ULONG)BaseAddress + i * PAGE_SIZE)
-        );
-        if (CurrentPhysicalAddress.QuadPart !=
-            BasePhysicalAddress.QuadPart + (ULONGLONG)i * PAGE_SIZE)
-        {
-            kdp_print("MM WARNING: Contiguous allocation mapping is not contiguous!\n\r");
-            return;
-        }
+        MI_ERASE_PTE(&DataPte[i]);
+        MMI_INVALIDATE_TLB((ULONG)BaseAddress + (i * PAGE_SIZE));
     }
 
-    MmUnmapIoSpace(BaseAddress, PageCount * PAGE_SIZE);
+    MiReleaseSystemPtes(MetaPte, PageCount + 1, SystemPteSpace);
     MmFreeContiguousPhysicalPages(BasePhysicalAddress.LowPart, PageCount);
 }
 
@@ -205,8 +212,7 @@ MmFreePoolPages(PVOID BaseAddress, ULONG NumberOfPages)
         }
     }
  
-    // 2. Kembalikan rentang Virtual Address ke VAD/AVL
-    MmFreeVirtualRange((ULONG)BaseAddress);
+    MiReleaseSystemPtes(MiAddressToPte(BaseAddress), NumberOfPages + 1, NonPagedPoolExpansion);
 }
 
 

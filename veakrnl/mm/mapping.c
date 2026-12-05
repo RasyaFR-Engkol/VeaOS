@@ -73,11 +73,13 @@ MmMapIoSpace(
  
     PageCount = (NumberOfBytes + Offset + (PAGE_SIZE - 1)) / PAGE_SIZE;
  
-    BaseVa = MmAllocateVirtualRange(PageCount);
-    if (BaseVa == 0) {
-        kdp_print("MM: MmMapIoSpace failed to allocate virtual range!\n\r");
+    PMMPTE BasePte = MiReserveSystemPtes(PageCount, SystemPteSpace);
+    if (!BasePte)
+    {
+        kdp_print("MM: MmMapIoSpace failed to reserve System PTEs!\n\r");
         return NULL;
     }
+    BaseVa = (ULONG)MiPteToAddress(BasePte);
  
     CurrentVa = BaseVa;
     CurrentPhys = AlignedPhys;
@@ -88,7 +90,7 @@ MmMapIoSpace(
             if (i != 0) {
                 MmUnmapIoSpace((PVOID)BaseVa, i * PAGE_SIZE);
             } else {
-                MmFreeVirtualRange(BaseVa);
+                MiReleaseSystemPtes(BasePte, PageCount, SystemPteSpace);
             }
             return NULL;
         }
@@ -169,7 +171,7 @@ MmUnmapIoSpace(
  
     // 2. Lepas VAD-nya. Karena PTE sudah dihapus (Hard.Valid == 0),
     // MmFreeVirtualRange tidak akan memanggil MmFreePhysicalPage untuk frame IO.
-    MmFreeVirtualRange(BaseVa);
+    MiReleaseSystemPtes(MiAddressToPte(BaseVa), PageCount, SystemPteSpace);
 }
 
 
@@ -198,13 +200,14 @@ MmInitializeKernelPageDirectory(VOID)
         /* Index 1023 adalah recursive mapping milik masing-masing proses */
         if (PdeIndex != 1023 && (PageDirectory[PdeIndex] & 0x1) == 0)
         {
+            KIRQL TempIrql;
             ULONG PtPhys = MmAllocatePhysicalPage();
             if (PtPhys == 0)
             {
                 return FALSE;
             }
 
-            PVOID PtVa = MmMapIoSpace(PtPhys, PAGE_SIZE, MmCached);
+            PVOID PtVa = MiMapTempPhysicalPage(PtPhys, &TempIrql);
             if (!PtVa)
             {
                 MmFreePhysicalPage(PtPhys);
@@ -212,7 +215,7 @@ MmInitializeKernelPageDirectory(VOID)
             }
 
             RtlZeroMemory(PtVa, PAGE_SIZE);
-            MmUnmapIoSpace(PtVa, PAGE_SIZE);
+            MiUnmapTempPhysicalPage(TempIrql);
 
             /* Present (0x1) | Read/Write (0x2), Supervisor-only */
             PageDirectory[PdeIndex] = PtPhys | 0x03;

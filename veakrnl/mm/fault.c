@@ -11,6 +11,7 @@
 
 PMM_VAD VEAPI MmpFindVadByVpn(PRTL_BALANCED_NODE Node, ULONG Vpn);
 extern KSPIN_LOCK MmVmmLock;
+extern KSPIN_LOCK MmSectionSegmentLock;
 KSPIN_LOCK MmCowScratchLock;
 
 #define MM_PF_READ_AHEAD_SHIFT   16
@@ -99,6 +100,82 @@ MmpCopyPhysicalPage(
     MMI_INVALIDATE_TLB(MmScratchDstVa);
 
     KsReleaseSpinLock(&MmCowScratchLock, OldIrql);
+}
+
+static
+BOOLEAN
+VEAPI
+MiMapAnonymousSectionPage(
+    IN PSEGMENT Segment,
+    IN ULONG PageIndex,
+    IN ULONG FaultingAddress,
+    IN ULONG EffectiveProtect,
+    IN BOOLEAN Writable
+)
+{
+    PMMPTE Pte = MiAddressToPte(FaultingAddress);
+    PMMPTE BackingPte;
+    MMPTE TempPte;
+    ULONG PhysPage;
+    ULONG Owner = MI_IS_USER_ADDRESS(FaultingAddress) ? 1 : 0;
+    BOOLEAN NewPage = FALSE;
+    KIRQL OldIrql;
+
+    if (!Segment || PageIndex >= Segment->TotalNumberOfPtes)
+    {
+        return FALSE;
+    }
+
+    BackingPte = &Segment->ThePtes[PageIndex];
+    KsAcquireSpinLock(&MmSectionSegmentLock, &OldIrql);
+
+    if (Pte->Hard.Valid)
+    {
+        KsReleaseSpinLock(&MmSectionSegmentLock, OldIrql);
+        return TRUE;
+    }
+
+    if (BackingPte->Hard.Valid)
+    {
+        PhysPage = BackingPte->Hard.PageFrameNumber << PAGE_SHIFT;
+    }
+    else
+    {
+        PhysPage = MmAllocatePhysicalPage();
+        if (PhysPage == 0 || PhysPage == 0xFFFFFFFFUL)
+        {
+            KsReleaseSpinLock(&MmSectionSegmentLock, OldIrql);
+            return FALSE;
+        }
+        NewPage = TRUE;
+    }
+
+    MmReferencePhysicalPage(PhysPage);
+
+    if (NewPage)
+    {
+        MI_MAKE_VALID_PTE(TempPte, PhysPage >> PAGE_SHIFT, 0, 1);
+        MI_WRITE_VALID_PTE(Pte, TempPte);
+        MMI_INVALIDATE_TLB(FaultingAddress);
+        RtlZeroMemory((PVOID)PAGE_ALIGN_DOWN(FaultingAddress), PAGE_SIZE);
+
+        BackingPte->Long = 0;
+        BackingPte->Hard.PageFrameNumber = PhysPage >> PAGE_SHIFT;
+        BackingPte->Hard.Valid = 1;
+    }
+
+    MI_MAKE_VALID_PTE(TempPte, PhysPage >> PAGE_SHIFT, Owner, Writable ? 1 : 0);
+    TempPte.Hard.CopyOnWrite = 0;
+    if (EffectiveProtect & MM_NOCACHE)
+    {
+        TempPte.Hard.CacheDisable = 1;
+        TempPte.Hard.WriteThrough = 1;
+    }
+
+    MI_WRITE_VALID_PTE(Pte, TempPte);
+    MMI_INVALIDATE_TLB(FaultingAddress);
+    KsReleaseSpinLock(&MmSectionSegmentLock, OldIrql);
+    return TRUE;
 }
 
 BOOLEAN
@@ -466,6 +543,229 @@ MmpPrefaultClusterPages(
     }
 }
 
+NO_THREAD_SAFETY_ANALYSIS
+VEASTATUS
+VEAPI
+MmNotPresentFaultSectionView(
+    IN PMMSUPPORT AddressSpace,
+    IN PMEMORY_AREA MemoryArea,
+    IN PVOID Address,
+    IN BOOLEAN Locked
+)
+{
+    ULONG FaultingAddress = (ULONG)(ULONG_PTR)Address;
+    ULONG VpnTarget = FaultingAddress >> PAGE_SHIFT;
+    ULONG_PTR AlignedFaultVa = PAGE_ALIGN_DOWN(FaultingAddress);
+    PCONTROL_AREA ControlArea;
+    PSEGMENT Segment;
+    PFILE_OBJECT FileObject;
+    ULONG StartingVpn;
+    ULONG EndingVpn;
+    ULONG Protect;
+    ULONGLONG ViewOffset;
+    PMMPTE Pte;
+    MMPTE TempPte;
+    ULONG PhysPage;
+    BOOLEAN Writable;
+    BOOLEAN HandledAsProgramHdr = FALSE;
+
+    UNREFERENCED_PARAMETER(AddressSpace);
+    UNREFERENCED_PARAMETER(Locked);
+
+    if (!MemoryArea || MemoryArea->DeleteInProgress)
+    {
+        return STATUS_UNSUCCESSFUL;
+    }
+
+    StartingVpn = MemoryArea->VadNode.StartingVpn;
+    EndingVpn   = MemoryArea->VadNode.EndingVpn;
+    Protect     = MemoryArea->VadNode.u.VadFlags.Protection;
+    ControlArea = MemoryArea->VadNode.ControlArea;
+    Segment     = MemoryArea->SectionData.Segment;
+    ViewOffset  = (ULONGLONG)MemoryArea->SectionData.ViewOffset;
+
+    if (!ControlArea && Segment)
+    {
+        ControlArea = Segment->ControlArea;
+    }
+
+    FileObject = ControlArea ? ControlArea->FilePointer : NULL;
+    if (Protect == 0)
+    {
+        Protect = MM_READWRITE;
+    }
+
+    ULONG EffectiveProtect = Protect;
+    ULONG AccessProtect = EffectiveProtect & MM_PROTECT_ACCESS;
+    BOOLEAN IsCopyOnWrite;
+
+    if ((EffectiveProtect & MM_GUARDPAGE) ||
+        AccessProtect == MM_ZERO_ACCESS ||
+        EffectiveProtect == MM_NOACCESS)
+    {
+        return STATUS_ACCESS_VIOLATION;
+    }
+
+    Writable = (AccessProtect == MM_READWRITE ||
+                AccessProtect == MM_EXECUTE_READWRITE ||
+                AccessProtect == MM_WRITECOPY ||
+                AccessProtect == MM_EXECUTE_WRITECOPY);
+    IsCopyOnWrite = (AccessProtect == MM_WRITECOPY ||
+                     AccessProtect == MM_EXECUTE_WRITECOPY);
+
+    if (!MmpEnsurePageTable(FaultingAddress))
+    {
+        return STATUS_INSUFFICIENT_RESOURCES;
+    }
+
+    Pte = MiAddressToPte(FaultingAddress);
+    if (Pte->Hard.Valid)
+    {
+        return STATUS_SUCCESS;
+    }
+
+    if (ControlArea &&
+        !FileObject &&
+        !IsCopyOnWrite &&
+        !ControlArea->u.Flags.Image &&
+        ControlArea->Segment)
+    {
+        ULONGLONG PageIndex64 =
+            (ViewOffset >> PAGE_SHIFT) + (VpnTarget - StartingVpn);
+        if (PageIndex64 > 0xFFFFFFFFUL ||
+            !MiMapAnonymousSectionPage(
+                ControlArea->Segment,
+                (ULONG)PageIndex64,
+                FaultingAddress,
+                EffectiveProtect,
+                Writable))
+        {
+            return STATUS_NO_MEMORY;
+        }
+        return STATUS_SUCCESS;
+    }
+
+    PhysPage = MmAllocatePhysicalPage();
+    if (PhysPage == 0 || PhysPage == 0xFFFFFFFFUL)
+    {
+        return STATUS_NO_MEMORY;
+    }
+
+    /* Fase 1: Map sementara RW agar kernel bisa mengisi isi halaman */
+    MI_MAKE_VALID_PTE(TempPte, PhysPage >> PAGE_SHIFT, 0, 1);
+    MI_WRITE_VALID_PTE(Pte, TempPte);
+    MMI_INVALIDATE_TLB(FaultingAddress);
+
+    if (FileObject != NULL)
+    {
+        if (ControlArea &&
+            ControlArea->u.Flags.Image &&
+            ControlArea->Segment &&
+            ControlArea->Segment->u2.ImageInformation)
+        {
+            PMM_IMAGE_SECTION_OBJECT ImageSection = CONTAINING_RECORD(
+                ControlArea->Segment->u2.ImageInformation,
+                MM_IMAGE_SECTION_OBJECT,
+                ImageInformation
+            );
+
+            if (ImageSection->SegFlags & MM_IMAGE_ELF_PROGRAM_HDR)
+            {
+                HandledAsProgramHdr = TRUE;
+                ULONG_PTR PageRva    = AlignedFaultVa - ((ULONG_PTR)StartingVpn << PAGE_SHIFT);
+                ULONG_PTR PageEndRva = PageRva + PAGE_SIZE;
+
+                for (ULONG i = 0; i < ImageSection->NrSegments; i++)
+                {
+                    PMM_SECTION_SEGMENT Seg = &ImageSection->Segments[i];
+                    ULONG_PTR SegStartRva   = (ULONG_PTR)Seg->Image.VirtualAddress;
+                    ULONG_PTR SegFileEndRva = SegStartRva + (ULONG_PTR)Seg->RawLength.QuadPart;
+
+                    ULONG_PTR OverlapStart = (PageRva > SegStartRva) ? PageRva : SegStartRva;
+                    ULONG_PTR OverlapEnd   = (PageEndRva < SegFileEndRva) ? PageEndRva : SegFileEndRva;
+
+                    if (OverlapStart < OverlapEnd)
+                    {
+                        ULONG BytesToRead = (ULONG)(OverlapEnd - OverlapStart);
+                        ULONG PageOffset  = (ULONG)(OverlapStart - PageRva);
+                        ULONGLONG FileOff = (ULONGLONG)Seg->Image.FileOffset +
+                                            (ULONGLONG)(OverlapStart - SegStartRva);
+
+                        VEASTATUS ReadStatus = MmpReadAheadPageFromFile(
+                            FileObject,
+                            FileOff,
+                            (PUCHAR)AlignedFaultVa + PageOffset,
+                            BytesToRead
+                        );
+
+                        if (!VEA_SUCCESS(ReadStatus))
+                        {
+                            MI_ERASE_PTE(Pte);
+                            MMI_INVALIDATE_TLB(FaultingAddress);
+                            MmFreePhysicalPage(PhysPage);
+                            return ReadStatus;
+                        }
+                    }
+                }
+            }
+        }
+
+        if (!HandledAsProgramHdr)
+        {
+            ULONGLONG FileOffset = ViewOffset +
+                ((ULONGLONG)(VpnTarget - StartingVpn) * PAGE_SIZE);
+
+            VEASTATUS ReadStatus = MmpReadAheadPageFromFile(
+                FileObject,
+                FileOffset,
+                (PVOID)AlignedFaultVa,
+                PAGE_SIZE
+            );
+
+            if (!VEA_SUCCESS(ReadStatus))
+            {
+                MI_ERASE_PTE(Pte);
+                MMI_INVALIDATE_TLB(FaultingAddress);
+                MmFreePhysicalPage(PhysPage);
+                return ReadStatus;
+            }
+        }
+    }
+    else
+    {
+        RtlZeroMemory((PVOID)AlignedFaultVa, PAGE_SIZE);
+    }
+
+    /* Fase 2: Tulis PTE final (Owner = 0 karena kernel space) */
+    MI_MAKE_VALID_PTE(TempPte, PhysPage >> PAGE_SHIFT, 0, Writable ? 1 : 0);
+    TempPte.Hard.CopyOnWrite = 0;
+
+    if (EffectiveProtect & MM_NOCACHE)
+    {
+        TempPte.Hard.CacheDisable = 1;
+        TempPte.Hard.WriteThrough = 1;
+    }
+
+    MI_WRITE_VALID_PTE(Pte, TempPte);
+    MMI_INVALIDATE_TLB(FaultingAddress);
+
+    if (FileObject != NULL && !HandledAsProgramHdr)
+    {
+        MmpPrefaultClusterPages(
+            (ULONG)AlignedFaultVa,
+            StartingVpn,
+            EndingVpn + 1,
+            ViewOffset,
+            FileObject,
+            0,
+            Writable,
+            EffectiveProtect
+        );
+    }
+
+    return STATUS_SUCCESS;
+}
+
 BOOLEAN
 VEAPI
 MmFaultDemandPaging(
@@ -488,6 +788,40 @@ MmFaultDemandPaging(
     MMPTE  TempPte;
     ULONG  PhysPage;
     BOOLEAN Writable, IsCopyOnWrite, Owner, HandledAsProgramHdr = FALSE;
+
+    if (!MI_IS_USER_ADDRESS(FaultingAddress))
+    {
+        PMM_VAD KernelVad = NULL;
+        PMEMORY_AREA MemoryArea = NULL;
+
+        KsAcquireSpinLock(&MmKernelMemoryAreaLock, &OldIrql);
+        KernelVad = MmpFindVadByVpn(MmKernelMemoryAreaTree.Root, VpnTarget);
+        if (KernelVad != NULL)
+        {
+            MemoryArea = CONTAINING_RECORD(KernelVad, MEMORY_AREA, VadNode);
+            if (MemoryArea->DeleteInProgress ||
+                MemoryArea->Type != MEMORY_AREA_SECTION_VIEW)
+            {
+                MemoryArea = NULL;
+            }
+        }
+        KsReleaseSpinLock(&MmKernelMemoryAreaLock, OldIrql);
+
+        if (!MemoryArea)
+        {
+            return FALSE;
+        }
+
+        /* Dipanggil tanpa menahan spinlock agar disk I/O aman */
+        VEASTATUS FaultStatus = MmNotPresentFaultSectionView(
+            NULL,
+            MemoryArea,
+            (PVOID)(ULONG_PTR)FaultingAddress,
+            TRUE
+        );
+
+        return VEA_SUCCESS(FaultStatus);
+    }
 
     /* 1. Dapatkan AVL Tree yang tepat (Kernel atau User Process) */
     Tree = MmpGetVadTree(Process, VpnTarget, &Lock);
@@ -594,6 +928,26 @@ MmFaultDemandPaging(
     if (Pte->Hard.Valid)
     {
         return (!WriteFault || Pte->Hard.Write) ? TRUE : FALSE;
+    }
+
+    if (ControlArea &&
+        !FileObject &&
+        !IsCopyOnWrite &&
+        !ControlArea->u.Flags.Image &&
+        ControlArea->Segment)
+    {
+        ULONGLONG PageIndex64 =
+            (ViewOffset >> PAGE_SHIFT) + (VpnTarget - StartingVpn);
+        if (PageIndex64 > 0xFFFFFFFFUL)
+        {
+            return FALSE;
+        }
+        return MiMapAnonymousSectionPage(
+            ControlArea->Segment,
+            (ULONG)PageIndex64,
+            FaultingAddress,
+            EffectiveProtect,
+            Writable);
     }
 
     /* 4. Alokasi physical frame */

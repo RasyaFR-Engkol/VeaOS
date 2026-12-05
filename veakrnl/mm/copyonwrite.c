@@ -10,9 +10,11 @@ VEAPI
 MmpInitializeCowScratch(VOID)
 {
     KsInitializeSpinlock(&MmCowScratchLock);
-    MmScratchSrcVa = MmAllocateVirtualRange(1);
-    MmScratchDstVa = MmAllocateVirtualRange(1);
-
+    PMMPTE SrcPte = MiReserveSystemPtes(1, SystemPteSpace);
+    PMMPTE DstPte = MiReserveSystemPtes(1, SystemPteSpace);
+    MmScratchSrcVa = SrcPte ? (ULONG)MiPteToAddress(SrcPte) : 0;
+    MmScratchDstVa = DstPte ? (ULONG)MiPteToAddress(DstPte) : 0;
+    
     ULONG Vas[2] = { MmScratchSrcVa, MmScratchDstVa };
     for (int i = 0; i < 2; i++) {
         if (!MmpEnsurePageTable(Vas[i])) {

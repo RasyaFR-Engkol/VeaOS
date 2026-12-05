@@ -151,27 +151,30 @@ MiLoadImageSection(
     LARGE_INTEGER SectionOffset;
     ULONG ImageSize;
     PFN_COUNT PageCount;
+    PFN_COUNT MappedPages = 0;
+    PMMPTE BasePte = NULL;
     PVOID DriverBase = NULL;
     ULONG_PTR CurrentVa;
- 
+
     if (!SectionPtr || !*SectionPtr || !ImageBase)
     {
         return STATUS_INVALID_PARAMETER;
     }
- 
+
     Section = *SectionPtr;
- 
+
     if (SessionLoad)
     {
         DPRINT("[MM/LDR] Session loading not supported!\n");
         return STATUS_NOT_IMPLEMENTED;
     }
- 
+
+    UNREFERENCED_PARAMETER(FileName);
     UNREFERENCED_PARAMETER(LdrEntry);
- 
+
     Process = (PEPROCESS)PtGetCurrentProcess();
     RtlZeroMemory(&SectionOffset, sizeof(LARGE_INTEGER));
- 
+
     Status = MmMapViewOfSection(
         Section,
         Process,
@@ -184,59 +187,59 @@ MiLoadImageSection(
         0,
         PAGE_EXECUTE_READ
     );
- 
+
     if (!VEA_SUCCESS(Status))
     {
         DPRINT("[MM/LDR] MmMapViewOfSection failed with status 0x%08X\n", Status);
         return Status;
     }
- 
+
     ImageSize = (ULONG)Section->SizeOfSection.QuadPart;
     if (ImageSize == 0)
     {
         MmUnmapViewOfSection(Process, TempBase);
         return STATUS_INVALID_IMAGE_FORMAT;
     }
- 
+
     PageCount = (PFN_COUNT)((ImageSize + PAGE_SIZE - 1) >> PAGE_SHIFT);
- 
-    DriverBase = (PVOID)MmAllocateVirtualRange(PageCount);
-    if (!DriverBase)
+
+    /* 1. Reservasi rentang KVA driver langsung dari SystemPteSpace */
+    BasePte = MiReserveSystemPtes(PageCount, SystemPteSpace);
+    if (!BasePte)
     {
-        DPRINT("[MM/LDR] Failed to allocate virtual range for driver (%u pages)\n", PageCount);
+        DPRINT("[MM/LDR] Failed to reserve System PTEs for driver (%u pages)\n", PageCount);
         MmUnmapViewOfSection(Process, TempBase);
         return STATUS_INSUFFICIENT_RESOURCES;
     }
- 
+
+    DriverBase = MiPteToAddress(BasePte);
     CurrentVa = (ULONG_PTR)DriverBase;
- 
+
     for (PFN_COUNT i = 0; i < PageCount; i++, CurrentVa += PAGE_SIZE)
     {
         PMMPTE Pte;
         MMPTE TempPte;
         ULONG PhysPage;
- 
-        /* Page table untuk VA ini harus ada dulu (VAD tidak membuatnya) */
+
         if (!MmpEnsurePageTable((ULONG)CurrentVa))
         {
             DPRINT("[MM/LDR] Out of memory creating page table for driver map!\n");
             goto Failure;
         }
- 
+
         PhysPage = MmAllocatePhysicalPage();
-        if (PhysPage == 0)
+        if (PhysPage == 0 || PhysPage == 0xFFFFFFFFUL)
         {
             DPRINT("[MM/LDR] Out of physical memory during driver map!\n");
             goto Failure;
         }
- 
-        /* PTE Kernel: Valid, Read/Write, Ring 0 only. Ditulis sekali. */
+
         Pte = MiAddressToPte(CurrentVa);
         MI_MAKE_VALID_PTE(TempPte, PhysPage >> PAGE_SHIFT, 0, 1);
         MI_WRITE_VALID_PTE(Pte, TempPte);
- 
-        /* Invalidate CPU TLB untuk halaman virtual ini */
         MMI_INVALIDATE_TLB(CurrentVa);
+
+        MappedPages++;
     }
 
     ULONG CopyBytes = ImageSize;
@@ -265,9 +268,9 @@ MiLoadImageSection(
             }
         }
     }
- 
+
     RtlCopyMemory(DriverBase, TempBase, CopyBytes);
- 
+
     {
         ULONG TotalMappedBytes = (ULONG)PageCount << PAGE_SHIFT;
         if (TotalMappedBytes > CopyBytes)
@@ -275,23 +278,33 @@ MiLoadImageSection(
             RtlZeroMemory((PUCHAR)DriverBase + CopyBytes, TotalMappedBytes - CopyBytes);
         }
     }
-    
+
     Status = MmUnmapViewOfSection(Process, TempBase);
     if (!VEA_SUCCESS(Status))
     {
         DPRINT("[MM/LDR] Warning: Failed to unmap temporary section view: 0x%08X\n", Status);
     }
- 
+
     *ImageBase = DriverBase;
- 
+
     return STATUS_SUCCESS;
- 
+
 Failure:
-    /*
-     * Frame yang sudah dipasang milik kita sendiri (hasil MmAllocatePhysicalPage),
-     * jadi MmFreeVirtualRange boleh membebaskannya sekalian dengan VAD-nya.
-     */
-    MmFreeVirtualRange((ULONG)DriverBase);
+    /* Unmap & bebaskan frame fisik yang sudah sempat terpasang sebelum gagal */
+    CurrentVa = (ULONG_PTR)DriverBase;
+    for (PFN_COUNT i = 0; i < MappedPages; i++, CurrentVa += PAGE_SIZE)
+    {
+        PMMPTE Pte = MiAddressToPte(CurrentVa);
+        if (Pte->Hard.Valid)
+        {
+            ULONG PhysPage = Pte->Hard.PageFrameNumber << PAGE_SHIFT;
+            MI_ERASE_PTE(Pte);
+            MMI_INVALIDATE_TLB(CurrentVa);
+            MmFreePhysicalPage(PhysPage);
+        }
+    }
+
+    MiReleaseSystemPtes(BasePte, PageCount, SystemPteSpace);
     MmUnmapViewOfSection(Process, TempBase);
     return STATUS_NO_MEMORY;
 }

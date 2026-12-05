@@ -35,7 +35,8 @@ MmCreateKernelStack(
     ULONG StackBytes;
     ULONG StackPages;
     ULONG TotalPages;
-    ULONG VadBase;
+    PMMPTE BasePte;
+    ULONG GuardVa;
     ULONG StackLimit;
     ULONG StackBase;
     ULONG CurrentVa;
@@ -46,19 +47,22 @@ MmCreateKernelStack(
     StackPages = StackBytes >> PAGE_SHIFT;
     TotalPages = StackPages + KERNEL_STACK_GUARD_PAGES;
 
-    /* 1. Reservasi rentang KVA: [GuardPage (1 page)] + [StackPages] */
-    VadBase = MmAllocateVirtualRange(TotalPages);
-    if (VadBase == 0)
+    /* 1. Reservasi rentang System PTE: [GuardPage] + [StackPages] */
+    BasePte = MiReserveSystemPtes(TotalPages, SystemPteSpace);
+    if (BasePte == NULL)
     {
-        DPRINT("[MM/KSTACK] ERROR: Failed to reserve KVA (%u pages)!\n", TotalPages);
+        DPRINT("[MM/KSTACK] ERROR: Failed to reserve System PTEs (%u pages)!\n", TotalPages);
         return NULL;
     }
 
-    StackLimit = VadBase + (KERNEL_STACK_GUARD_PAGES * PAGE_SIZE);
+    GuardVa    = (ULONG)MiPteToAddress(BasePte);
+    StackLimit = GuardVa + (KERNEL_STACK_GUARD_PAGES * PAGE_SIZE);
     StackBase  = StackLimit + StackBytes;
 
-    /* 2. Halaman pertama (VadBase .. StackLimit - 1) sengaja dibiarkan unmapped
-     *    sebagai Guard Page agar stack overflow langsung terdeteksi. */
+    /* Simpan StackPages di Guard PTE (bit 0 = 0 agar tetap invalid / guard page) */
+    BasePte[0].Long = (StackPages << 1);
+
+    /* 2. Map halaman fisik mulai dari StackLimit (lewati Guard Page) */
     CurrentVa = StackLimit;
     for (ULONG i = 0; i < StackPages; i++, CurrentVa += PAGE_SIZE)
     {
@@ -67,14 +71,7 @@ MmCreateKernelStack(
         {
             DPRINT("[MM/KSTACK] ERROR: Out of physical memory at page %u/%u!\n",
                    i, StackPages);
-            MmFreeVirtualRange(VadBase);
-            return NULL;
-        }
-
-        if (!MmpEnsurePageTable(CurrentVa))
-        {
-            MmFreePhysicalPage(PhysPage);
-            MmFreeVirtualRange(VadBase);
+            MmDeleteKernelStack((PVOID)(StackLimit + (i * PAGE_SIZE)), GuiStack);
             return NULL;
         }
 
@@ -82,14 +79,13 @@ MmCreateKernelStack(
         if (Pte->Hard.Valid)
         {
             MmFreePhysicalPage(PhysPage);
-            MmFreeVirtualRange(VadBase);
+            MmDeleteKernelStack((PVOID)(StackLimit + (i * PAGE_SIZE)), GuiStack);
             return NULL;
         }
 
         MMI_WRITE_PTE_VALID(Pte, PhysPage >> PAGE_SHIFT);
         MMI_INVALIDATE_TLB(CurrentVa);
 
-        /* Bersihkan isi halaman stack baru */
         RtlZeroMemory((PVOID)CurrentVa, PAGE_SIZE);
     }
 
@@ -104,9 +100,11 @@ MmDeleteKernelStack(
 )
 {
     ULONG_PTR TopVa;
-    ULONG_PTR ProbeVa;
-    ULONG VadBase = 0;
-    KIRQL OldIrql;
+    ULONG StackPages;
+    ULONG TotalPages;
+    ULONG GuardVa;
+    ULONG CurrentVa;
+    PMMPTE GuardPte;
 
     if (StackBase == NULL)
     {
@@ -114,29 +112,37 @@ MmDeleteKernelStack(
     }
 
     TopVa = (ULONG_PTR)StackBase;
-    ProbeVa = TopVa - PAGE_SIZE;
 
-    /* Cari StartingVpn dari VAD yang menaungi puncak stack ini agar akurat
-     * berapa pun ukuran stack-nya (normal maupun large). */
-    KsAcquireSpinLock(&MmVmmLock, &OldIrql);
-    PMM_VAD Vad = MmpFindVadByVpn(MmKernelVadTree.Root, (ULONG)(ProbeVa >> PAGE_SHIFT));
-    if (Vad != NULL)
-    {
-        VadBase = Vad->StartingVpn << PAGE_SHIFT;
-    }
-    KsReleaseSpinLock(&MmVmmLock, OldIrql);
+    /* Ambil fallback ukuran dari parameter GuiStack, lalu cek metadata di Guard PTE */
+    StackPages = (GuiStack ? KERNEL_LARGE_STACK_SIZE : KERNEL_STACK_SIZE) >> PAGE_SHIFT;
+    GuardVa    = (ULONG)(TopVa - (StackPages * PAGE_SIZE) - (KERNEL_STACK_GUARD_PAGES * PAGE_SIZE));
+    GuardPte   = MiAddressToPte(GuardVa);
 
-    if (VadBase == 0)
+    if (!GuardPte->Hard.Valid && (GuardPte->Long >> 1) != 0)
     {
-        ULONG StackBytes = GuiStack ? KERNEL_LARGE_STACK_SIZE : KERNEL_STACK_SIZE;
-        VadBase = (ULONG)(TopVa - StackBytes - (KERNEL_STACK_GUARD_PAGES * PAGE_SIZE));
+        StackPages = GuardPte->Long >> 1;
+        GuardVa    = (ULONG)(TopVa - (StackPages * PAGE_SIZE) - (KERNEL_STACK_GUARD_PAGES * PAGE_SIZE));
+        GuardPte   = MiAddressToPte(GuardVa);
     }
 
-    /* MmFreeVirtualRange di virt.c otomatis:
-     * - Melewati Guard Page (karena PTE-nya !Hard.Valid)
-     * - Unmap & mengembalikan halaman fisik stack ke PIP
-     * - Menghapus VAD dari MmKernelVadTree */
-    MmFreeVirtualRange(VadBase);
+    TotalPages = StackPages + KERNEL_STACK_GUARD_PAGES;
+
+    /* 1. Unmap & bebaskan halaman fisik stack (lewati Guard Page) */
+    CurrentVa = GuardVa + (KERNEL_STACK_GUARD_PAGES * PAGE_SIZE);
+    for (ULONG i = 0; i < StackPages; i++, CurrentVa += PAGE_SIZE)
+    {
+        PMMPTE Pte = MiAddressToPte(CurrentVa);
+        if (Pte->Hard.Valid)
+        {
+            ULONG PhysPage = Pte->Hard.PageFrameNumber << PAGE_SHIFT;
+            MI_ERASE_PTE(Pte);
+            MMI_INVALIDATE_TLB(CurrentVa);
+            MmFreePhysicalPage(PhysPage);
+        }
+    }
+
+    /* 2. Kembalikan seluruh rentang PTE (termasuk Guard Page) ke SystemPteSpace */
+    MiReleaseSystemPtes(GuardPte, TotalPages, SystemPteSpace);
 }
 
 PVOID

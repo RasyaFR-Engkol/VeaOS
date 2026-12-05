@@ -581,8 +581,9 @@ MmInitializeZeroPageThreadEvent(VOID)
 {
     VEASTATUS Status;
     HANDLE ThreadHandle;
-
-    MmZeroScratchVa = MmAllocateVirtualRange(1);
+    PMMPTE ZeroPte = MiReserveSystemPtes(1, SystemPteSpace);
+    
+    MmZeroScratchVa = ZeroPte ? (ULONG)MiPteToAddress(ZeroPte) : 0;
     if (!MmZeroScratchVa)
     {
         DPRINT("MM: Failed to allocate Zero Page Scratch\n");

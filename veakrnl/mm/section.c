@@ -104,6 +104,7 @@ ACCESS_MASK MmMakeFileAccess[8] =
 };
 
 extern KSPIN_LOCK MmVmmLock;
+KSPIN_LOCK MmSectionSegmentLock;
 
 VEASTATUS
 VEAPI
@@ -567,6 +568,7 @@ MmInitSectionImplementation(VOID)
 {
     OBJECT_TYPE_INITIALIZER ObjectTypeInitializer;
 
+    KsInitializeSpinlock(&MmSectionSegmentLock);
     RtlZeroMemory(&MmSectionBasedTree, sizeof(RTL_AVL_TREE));
     MmSectionBasedTree.Root = NULL;
     MmSectionBasedTree.CompareRoutine = MmpCompareBasedNode;
@@ -765,12 +767,23 @@ MiCheckControlArea(
         /* 2. Bersihkan Segment */
         if (Segment)
         {
-            /* Jika ada Page Table internal (biasanya untuk data section besar), bersihkan */
-            if (Segment->u2.FirstMappedVa == NULL && Segment->TotalNumberOfPtes > 0)
+            if (!ControlArea->FilePointer &&
+                !ControlArea->u.Flags.Image &&
+                !ControlArea->u.Flags.PhysicalMemory)
             {
-               /* Tambahkan logika pembersihan PTE internal di sini jika Segment menggunakan 
-                * mekanisme Page Table tersendiri (di luar VAD biasa).
-                */
+                KIRQL SegmentLockIrql;
+                KsAcquireSpinLock(&MmSectionSegmentLock, &SegmentLockIrql);
+                for (ULONG i = 0; i < Segment->TotalNumberOfPtes; i++)
+                {
+                    MMPTE *BackingPte = &Segment->ThePtes[i];
+                    if (BackingPte->Hard.Valid)
+                    {
+                        ULONG PhysAddress = BackingPte->Hard.PageFrameNumber << PAGE_SHIFT;
+                        BackingPte->Long = 0;
+                        MmFreePhysicalPage(PhysAddress);
+                    }
+                }
+                KsReleaseSpinLock(&MmSectionSegmentLock, SegmentLockIrql);
             }
 
             UlFreePool(Segment);
@@ -1510,89 +1523,137 @@ MmMapViewOfSegment(
     PMM_VAD Vad = NULL;
     ULONG PageCount;
     ULONG_PTR TargetVa;
-    KIRQL OldIrql;
     VEASTATUS Status = STATUS_SUCCESS;
- 
+
     if (!Segment || !BaseAddress || ViewSize == 0)
     {
         return STATUS_INVALID_PARAMETER;
     }
- 
+
     ViewSize = PAGE_ROUND_UP(ViewSize);
     PageCount = (ULONG)(ViewSize >> PAGE_SHIFT);
     TargetVa = (ULONG_PTR)*BaseAddress;
- 
+
     if (TargetVa != 0)
     {
         TargetVa = PAGE_ALIGN_DOWN(TargetVa);
     }
- 
+
+    BOOLEAN HasUserImageBase = (ControlArea != NULL &&
+                                ControlArea->u.Flags.Image != 0 &&
+                                Segment->BasedAddress != NULL);
+                                
+    BOOLEAN MapInSystemSpace = (!MI_IS_USER_ADDRESS(TargetVa) && TargetVa != 0) ||
+                               (MM_IS_SYSTEM_PROCESS(Process) && TargetVa == 0 && !HasUserImageBase);
+
+    /* =========================================================================
+     * JALUR KERNEL / SYSTEM SPACE: Reservasi SysPTE + daftarkan MEMORY_AREA
+     * ========================================================================= */
+    if (MapInSystemSpace)
+    {
+        KIRQL OldIrql;
+
+        if (TargetVa != 0 && TargetVa != (ULONG_PTR)MM_SYSTEM_RANGE_START)
+        {
+            return STATUS_INVALID_PARAMETER_3;
+        }
+
+        PMMPTE BasePte = MiReserveSystemPtes(PageCount, SystemPteSpace);
+        if (!BasePte)
+        {
+            return STATUS_NO_MEMORY;
+        }
+
+        TargetVa = (ULONG_PTR)MiPteToAddress(BasePte);
+
+        PMEMORY_AREA MemoryArea = MmpAllocateMemoryArea();
+        if (!MemoryArea)
+        {
+            MiReleaseSystemPtes(BasePte, PageCount, SystemPteSpace);
+            return STATUS_INSUFFICIENT_RESOURCES;
+        }
+
+        MemoryArea->VadNode.StartingVpn = (ULONG)(TargetVa >> PAGE_SHIFT);
+        MemoryArea->VadNode.EndingVpn   = MemoryArea->VadNode.StartingVpn + PageCount - 1;
+        MemoryArea->VadNode.ControlArea = ControlArea;
+        MemoryArea->VadNode.u2.VadFlags2.FileOffset  = (ULONG)(ViewOffset >> PAGE_SHIFT);
+        MemoryArea->VadNode.u.VadFlags.Protection    = MiMakeProtectionMask(Protect);
+        MemoryArea->VadNode.u.VadFlags.MemCommit     = 1;
+        MemoryArea->VadNode.u.VadFlags.PrivateMemory = (ControlArea == NULL) ? 1 : 0;
+
+        MemoryArea->Type = MEMORY_AREA_SECTION_VIEW;
+        MemoryArea->SectionData.ViewOffset = (LONGLONG)ViewOffset;
+        MemoryArea->SectionData.Segment    = Segment;
+
+        KsAcquireSpinLock(&MmKernelMemoryAreaLock, &OldIrql);
+        if (MmpFindOverlappingVad(&MmKernelMemoryAreaTree,
+                                  MemoryArea->VadNode.StartingVpn,
+                                  MemoryArea->VadNode.EndingVpn))
+        {
+            KsReleaseSpinLock(&MmKernelMemoryAreaLock, OldIrql);
+            MmpFreeMemoryArea(MemoryArea);
+            MiReleaseSystemPtes(BasePte, PageCount, SystemPteSpace);
+            return STATUS_CONFLICTING_ADDRESSES;
+        }
+
+        RtlInsertElementAvl(&MmKernelMemoryAreaTree,
+                            (PRTL_BALANCED_NODE)&MemoryArea->VadNode);
+        KsReleaseSpinLock(&MmKernelMemoryAreaLock, OldIrql);
+
+        if (ControlArea)
+        {
+            InterlockedIncrement((PLONG)&ControlArea->NumberOfMappedViews);
+            InterlockedIncrement((PLONG)&ControlArea->NumberOfSectionReferences);
+        }
+
+        *BaseAddress = (PVOID)TargetVa;
+        return STATUS_SUCCESS;
+    }
+
+    /* Untuk Image Section dengan preferred base (seperti veaso.so), pakai Segment->BasedAddress */
+    if (TargetVa == 0 && HasUserImageBase)
+    {
+        TargetVa = PAGE_ALIGN_DOWN((ULONG_PTR)Segment->BasedAddress);
+    }
+
     if (TargetVa == 0)
     {
-        if (MM_IS_SYSTEM_PROCESS(Process))
+        Vad = MmpAllocateVadNode();
+        if (!Vad) return STATUS_INSUFFICIENT_RESOURCES;
+
+        Vad->ControlArea = ControlArea;
+        Vad->u2.VadFlags2.FileOffset = (ULONG)(ViewOffset >> PAGE_SHIFT);
+        Vad->u.VadFlags.Protection = MiMakeProtectionMask(Protect);
+        Vad->u.VadFlags.MemCommit = 1;
+        Vad->u.VadFlags.PrivateMemory = (ControlArea == NULL) ? 1 : 0;
+        Vad->u.VadFlags.VadType = 0;
+
+        Status = MmpInsertVadAnywhere(&Process->VadRoot, &Process->VadLock,
+                                      Vad, PageCount,
+                                      MM_LOWEST_USER_VPN,
+                                      MM_HIGHEST_USER_VPN + 1,
+                                      MM_VAD_ALIGN_64K);
+        if (!VEA_SUCCESS(Status))
         {
-            /* Jalur kernel (sama seperti sebelumnya) */
-            TargetVa = MmAllocateVirtualRange(PageCount);
-            if (TargetVa == 0)
-            {
-                return STATUS_NO_MEMORY;
-            }
- 
-            KsAcquireSpinLock(&MmVmmLock, &OldIrql);
-            Vad = MmpFindVadByVpn(MmKernelVadTree.Root, TargetVa >> PAGE_SHIFT);
-            if (Vad)
-            {
-                Vad->ControlArea = ControlArea;
-                Vad->u2.VadFlags2.FileOffset = (ULONG)(ViewOffset >> PAGE_SHIFT);
-                Vad->u.VadFlags.Protection = MiMakeProtectionMask(Protect);
-                Vad->u.VadFlags.MemCommit = 1;
-                Vad->u.VadFlags.PrivateMemory = (ControlArea == NULL) ? 1 : 0;
-            }
-            KsReleaseSpinLock(&MmVmmLock, OldIrql);
- 
-            if (!Vad) return STATUS_NO_MEMORY;
+            MmpFreeVadNode(Vad);
+            return Status;
         }
-        else
-        {
-            /* Jalur user: cari celah di ruang user proses ini, granularitas 64KB */
-            Vad = MmpAllocateVadNode();
-            if (!Vad) return STATUS_INSUFFICIENT_RESOURCES;
- 
-            Vad->ControlArea = ControlArea;
-            Vad->u2.VadFlags2.FileOffset = (ULONG)(ViewOffset >> PAGE_SHIFT);
-            Vad->u.VadFlags.Protection = MiMakeProtectionMask(Protect);
-            Vad->u.VadFlags.MemCommit = 1;
-            Vad->u.VadFlags.PrivateMemory = (ControlArea == NULL) ? 1 : 0;
-            Vad->u.VadFlags.VadType       = 0;
- 
-            Status = MmpInsertVadAnywhere(&Process->VadRoot, &Process->VadLock,
-                                          Vad, PageCount,
-                                          MM_LOWEST_USER_VPN,
-                                          MM_HIGHEST_USER_VPN + 1,
-                                          MM_VAD_ALIGN_64K);
-            if (!VEA_SUCCESS(Status))
-            {
-                MmpFreeVadNode(Vad);
-                return Status;
-            }
- 
-            TargetVa = (ULONG_PTR)Vad->StartingVpn << PAGE_SHIFT;
-        }
+
+        TargetVa = (ULONG_PTR)Vad->StartingVpn << PAGE_SHIFT;
     }
     else
     {
-        /* Alamat ditentukan pemanggil: tree dipilih dari alamatnya, dengan cek konflik */
         PKSPIN_LOCK Lock;
         PRTL_AVL_TREE Tree = MmpGetVadTree(Process, (ULONG)(TargetVa >> PAGE_SHIFT), &Lock);
- 
+
         if (!Tree)
         {
             return STATUS_INVALID_PARAMETER;
         }
- 
+
         Vad = MmpAllocateVadNode();
         if (!Vad) return STATUS_INSUFFICIENT_RESOURCES;
- 
+
         Vad->StartingVpn = (ULONG)(TargetVa >> PAGE_SHIFT);
         Vad->EndingVpn = Vad->StartingVpn + PageCount - 1;
         Vad->ControlArea = ControlArea;
@@ -1600,7 +1661,7 @@ MmMapViewOfSegment(
         Vad->u.VadFlags.Protection = MiMakeProtectionMask(Protect);
         Vad->u.VadFlags.MemCommit = 1;
         Vad->u.VadFlags.PrivateMemory = (ControlArea == NULL) ? 1 : 0;
- 
+
         Status = MmpInsertVadAt(Tree, Lock, Vad);
         if (!VEA_SUCCESS(Status))
         {
@@ -1608,18 +1669,16 @@ MmMapViewOfSegment(
             return Status;
         }
     }
- 
-    /* Update reference counter ControlArea */
+
     if (ControlArea)
     {
         InterlockedIncrement((PLONG)&ControlArea->NumberOfMappedViews);
         InterlockedIncrement((PLONG)&ControlArea->NumberOfSectionReferences);
     }
- 
+
     *BaseAddress = (PVOID)TargetVa;
     return STATUS_SUCCESS;
 }
-
 
 VEASTATUS
 VEAPI
@@ -1859,20 +1918,58 @@ MmUnmapViewOfSection(
     TargetVa = PAGE_ALIGN_DOWN(TargetVa);
     VpnTarget = TargetVa >> PAGE_SHIFT;
 
+    /* =========================================================================
+     * JALUR KERNEL / SYSTEM SPACE: Lepas mapping langsung dari SysPTE
+     * ========================================================================= */
+    if (!MI_IS_USER_ADDRESS(TargetVa))
+    {
+        PMMPTE DataPte = MiAddressToPte(TargetVa);
+        PMMPTE MetaPte = DataPte - 1;
+
+        if (MetaPte->Hard.Valid || (MetaPte->Long >> 1) == 0)
+        {
+            return STATUS_NOT_MAPPED_VIEW;
+        }
+
+        PageCount = MetaPte->Long >> 1;
+        CurrentVa = TargetVa;
+
+        for (ULONG i = 0; i < PageCount; i++, CurrentVa += PAGE_SIZE)
+        {
+            PMMPTE Pte = &DataPte[i];
+            if (Pte->Hard.Valid)
+            {
+                ULONG PhysAddress = Pte->Hard.PageFrameNumber << PAGE_SHIFT;
+                MI_ERASE_PTE(Pte);
+                MMI_INVALIDATE_TLB(CurrentVa);
+                MmFreePhysicalPage(PhysAddress);
+            }
+            else if (Pte->Long != 0)
+            {
+                MI_ERASE_PTE(Pte);
+            }
+        }
+
+        MetaPte->Long = 0;
+        MiReleaseSystemPtes(MetaPte, PageCount + 1, SystemPteSpace);
+        return STATUS_SUCCESS;
+    }
+
+    /* =========================================================================
+     * JALUR USER SPACE: Cari & hapus dari Process->VadRoot
+     * ========================================================================= */
     VadTree = MmpGetVadTree(Process, (ULONG)VpnTarget, &VadLock);
     if (!VadTree || !VadLock)
     {
         return STATUS_INVALID_PARAMETER;
     }
 
-    // 1. Switch Process Context jika unmap di proses lain
     if ((PEPROCESS)PtGetCurrentProcess() != Process)
     {
         PtAttachProcess((PKPROCESS)Process);
         IsAttached = TRUE;
     }
 
-    // 2. Lock VAD Tree (User atau Kernel) & Cari Node VAD
     KsAcquireSpinLock(VadLock, &OldIrql);
 
     Vad = MmpFindVadByVpn(VadTree->Root, (ULONG)VpnTarget);
@@ -1883,7 +1980,6 @@ MmUnmapViewOfSection(
         goto Exit;
     }
 
-    // BaseAddress HARUS persis sama dengan StartingVpn VAD (tidak boleh unmap parsial)
     if (Vad->StartingVpn != VpnTarget)
     {
         KsReleaseSpinLock(VadLock, OldIrql);
@@ -1896,7 +1992,6 @@ MmUnmapViewOfSection(
     IsPrivateVad = (Vad->u.VadFlags.PrivateMemory != 0) || (ControlArea == NULL);
     VadProtection = Vad->u.VadFlags.Protection;
 
-    // 3. Hapus PTE & Bebaskan Memori Fisik HANYA untuk frame privat
     CurrentVa = TargetVa;
     for (ULONG i = 0; i < PageCount; i++, CurrentVa += PAGE_SIZE)
     {
@@ -1911,61 +2006,56 @@ MmUnmapViewOfSection(
         {
             ULONG PhysAddress = Pte->Hard.PageFrameNumber << PAGE_SHIFT;
             BOOLEAN ShouldFreeFrame = FALSE;
+            BOOLEAN ShouldDereferenceFrame = FALSE;
 
             if (IsPrivateVad)
             {
-                // Memory privat murni (tidak terikat ControlArea)
                 ShouldFreeFrame = TRUE;
             }
             else if (ControlArea->u.Flags.Image)
             {
-                // Image section (ELF/.so): frame writable = hasil COW (.data/.bss)
-                // Frame read-only (.text/.rodata) masih dishare antar proses
                 if (Pte->Hard.Write)
                 {
                     ShouldFreeFrame = TRUE;
                 }
             }
+            else if (!ControlArea->FilePointer &&
+                     !ControlArea->u.Flags.PhysicalMemory)
+            {
+                ShouldDereferenceFrame = TRUE;
+            }
             else if ((VadProtection == MM_WRITECOPY ||
                       VadProtection == MM_EXECUTE_WRITECOPY) &&
                      Pte->Hard.Write)
             {
-                // Data section Copy-on-Write yang sudah dimodifikasi proses ini
                 ShouldFreeFrame = TRUE;
             }
 
-            // Hapus mapping di Hardware Page Table proses ini
             MI_ERASE_PTE(Pte);
-
-            // Flush TLB CPU
             MMI_INVALIDATE_TLB(CurrentVa);
 
-            // Bebaskan physical RAM page hanya jika frame tidak dishare
-            if (ShouldFreeFrame)
+            if (ShouldDereferenceFrame)
+            {
+                MmDereferencePhysicalPage(PhysAddress);
+            }
+            else if (ShouldFreeFrame)
             {
                 MmFreePhysicalPage(PhysAddress);
             }
         }
         else if (Pte->Long != 0)
         {
-            // PTE software (demand-zero/decommit): tidak ada frame fisik
             MI_ERASE_PTE(Pte);
         }
     }
 
-    // 4. Cabut Node VAD dari AVL Tree yang sesuai
+    /* Cabut Node VAD dari AVL Tree proses (tanpa MmKernelVadTree) */
     RtlDeleteElementAvl(VadTree, (PRTL_BALANCED_NODE)Vad);
-    if (VadTree == &MmKernelVadTree)
-    {
-        MmVadRoot = (PMM_VAD)MmKernelVadTree.Root;
-    }
 
     KsReleaseSpinLock(VadLock, OldIrql);
 
-    // Bebaskan struct MM_VAD ke VAD Free List
     MmpFreeVadNode(Vad);
 
-    // 5. Update Reference Counter pada Control Area
     if (ControlArea)
     {
         if (ControlArea->NumberOfMappedViews > 0)
@@ -1988,6 +2078,84 @@ Exit:
     }
 
     return Status;
+}
+
+VEASTATUS
+VEAPI
+VeaOpenSection(
+    OUT PHANDLE SectionHandle,
+    IN ACCESS_MASK DesiredAccess,
+    IN POBJECT_ATTRIBUTES ObjectAttributes
+)
+{
+    KPROCESSOR_MODE PreviousMode;
+    OBJECT_ATTRIBUTES LocalObjectAttributes;
+    POBJECT_ATTRIBUTES CapturedObjectAttributes;
+    HANDLE LocalSectionHandle = NULL;
+    VEASTATUS Status;
+
+    PreviousMode = KeGetPreviousMode();
+    CapturedObjectAttributes = ObjectAttributes;
+
+    if (PreviousMode == UserMode)
+    {
+        if (SectionHandle == NULL || ObjectAttributes == NULL)
+            return STATUS_ACCESS_VIOLATION;
+
+        _VEA_TRY
+        {
+            ProbeForWrite(SectionHandle, sizeof(HANDLE), sizeof(ULONG));
+            *SectionHandle = NULL;
+
+            ProbeForRead(ObjectAttributes, sizeof(OBJECT_ATTRIBUTES), sizeof(ULONG));
+            RtlCopyMemory(
+                &LocalObjectAttributes,
+                ObjectAttributes,
+                sizeof(OBJECT_ATTRIBUTES)
+            );
+            CapturedObjectAttributes = &LocalObjectAttributes;
+        }
+        _VEA_EXCEPT(VEA_EXCEPTION_EXECUTE_HANDLER)
+        {
+            return STATUS_ACCESS_VIOLATION;
+        }
+        _VEA_END;
+    }
+    else if (SectionHandle == NULL || ObjectAttributes == NULL)
+    {
+        return STATUS_INVALID_PARAMETER;
+    }
+
+    Status = ObOpenObjectByName(
+        CapturedObjectAttributes,
+        MmSectionObjectType,
+        PreviousMode,
+        DesiredAccess,
+        NULL,
+        &LocalSectionHandle
+    );
+    if (!VEA_SUCCESS(Status))
+        return Status;
+
+    if (PreviousMode == UserMode)
+    {
+        _VEA_TRY
+        {
+            *SectionHandle = LocalSectionHandle;
+        }
+        _VEA_EXCEPT(VEA_EXCEPTION_EXECUTE_HANDLER)
+        {
+            VeaClose(LocalSectionHandle);
+            return STATUS_ACCESS_VIOLATION;
+        }
+        _VEA_END;
+    }
+    else
+    {
+        *SectionHandle = LocalSectionHandle;
+    }
+
+    return STATUS_SUCCESS;
 }
 
 VEASTATUS
