@@ -28,6 +28,81 @@ ObioIsOpenPacketValid(IN POPEN_PACKET OpenPacket)
     return TRUE;
 }
 
+static VOID
+ObioSendFileLifecycleRequest(
+    IN PFILE_OBJECT FileObject,
+    IN UCHAR MajorFunction
+)
+{
+    PDEVICE_OBJECT DeviceObject;
+    POBJECT_HEADER DeviceHeader;
+    POIP Oip;
+    POIP_STACK Stack;
+    VEASTATUS Status;
+
+    DeviceObject = ObioGetRelatedDeviceObject(FileObject);
+    if (!DeviceObject) {
+        return;
+    }
+
+    DeviceHeader = OBJECT_TO_OBJECT_HEADER(DeviceObject);
+    Oip = ObioAllocateOip(DeviceHeader->StackDepth);
+    if (!Oip) {
+        DPRINT("OBIO: Failed to allocate OIP for file lifecycle request 0x%02X\n",
+               MajorFunction);
+        return;
+    }
+
+    KsClearEvent(&FileObject->Event);
+    Oip->RequestorMode = KernelMode;
+    Oip->OriginalFileObject = FileObject;
+    Oip->UserEvent = &FileObject->Event;
+
+    Stack = ObioGetNextOipStackLocation(Oip);
+    Stack->MajorFunction = MajorFunction;
+    Stack->FileObject = FileObject;
+
+    Status = ObioGoInterruptObject(DeviceObject, Oip);
+    if (Status == STATUS_PENDING) {
+        KsWaitForSingleObject(&FileObject->Event);
+        Status = Oip->StatusInformation.Status;
+    }
+
+    if (!VEA_SUCCESS(Status) && Status != STATUS_NOT_SUPPORTED) {
+        DPRINT("OBIO: File lifecycle request 0x%02X failed: 0x%08X\n",
+               MajorFunction, Status);
+    }
+
+    ObioFreeOip(Oip);
+}
+
+VOID
+VEAPI
+ObioDeleteFile(
+    IN PVOID Object
+)
+{
+    PFILE_OBJECT FileObject = (PFILE_OBJECT)Object;
+
+    if (!FileObject) {
+        return;
+    }
+
+    if (FileObject->Flags & FO_HANDLE_CREATED) {
+        if (!(FileObject->Flags & FO_CLEANUP_COMPLETE)) {
+            FileObject->Flags |= FO_CLEANUP_COMPLETE;
+            ObioSendFileLifecycleRequest(FileObject, OIP_MJ_CLEANUP);
+        }
+
+        ObioSendFileLifecycleRequest(FileObject, OIP_MJ_CLOSE);
+    }
+
+    if (FileObject->FileName.Buffer) {
+        UlFreePoolWithTag(FileObject->FileName.Buffer, 'maNI');
+        FileObject->FileName.Buffer = NULL;
+    }
+}
+
 VEASTATUS
 VEAPI
 ObioParseFile(
@@ -102,6 +177,8 @@ ObioCreateFile(
     OpenPacket.EaBuffer = EaBuffer;
     OpenPacket.EaLength = EaLength;
 
+    SfMapGenericMask(&DesiredAccess, &ObpFileObjectType->GenericMapping);
+    
     Status = ObOpenObjectByName(
         ObjectAttributes,
         ObpFileObjectType,
@@ -648,6 +725,13 @@ ObioDeviceFsIoControl(
                     Oip->AssociatedOip.SystemBuffer =
                         UlAllocatePoolWithTag(NonPagedPool, BufferLength, TAG_OBIO);
 
+                    if (!Oip->AssociatedOip.SystemBuffer) {
+                        if (IoEvent) ObDereferenceObject(IoEvent);
+                        ObDereferenceObject(FileObject);
+                        ObioFreeOip(Oip);
+                        _VEA_YIELD(return STATUS_INSUFFICIENT_RESOURCES);
+                    }
+
                     if (InputBuffer)
                     {
                         RtlCopyMemory(Oip->AssociatedOip.SystemBuffer, InputBuffer, InputBufferLength);
@@ -665,6 +749,17 @@ ObioDeviceFsIoControl(
             }
             _VEA_EXCEPT(VEA_EXCEPTION_EXECUTE_HANDLER)
             {
+                ULONG FaultAddr = 0;
+                __asm__ __volatile__("movl %%cr2, %0" : "=r"(FaultAddr));
+
+                DPRINT("ObioDeviceFsIoControl buffered copy fault: CR2=0x%08X Input=%p Length=%u SystemBuffer=%p Status=0x%08X\n",
+                       FaultAddr, InputBuffer, InputBufferLength,
+                       Oip->AssociatedOip.SystemBuffer, GetExceptionCode());
+                if (Oip->AssociatedOip.SystemBuffer) {
+                    UlFreePoolWithTag(Oip->AssociatedOip.SystemBuffer, TAG_OBIO);
+                    Oip->AssociatedOip.SystemBuffer = NULL;
+                }
+                ObioFreeOip(Oip);
                 if (IoEvent) ObDereferenceObject(IoEvent);
                 ObDereferenceObject(FileObject);
                 _VEA_YIELD(return GetExceptionCode());
@@ -727,6 +822,11 @@ ObioDeviceFsIoControl(
     if (!IsDevIoCtl)
     {
         Oip->Flags |= OIP_DEFER_IO_COMPLETION;
+    }
+
+    Oip->RequestorThread = (PETHREAD)PtGetCurrentThread();
+    if (Oip->RequestorThread) {
+        ObReferenceObject(Oip->RequestorThread);
     }
 
     return ObioPerformSychronusRequest(
@@ -1451,6 +1551,7 @@ ObioQueryInformationFileWithMode(
         return STATUS_INSUFFICIENT_RESOURCES;
     }
 
+    Oip->RequestorThread = (PETHREAD)PtGetCurrentThread();
     Oip->UserInfoBlock = IoStatusBlock;
     Oip->UserEvent = NULL;
     Oip->UserBuffer = FileInformation;
