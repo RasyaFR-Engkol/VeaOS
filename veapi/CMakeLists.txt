@@ -141,5 +141,5 @@ set_target_properties(veapi PROPERTIES
 add_custom_command(TARGET veapi POST_BUILD
     COMMAND ${CMAKE_OBJCOPY} --only-keep-debug $<TARGET_FILE:veapi> $<TARGET_FILE:veapi>.dbg
     COMMAND ${CMAKE_STRIP} --strip-debug $<TARGET_FILE:veapi>
-    COMMENT "Stripping DWARF debug info dari veapi.ko (simbol disimpan di veapi.ko.dbg)"
+    COMMENT "Stripping DWARF debug info from veapi.ko (saved as veapi.ko.dbg)"
 )

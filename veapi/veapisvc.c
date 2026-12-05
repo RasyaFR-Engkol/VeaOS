@@ -21,7 +21,7 @@ ULONG_PTR VeapiSSDT[] = {
     SVC_ENTRY(VeaGdiLineTo, 6)                  /* Syscall ID: 0x1010 */
     SVC_ENTRY(VeaGdiInvertRect, 2)              /* Syscall ID: 0x1011 */
     SVC_ENTRY(VeaGdiGradientFill, 5)            /* Syscall ID: 0x1012 */
-    SVC_ENTRY(VeaGdiBitBlt, 10)                 /* Syscall ID: 0x1013 */
+    SVC_ENTRY(VeaGdiBitBlt, 8)                 /* Syscall ID: 0x1013 */
     SVC_ENTRY(VeaGdiTransparentBlt, 11)         /* Syscall ID: 0x1014 */
     SVC_ENTRY(VeaGdiAlphaBlend, 11)             /* Syscall ID: 0x1015 */
     SVC_ENTRY(VeaGdiDrawGlyph, 7)               /* Syscall ID: 0x1016 */
@@ -93,6 +93,19 @@ ULONG_PTR VeapiSSDT[] = {
     SVC_ENTRY(VeaUserDeregisterShellHookWindow, 1) /* Syscall ID: 0x1058 */
     SVC_ENTRY(VeaUserEnableWindow, 2)           /* Syscall ID: 0x1059 */
     SVC_ENTRY(VeaUserUpdateWindow, 1)           /* Syscall ID: 0x105A */
+    SVC_ENTRY(VeaUserSystemParametersInfo, 4)   /* Syscall ID: 0x105B */
+    SVC_ENTRY(VeaGdiStretchBlt, 10)             /* Syscall ID: 0x105C */
+    SVC_ENTRY(VeaGdiCreateBitmap, 5)             /* Syscall ID: 0x105D */
+    SVC_ENTRY(VeaGdiCreateCompatibleBitmap, 3)   /* Syscall ID: 0x105E */
+    SVC_ENTRY(VeaGdiCreateCompatibleDC, 1)       /* Syscall ID: 0x105F */
+    SVC_ENTRY(VeaGdiGetObject, 3)                /* Syscall ID: 0x1060 */
+    SVC_ENTRY(VeaUserCreateCursor, 6)           /* Syscall ID: 0x1061 */
+    SVC_ENTRY(VeaUserSetCursor, 1)              /* Syscall ID: 0x1062 */
+    SVC_ENTRY(VeaUserGetCursor, 0)              /* Syscall ID: 0x1063 */
+    SVC_ENTRY(VeaUserDestroyCursor, 1)          /* Syscall ID: 0x1064 */
+    SVC_ENTRY(VeaUserGetKeyState, 1)            /* Syscall ID: 0x1065 */
+    SVC_ENTRY(VeaUserGetFocus, 0)               /* Syscall ID: 0x1066 */
+    
 };
 #undef SVC_ENTRY
 
@@ -117,7 +130,7 @@ UCHAR VeapiSSPT[] = {
     SVC_ENTRY(VeaGdiLineTo, 6)
     SVC_ENTRY(VeaGdiInvertRect, 2)
     SVC_ENTRY(VeaGdiGradientFill, 5)
-    SVC_ENTRY(VeaGdiBitBlt, 10)
+    SVC_ENTRY(VeaGdiBitBlt, 8)
     SVC_ENTRY(VeaGdiTransparentBlt, 11)
     SVC_ENTRY(VeaGdiAlphaBlend, 11)
     SVC_ENTRY(VeaGdiDrawGlyph, 7)
@@ -188,7 +201,19 @@ UCHAR VeapiSSPT[] = {
     SVC_ENTRY(VeaUserRegisterShellHookWindow, 1)
     SVC_ENTRY(VeaUserDeregisterShellHookWindow, 1) 
     SVC_ENTRY(VeaUserEnableWindow, 2)    
-    SVC_ENTRY(VeaUserUpdateWindow, 1)         
+    SVC_ENTRY(VeaUserUpdateWindow, 1)   
+    SVC_ENTRY(VeaUserSystemParametersInfo, 4)
+    SVC_ENTRY(VeaGdiStretchBlt, 10)   
+    SVC_ENTRY(VeaGdiCreateBitmap, 5)
+    SVC_ENTRY(VeaGdiCreateCompatibleBitmap, 3)
+    SVC_ENTRY(VeaGdiCreateCompatibleDC, 1)
+    SVC_ENTRY(VeaGdiGetObject, 3)   
+    SVC_ENTRY(VeaUserCreateCursor, 6)      
+    SVC_ENTRY(VeaUserSetCursor, 1)            
+    SVC_ENTRY(VeaUserGetCursor, 0)             
+    SVC_ENTRY(VeaUserDestroyCursor, 1)         
+    SVC_ENTRY(VeaUserGetKeyState, 1)
+    SVC_ENTRY(VeaUserGetFocus, 0)
 };
 #undef SVC_ENTRY
 
