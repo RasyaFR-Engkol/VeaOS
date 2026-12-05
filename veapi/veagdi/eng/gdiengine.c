@@ -112,6 +112,36 @@ GdipAcquireSurfaceViews(
         return 0;
     }
 
+    /* Jalur Memory DC: target gambar adalah buffer piksel HBITMAP terpilih */
+    if (Dc->IsMemoryDc)
+    {
+        PGDI_BITMAP_OBJECT Bmp = GdipResolveDcBitmap(Dc);
+        if (!Bmp || !Bmp->Pixels || Bmp->Width == 0 || Bmp->Height == 0)
+        {
+            UlFreeToNPagedLookasideList(&gSurfaceViewsLookaside, Batch);
+            return 0;
+        }
+
+        RtlZeroMemory(&Batch->Views[0], sizeof(VEAGDI_SURFACE));
+        Batch->Views[0].Width         = Bmp->Width;
+        Batch->Views[0].Height        = Bmp->Height;
+        Batch->Views[0].Pitch         = Bmp->Pitch;
+        Batch->Views[0].BitsPerPixel  = Bmp->BitsPerPixel;
+        Batch->Views[0].BytesPerPixel = 4;
+        Batch->Views[0].Scan0         = Bmp->Pixels;
+        Batch->Views[0].BufferSize    = Bmp->PixelBytes;
+        Batch->Views[0].IsPrimary     = FALSE;
+        Batch->Views[0].RedMask       = 0x00FF0000;
+        Batch->Views[0].GreenMask     = 0x0000FF00;
+        Batch->Views[0].BlueMask      = 0x000000FF;
+
+        Batch->OriginsX[0] = 0;
+        Batch->OriginsY[0] = 0;
+
+        *OutBatch = Batch;
+        return 1;
+    }
+
     ULONG ViewCount = VeaGdiCreateSurfaceViews(
         Dc,
         Batch->Views,
@@ -153,10 +183,21 @@ GdipAllocateDc(VOID)
     }
 
     RtlZeroMemory(Dc, sizeof(GDI_DC_OBJECT));
-    Dc->Magic = GDI_DC_MAGIC;
-    Dc->hFont = NULL;
+
+    HDC hDc = VpCreateHandle(Dc, VEA_TYPE_DC, 0);
+    if (!hDc)
+    {
+        GDI_POOL_FREE(Dc);
+        return NULL;
+    }
+
+    Dc->Magic  = GDI_DC_MAGIC;
+    Dc->hDC    = hDc;
+    Dc->pPdev  = gPrimaryPdev;
+    Dc->hFont  = NULL;
     Dc->hBrush = (HBRUSH)VeaGdiGetStockObject(WHITE_BRUSH);
     Dc->hPen   = (HPEN)VeaGdiGetStockObject(BLACK_PEN);
+    Dc->BkMode = OPAQUE;
     Dc->PenX   = 0;
     Dc->PenY   = 0;
 
@@ -182,16 +223,15 @@ GdipFreeDc(
         return FALSE;
     }
 
-    KsAcquireSpinLock(&gDcListLock, &OldIrql);
-    /* Cek ulang di dalam lock untuk mencegah double-free */
-    if (Dc->Magic != GDI_DC_MAGIC)
+    /* Hapus handle secara atomik dulu untuk mencegah race double-free */
+    if (!VpDestroyHandle(hdc, VEA_TYPE_DC, TRUE))
     {
-        KsReleaseSpinLock(&gDcListLock, OldIrql);
         return FALSE;
     }
 
+    KsAcquireSpinLock(&gDcListLock, &OldIrql);
     RemoveEntryList(&Dc->ListEntry);
-    Dc->Magic = 0; /* Invalidate signature supaya use-after-free langsung ketolak */
+    Dc->Magic = 0;
     KsReleaseSpinLock(&gDcListLock, OldIrql);
 
     GDI_POOL_FREE(Dc);
@@ -250,20 +290,25 @@ VeaGdiGetDc(
         return NULL;
     }
 
-    /* Opsional: kompatibilitas kalau ada kode lama yang masih pass (HDC)1 untuk screen DC */
+    /* Compatibility for callers that still pass (HDC)1 for the screen DC. */
     if (hdc == (HDC)1 && gScreenDc && gScreenDc->Magic == GDI_DC_MAGIC)
     {
         return gScreenDc;
     }
 
-    /* Tolak pointer palsu dari user-mode */
-    if (MI_IS_USER_ADDRESS((ULONG_PTR)hdc))
+    /* The screen DC is shared; other DC handles remain process-owned. */
+    if (gScreenDc && hdc == gScreenDc->hDC &&
+        gScreenDc->Magic == GDI_DC_MAGIC)
     {
-        return NULL;
+        return gScreenDc;
     }
 
-    PGDI_DC_OBJECT Dc = (PGDI_DC_OBJECT)hdc;
-    if (Dc->Magic != GDI_DC_MAGIC)
+    PGDI_DC_OBJECT Dc = (PGDI_DC_OBJECT)VpLookupHandle(
+        hdc,
+        VEA_TYPE_DC,
+        TRUE
+    );
+    if (!Dc || Dc->Magic != GDI_DC_MAGIC)
     {
         return NULL;
     }
@@ -612,33 +657,32 @@ VeaGdiInterpolateColor(
 
 static
 BOOLEAN
-VeaGdiBlit(
-    IN HDC hdc,
-    IN INT DstX,
-    IN INT DstY,
-    IN ULONG Width,
-    IN ULONG Height,
-    IN CONST PULONG Pixels,
-    IN ULONG SourceWidth,
-    IN ULONG SourceHeight,
-    IN INT SrcX,
-    IN INT SrcY,
-    IN ULONG Value,
-    IN VEA_GDI_BLIT_KIND Kind
+GdipBlitSurface(
+    IN HDC                  hdc,
+    IN INT                  DstX,
+    IN INT                  DstY,
+    IN ULONG                Width,
+    IN ULONG                Height,
+    IN CONST PVEAGDI_SURFACE SrcView,
+    IN INT                  SrcX,
+    IN INT                  SrcY,
+    IN ULONG                Value,
+    IN VEA_GDI_BLIT_KIND    Kind
 )
 {
     PGDI_DC_OBJECT Dc = VeaGdiGetDc(hdc);
-    VEAGDI_SURFACE SrcView;
 
-    if (!Dc || Width == 0 || Height == 0 ||
-        Width > 1920 || Height > 1080 ||
-        !VeaGdiCreateSourceSurface(Pixels, SourceWidth, SourceHeight, &SrcView))
+    if (!Dc || !SrcView || !SrcView->Scan0 ||
+        Width == 0 || Height == 0 ||
+        Width > GDI_MAX_BITMAP_DIM || Height > GDI_MAX_BITMAP_DIM)
     {
         return FALSE;
     }
 
-    if ((LONGLONG)SrcX >= (LONGLONG)SourceWidth || (LONGLONG)SrcY >= (LONGLONG)SourceHeight ||
-        (LONGLONG)SrcX + (LONGLONG)Width <= 0 || (LONGLONG)SrcY + (LONGLONG)Height <= 0)
+    if ((LONGLONG)SrcX >= (LONGLONG)SrcView->Width ||
+        (LONGLONG)SrcY >= (LONGLONG)SrcView->Height ||
+        (LONGLONG)SrcX + (LONGLONG)Width <= 0 ||
+        (LONGLONG)SrcY + (LONGLONG)Height <= 0)
     {
         return TRUE;
     }
@@ -657,8 +701,10 @@ VeaGdiBlit(
             LONGLONG ViewX = (LONGLONG)Dc->OriginX + DstX - Batch->OriginsX[i];
             LONGLONG ViewY = (LONGLONG)Dc->OriginY + DstY - Batch->OriginsY[i];
 
-            if (ViewX >= (LONGLONG)Batch->Views[i].Width || ViewY >= (LONGLONG)Batch->Views[i].Height ||
-                ViewX + (LONGLONG)Width <= 0 || ViewY + (LONGLONG)Height <= 0)
+            if (ViewX >= (LONGLONG)Batch->Views[i].Width ||
+                ViewY >= (LONGLONG)Batch->Views[i].Height ||
+                ViewX + (LONGLONG)Width <= 0 ||
+                ViewY + (LONGLONG)Height <= 0)
             {
                 continue;
             }
@@ -667,17 +713,17 @@ VeaGdiBlit(
             {
                 case VeaGdiBlitCopy:
                     EngBitBlt32(&Batch->Views[i], (LONG)ViewX, (LONG)ViewY, Width, Height,
-                                &SrcView, SrcX, SrcY);
+                                (PVEAGDI_SURFACE)SrcView, SrcX, SrcY);
                     break;
 
                 case VeaGdiBlitTransparent:
                     EngTransparentBlt32(&Batch->Views[i], (LONG)ViewX, (LONG)ViewY, Width, Height,
-                                        &SrcView, SrcX, SrcY, Value);
+                                        (PVEAGDI_SURFACE)SrcView, SrcX, SrcY, Value);
                     break;
 
                 case VeaGdiBlitAlpha:
                     EngAlphaBlend32(&Batch->Views[i], (LONG)ViewX, (LONG)ViewY, Width, Height,
-                                    &SrcView, SrcX, SrcY, (UCHAR)Value);
+                                    (PVEAGDI_SURFACE)SrcView, SrcX, SrcY, (UCHAR)Value);
                     break;
             }
 
@@ -685,8 +731,8 @@ VeaGdiBlit(
                 Dc,
                 Batch->OriginsX[i] + (LONG)ViewX,
                 Batch->OriginsY[i] + (LONG)ViewY,
-                Batch->OriginsX[i] + (LONG)ViewX + 1,
-                Batch->OriginsY[i] + (LONG)ViewY + 1
+                Batch->OriginsX[i] + (LONG)ViewX + (LONG)Width,
+                Batch->OriginsY[i] + (LONG)ViewY + (LONG)Height
             );
         }
     }
@@ -701,16 +747,61 @@ VeaGdiBlit(
     return TRUE;
 }
 
+static
+BOOLEAN
+VeaGdiBlit(
+    IN HDC               hdc,
+    IN INT               DstX,
+    IN INT               DstY,
+    IN ULONG             Width,
+    IN ULONG             Height,
+    IN CONST PULONG      Pixels,
+    IN ULONG             SourceWidth,
+    IN ULONG             SourceHeight,
+    IN INT               SrcX,
+    IN INT               SrcY,
+    IN ULONG             Value,
+    IN VEA_GDI_BLIT_KIND Kind
+)
+{
+    VEAGDI_SURFACE SrcView;
+
+    if (!VeaGdiCreateSourceSurface(Pixels, SourceWidth, SourceHeight, &SrcView))
+    {
+        return FALSE;
+    }
+
+    return GdipBlitSurface(hdc, DstX, DstY, Width, Height,
+                           &SrcView, SrcX, SrcY, Value, Kind);
+}
+
 HDC
 VEAPI
 GdiCreateWindowDC(
-    IN HWND hWnd,
-    IN LONG OriginX,
-    IN LONG OriginY,
+    IN HWND  hWnd,
+    IN LONG  OriginX,
+    IN LONG  OriginY,
     IN ULONG Width,
     IN ULONG Height
 )
 {
+    /* Ke depan bisa dipilih berdasarkan monitor tempat hWnd berada */
+    PGDI_PDEV pPdev = gPrimaryPdev;
+    if (!pPdev || !(pPdev->Flags & PDEV_ENABLED))
+    {
+        return NULL;
+    }
+
+    if (hWnd == NULL && Width == 0 && Height == 0)
+    {
+        Width  = pPdev->PrimarySurface.Width;
+        Height = pPdev->PrimarySurface.Height;
+        if (Width == 0 || Height == 0)
+        {
+            return NULL;
+        }
+    }
+
     PGDI_DC_OBJECT Dc = GdipAllocateDc();
     if (!Dc)
     {
@@ -719,7 +810,7 @@ GdiCreateWindowDC(
 
     Dc->Magic      = GDI_DC_MAGIC;
     Dc->Used       = TRUE;
-    Dc->hDC        = (HDC)Dc;
+    Dc->pPdev      = pPdev;
     Dc->hWnd       = hWnd;
     Dc->hFont      = NULL;
     Dc->OriginX    = OriginX;
@@ -1170,20 +1261,28 @@ VeaGdiGradientFill(
 BOOLEAN
 VEAPI
 VeaGdiBitBlt(
-    IN HDC hdc,
-    IN INT DstX,
-    IN INT DstY,
+    IN HDC   hdc,
+    IN INT   DstX,
+    IN INT   DstY,
     IN ULONG Width,
     IN ULONG Height,
-    IN CONST PULONG Pixels,
-    IN ULONG SourceWidth,
-    IN ULONG SourceHeight,
-    IN INT SrcX,
-    IN INT SrcY
+    IN HDC   hdcSrc,
+    IN INT   SrcX,
+    IN INT   SrcY
 )
 {
-    return VeaGdiBlit(hdc, DstX, DstY, Width, Height, Pixels,
-                      SourceWidth, SourceHeight, SrcX, SrcY, 0, VeaGdiBlitCopy);
+    PGDI_DC_OBJECT SrcDc = VeaGdiGetDc(hdcSrc);
+    PGDI_BITMAP_OBJECT SrcBmp = GdipResolveDcBitmap(SrcDc);
+    if (!SrcBmp || !SrcBmp->Pixels)
+    {
+        return FALSE;
+    }
+
+    VEAGDI_SURFACE SrcView;
+    GdipInitBitmapSourceSurface(SrcBmp, &SrcView);
+
+    return GdipBlitSurface(hdc, DstX, DstY, Width, Height,
+                           &SrcView, SrcX, SrcY, 0, VeaGdiBlitCopy);
 }
 
 BOOLEAN
@@ -1300,11 +1399,24 @@ VeaGdiDeleteDC(
 {
     PGDI_DC_OBJECT Dc = VeaGdiGetDc(hdc);
 
-    /* Tolak NULL, pointer user-mode palsu, Screen DC global, maupun Window DC
+    /* Tolak NULL, pointer palsu, Screen DC global, maupun Window DC
        (Window DC wajib dilepas lewat ReleaseDC, bukan DeleteDC) */
     if (!Dc || Dc == gScreenDc || Dc->hWnd != NULL)
     {
         return FALSE;
+    }
+
+    if (Dc->IsMemoryDc && Dc->hBitmap)
+    {
+        if (!VEA_HANDLE_IS_STOCK(Dc->hBitmap))
+        {
+            PGDI_BITMAP_OBJECT Bmp = GdipValidateBitmapHandle(Dc->hBitmap);
+            if (Bmp && Bmp->SelectedByDc > 0)
+            {
+                Bmp->SelectedByDc--;
+            }
+        }
+        Dc->hBitmap = NULL;
     }
 
     return GdipFreeDc(hdc);
@@ -1334,10 +1446,10 @@ VeaUserGetDCEx(
             return NULL;
         }
 
-        if (Dc->HasDirty)
+        if (Dc->HasDirty && Dc->pPdev)
         {
-            LONG ScrW = (LONG)GpPrimaryDisplay.PrimarySurface.Width;
-            LONG ScrH = (LONG)GpPrimaryDisplay.PrimarySurface.Height;
+            LONG ScrW = (LONG)Dc->pPdev->PrimarySurface.Width;
+            LONG ScrH = (LONG)Dc->pPdev->PrimarySurface.Height;
             LONG L = (Dc->DirtyLeft   < 0)    ? 0    : Dc->DirtyLeft;
             LONG T = (Dc->DirtyTop    < 0)    ? 0    : Dc->DirtyTop;
             LONG R = (Dc->DirtyRight  > ScrW) ? ScrW : Dc->DirtyRight;
@@ -1345,7 +1457,7 @@ VeaUserGetDCEx(
 
             if (L < R && T < B)
             {
-                EngPresentRect(L, T, (ULONG)(R - L), (ULONG)(B - T));
+                EngPresentPdevRect(Dc->pPdev, L, T, (ULONG)(R - L), (ULONG)(B - T));
             }
             Dc->HasDirty = FALSE;
         }
@@ -1358,15 +1470,7 @@ VeaUserGetDCEx(
     /* GetDC(NULL) / GetWindowDC(NULL) -> DC seluruh layar */
     if (hWnd == NULL)
     {
-        ULONG ScrW = GpPrimaryDisplay.PrimarySurface.Width;
-        ULONG ScrH = GpPrimaryDisplay.PrimarySurface.Height;
-
-        if (ScrW == 0 || ScrH == 0)
-        {
-            return NULL;
-        }
-
-        return GdiCreateWindowDC(NULL, 0, 0, ScrW, ScrH);
+        return GdiCreateWindowDC(NULL, 0, 0, 0, 0);
     }
 
     PWND_OBJECT Wnd = WndLookupHandle(hWnd);
@@ -1438,6 +1542,136 @@ VeaUserGetDCEx(
     }
 
     return hdc;
+}
+
+BOOLEAN
+VEAPI
+VeaGdiStretchBlt(
+    IN HDC   hdc,
+    IN INT   DstX,
+    IN INT   DstY,
+    IN ULONG DstWidth,
+    IN ULONG DstHeight,
+    IN HDC   hdcSrc,
+    IN INT   SrcX,
+    IN INT   SrcY,
+    IN ULONG SrcWidth,
+    IN ULONG SrcHeight
+)
+{
+    PGDI_DC_OBJECT Dc = VeaGdiGetDc(hdc);
+    PGDI_DC_OBJECT SrcDc = VeaGdiGetDc(hdcSrc);
+    PGDI_BITMAP_OBJECT SrcBmp = GdipResolveDcBitmap(SrcDc);
+
+    if (!Dc || !SrcBmp || !SrcBmp->Pixels ||
+        DstWidth == 0 || DstHeight == 0 || SrcWidth == 0 || SrcHeight == 0 ||
+        DstWidth > GDI_MAX_BITMAP_DIM || DstHeight > GDI_MAX_BITMAP_DIM)
+    {
+        return FALSE;
+    }
+
+    if (SrcX < 0 || SrcY < 0 ||
+        SrcWidth > SrcBmp->Width || SrcHeight > SrcBmp->Height ||
+        (ULONG)SrcX > SrcBmp->Width - SrcWidth ||
+        (ULONG)SrcY > SrcBmp->Height - SrcHeight)
+    {
+        return FALSE;
+    }
+
+    VEAGDI_SURFACE SrcView;
+    GdipInitBitmapSourceSurface(SrcBmp, &SrcView);
+
+    PGDI_SURFACE_VIEW_BATCH Batch = NULL;
+    ULONG ViewCount = GdipAcquireSurfaceViews(Dc, &Batch);
+    if (ViewCount == 0)
+    {
+        return (Dc->hWnd != NULL);
+    }
+
+    _VEA_TRY
+    {
+        for (ULONG i = 0; i < ViewCount; i++)
+        {
+            PVEAGDI_SURFACE View = &Batch->Views[i];
+            LONGLONG ViewX = (LONGLONG)Dc->OriginX + DstX - Batch->OriginsX[i];
+            LONGLONG ViewY = (LONGLONG)Dc->OriginY + DstY - Batch->OriginsY[i];
+
+            if (ViewX >= (LONGLONG)View->Width || ViewY >= (LONGLONG)View->Height ||
+                ViewX + (LONGLONG)DstWidth <= 0 || ViewY + (LONGLONG)DstHeight <= 0)
+            {
+                continue;
+            }
+
+            LONG ClipL = (ViewX < 0) ? 0 : (LONG)ViewX;
+            LONG ClipT = (ViewY < 0) ? 0 : (LONG)ViewY;
+            LONG ClipR = (ViewX + (LONGLONG)DstWidth  > (LONGLONG)View->Width)
+                         ? (LONG)View->Width  : (LONG)(ViewX + (LONGLONG)DstWidth);
+            LONG ClipB = (ViewY + (LONGLONG)DstHeight > (LONGLONG)View->Height)
+                         ? (LONG)View->Height : (LONG)(ViewY + (LONGLONG)DstHeight);
+
+            for (LONG dy = ClipT; dy < ClipB; dy++)
+            {
+                ULONG RelY = (ULONG)((LONGLONG)dy - ViewY);
+                ULONG Sy   = (ULONG)SrcY + (RelY * SrcHeight) / DstHeight;
+                PULONG SrcRow = (PULONG)((PUCHAR)SrcView.Scan0 + (SIZE_T)Sy * SrcView.Pitch);
+                PULONG DstRow = (PULONG)((PUCHAR)View->Scan0 + (SIZE_T)dy * View->Pitch);
+
+                for (LONG dx = ClipL; dx < ClipR; dx++)
+                {
+                    ULONG RelX = (ULONG)((LONGLONG)dx - ViewX);
+                    ULONG Sx   = (ULONG)SrcX + (RelX * SrcWidth) / DstWidth;
+                    DstRow[dx] = SrcRow[Sx];
+                }
+            }
+
+            GdiAccumulateDirtyRect(
+                Dc,
+                Batch->OriginsX[i] + ClipL,
+                Batch->OriginsY[i] + ClipT,
+                Batch->OriginsX[i] + ClipR,
+                Batch->OriginsY[i] + ClipB
+            );
+        }
+    }
+    _VEA_EXCEPT(VEA_EXCEPTION_EXECUTE_HANDLER)
+    {
+        GdipReleaseSurfaceViews(Batch);
+        return FALSE;
+    }
+    _VEA_END
+
+    GdipReleaseSurfaceViews(Batch);
+    return TRUE;
+}
+
+HDC
+VEAPI
+VeaGdiCreateCompatibleDC(
+    IN HDC hdc
+)
+{
+    UNREFERENCED_PARAMETER(hdc);
+
+    HBITMAP hDefaultBmp = GdipGetDefaultStockBitmap();
+    if (!hDefaultBmp)
+    {
+        return NULL;
+    }
+
+    PGDI_DC_OBJECT MemDc = GdipAllocateDc();
+    if (!MemDc)
+    {
+        return NULL;
+    }
+
+    MemDc->IsMemoryDc = TRUE;
+    MemDc->hBitmap    = hDefaultBmp;
+    MemDc->ClipLeft   = 0;
+    MemDc->ClipTop    = 0;
+    MemDc->ClipRight  = 1;
+    MemDc->ClipBottom = 1;
+
+    return MemDc->hDC;
 }
 
 /* EOF */

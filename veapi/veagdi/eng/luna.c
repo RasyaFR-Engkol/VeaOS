@@ -412,7 +412,7 @@ WndGetCornerBackdropColor(
         if (BelowHasFrame && ScreenY < BelowWnd->Y + WND_TITLEBAR_HEIGHT)
         {
             BOOLEAN BelowActive = (GpActiveDesktop != NULL &&
-                                   GpActiveDesktop->ForegroundWindow == BelowWnd);
+                                   GpActiveDesktop->ForegroundWindow == BelowWnd->hWnd);
             Color = BelowActive ? 0xFF3A78E8 : 0xFF82A0CE;
         }
         else if (BelowHasFrame &&
@@ -421,7 +421,7 @@ WndGetCornerBackdropColor(
                   ScreenY >= BelowWnd->Y + (LONG)BelowWnd->Height - WND_BORDER_WIDTH))
         {
             BOOLEAN BelowActive = (GpActiveDesktop != NULL &&
-                                   GpActiveDesktop->ForegroundWindow == BelowWnd);
+                                   GpActiveDesktop->ForegroundWindow == BelowWnd->hWnd);
             Color = BelowActive ? 0xFF245EDC : 0xFF7B99C9;
         }
         else if (BelowWnd->hbrBackground != NULL)
@@ -682,7 +682,7 @@ WndRedrawCaptionButtons(
     }
 
     BOOLEAN IsActive = (GpActiveDesktop == NULL ||
-                        GpActiveDesktop->ForegroundWindow == Wnd);
+                        GpActiveDesktop->ForegroundWindow == Wnd->hWnd);
 
     EngHidePointer();
     WndDrawCaptionButtons(Target, Wnd, FrameVis, FrameVisCount, Wnd->X, Wnd->Y, Wnd->Width, IsActive);
@@ -763,7 +763,7 @@ WndRedrawTitleBar(
     }
 
     BOOLEAN IsActive = (GpActiveDesktop == NULL ||
-                        GpActiveDesktop->ForegroundWindow == Wnd);
+                        GpActiveDesktop->ForegroundWindow == Wnd->hWnd);
 
     EngHidePointer();
     WndDrawLunaTitleBar(Target, Wnd, FrameVis, FrameVisCount, SnapX, SnapY, SnapW, IsActive);

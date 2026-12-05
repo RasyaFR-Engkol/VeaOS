@@ -702,7 +702,7 @@ VeaUserBeginPaint(
         if (WndHasFrame(Wnd))
         {
             BOOLEAN IsActive = (GpActiveDesktop == NULL ||
-                        GpActiveDesktop->ForegroundWindow == Wnd);
+                        GpActiveDesktop->ForegroundWindow == Wnd->hWnd);
             WndDrawLunaWindowFrame(Target, Wnd, FrameVis, FrameVisCount, SnapX, SnapY, SnapW, SnapH, IsActive);
         }
 
@@ -911,6 +911,7 @@ VeaUserEndPaint(
                     PresentVis,
                     MAX_VISIBLE_CLIP_RECTS
                 );
+                
 
                 WndRefreshShadowsOverRect(Wnd, &PresentBounds);
 
@@ -925,25 +926,6 @@ VeaUserEndPaint(
                 }
 
                 GdipFreeClipRects(PresentVis);
-            }
-
-            ULONG PresentCount = WndComputeVisibleRects(
-                Wnd,
-                &PresentBounds,
-                PresentVis,
-                MAX_VISIBLE_CLIP_RECTS
-            );
-
-            WndRefreshShadowsOverRect(Wnd, &PresentBounds);
-            
-            for (ULONG i = 0; i < PresentCount; i++)
-            {
-                EngPresentRect(
-                    PresentVis[i].left,
-                    PresentVis[i].top,
-                    (ULONG)(PresentVis[i].right - PresentVis[i].left),
-                    (ULONG)(PresentVis[i].bottom - PresentVis[i].top)
-                );
             }
         }
         WndDereference(Wnd);

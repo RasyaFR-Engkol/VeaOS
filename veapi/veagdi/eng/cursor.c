@@ -15,10 +15,16 @@
 - REVISION   : Creating file cursor.c
 - --------------------------------------------------------------------- */
 
+/* VARIABLE ***************************************************************/
+
 GDI_CURSOR_STATE gCursor = { .ShowCount = 0 };
 KSPIN_LOCK       gCursorLock;
 BOOLEAN          gCursorLockInit = FALSE;
 ULONG            gCursorStagingBuf[MAX_CURSOR_SIZE * MAX_CURSOR_SIZE];
+HCURSOR          gDefaultArrowCursor  = NULL;
+HCURSOR          gCurrentCursorHandle = NULL;
+
+/* PRIVATE ****************************************************************/
 
 static VOID
 CurEnsureLock(VOID)
@@ -31,15 +37,21 @@ CurEnsureLock(VOID)
 }
 
 static VOID
-CurPresentClippedRect(
-    IN LONG L,
-    IN LONG T,
-    IN LONG R,
-    IN LONG B
+CurPresentPdevClippedRect(
+    IN PGDI_PDEV pPdev,
+    IN LONG      L,
+    IN LONG      T,
+    IN LONG      R,
+    IN LONG      B
 )
 {
-    LONG ScrW = (LONG)GpPrimaryDisplay.PrimarySurface.Width;
-    LONG ScrH = (LONG)GpPrimaryDisplay.PrimarySurface.Height;
+    if (!pPdev || !(pPdev->Flags & PDEV_ENABLED))
+    {
+        return;
+    }
+
+    LONG ScrW = (LONG)pPdev->PrimarySurface.Width;
+    LONG ScrH = (LONG)pPdev->PrimarySurface.Height;
 
     if (ScrW <= 0 || ScrH <= 0)
     {
@@ -53,98 +65,48 @@ CurPresentClippedRect(
 
     if (L < R && T < B)
     {
-        EngPresentRect(L, T, (ULONG)(R - L), (ULONG)(B - T));
+        EngPresentPdevRect(pPdev, L, T, (ULONG)(R - L), (ULONG)(B - T));
     }
 }
 
-VOID
-VEAPI
-CurCompositeToPrimaryRect(
-    IN LONG  ClipX,
-    IN LONG  ClipY,
-    IN ULONG ClipW,
-    IN ULONG ClipH
+static
+PCUR_OBJECT
+CurLookupHandle(
+    IN HCURSOR hCursor
 )
 {
-    PVEAGDI_SURFACE Primary = &GpPrimaryDisplay.PrimarySurface;
-    KIRQL OldIrql;
-
-    if (!Primary->Scan0 || ClipW == 0 || ClipH == 0)
+    if (!hCursor)
     {
-        return;
+        return NULL;
     }
 
-    CurEnsureLock();
-    KsAcquireSpinLock(&gCursorLock, &OldIrql);
-
-    if (!gCursor.HasShape || gCursor.ShowCount < 0)
+    PCUR_OBJECT Cur = (PCUR_OBJECT)VpLookupHandle(
+        (HANDLE)hCursor,
+        VEA_TYPE_CURSOR,
+        FALSE
+    );
+    if (!Cur || Cur->Magic != CUR_OBJECT_MAGIC)
     {
-        KsReleaseSpinLock(&gCursorLock, OldIrql);
-        return;
+        return NULL;
     }
 
-    LONG CurL = GpPrimaryDisplay.CursorX - gCursor.HotX;
-    LONG CurT = GpPrimaryDisplay.CursorY - gCursor.HotY;
-    LONG CurR = CurL + (LONG)gCursor.Width;
-    LONG CurB = CurT + (LONG)gCursor.Height;
-    LONG InterL = (CurL > ClipX) ? CurL : ClipX;
-    LONG InterT = (CurT > ClipY) ? CurT : ClipY;
-    LONG InterR = (CurR < ClipX + (LONG)ClipW) ? CurR : (ClipX + (LONG)ClipW);
-    LONG InterB = (CurB < ClipY + (LONG)ClipH) ? CurB : (ClipY + (LONG)ClipH);
-    LONG ScrW = (LONG)Primary->Width;
-    LONG ScrH = (LONG)Primary->Height;
-
-    if (InterL < 0)    InterL = 0;
-    if (InterT < 0)    InterT = 0;
-    if (InterR > ScrW) InterR = ScrW;
-    if (InterB > ScrH) InterB = ScrH;
-
-    if (InterL < InterR && InterT < InterB)
-    {
-        for (LONG Py = InterT; Py < InterB; Py++)
-        {
-            ULONG Row = (ULONG)(Py - CurT);
-            PULONG DstRow = (PULONG)((PUCHAR)Primary->Scan0 + (SIZE_T)Py * Primary->Pitch);
-
-            for (LONG Px = InterL; Px < InterR; Px++)
-            {
-                ULONG Col      = (ULONG)(Px - CurL);
-                ULONG SrcPixel = gCursor.Pixels[Row * gCursor.Width + Col];
-                UCHAR Alpha    = (UCHAR)(SrcPixel >> 24);
-
-                if (Alpha == 0) continue;
-
-                if (Alpha == 255)
-                {
-                    DstRow[Px] = SrcPixel;
-                }
-                else
-                {
-                    ULONG DstPx = DstRow[Px];
-                    ULONG InvA  = 255 - Alpha;
-                    ULONG OutR  = (((SrcPixel >> 16) & 0xFF) * Alpha + ((DstPx >> 16) & 0xFF) * InvA + 127) / 255;
-                    ULONG OutG  = (((SrcPixel >> 8)  & 0xFF) * Alpha + ((DstPx >> 8)  & 0xFF) * InvA + 127) / 255;
-                    ULONG OutB  = ((SrcPixel         & 0xFF) * Alpha + (DstPx         & 0xFF) * InvA + 127) / 255;
-                    DstRow[Px]  = 0xFF000000 | (OutR << 16) | (OutG << 8) | OutB;
-                }
-            }
-        }
-    }
-
-    KsReleaseSpinLock(&gCursorLock, OldIrql);
+    return Cur;
 }
 
+
 static VOID
-CurHideInternal(VOID)
+CurHidePdevInternal(
+    IN PGDI_PDEV pPdev
+)
 {
     /* Kalau BackBuffer aktif, kursor tidak pernah digambar ke BackBuffer */
-    if (GpPrimaryDisplay.BackBuffer != NULL)
+    if (!pPdev || pPdev->BackBuffer != NULL)
     {
         gCursor.DrawnOnScreen = FALSE;
         return;
     }
 
-    PVEAGDI_SURFACE Primary = &GpPrimaryDisplay.PrimarySurface;
+    PVEAGDI_SURFACE Primary = &pPdev->PrimarySurface;
     if (!gCursor.DrawnOnScreen || !Primary->Scan0)
     {
         return;
@@ -179,15 +141,17 @@ CurHideInternal(VOID)
 }
 
 static VOID
-CurShowInternal(VOID)
+CurShowPdevInternal(
+    IN PGDI_PDEV pPdev
+)
 {
-    /* Kalau BackBuffer aktif, kursor di-composite lewat EngPresentRect() */
-    if (GpPrimaryDisplay.BackBuffer != NULL)
+    /* Kalau BackBuffer aktif, kursor di-composite lewat EngPresentPdevRect() */
+    if (!pPdev || pPdev->BackBuffer != NULL)
     {
         return;
     }
 
-    PVEAGDI_SURFACE Primary = &GpPrimaryDisplay.PrimarySurface;
+    PVEAGDI_SURFACE Primary = &pPdev->PrimarySurface;
     if (gCursor.DrawnOnScreen || !gCursor.HasShape || gCursor.ShowCount < 0 || !Primary->Scan0)
     {
         return;
@@ -195,8 +159,8 @@ CurShowInternal(VOID)
 
     LONG ScrW   = (LONG)Primary->Width;
     LONG ScrH   = (LONG)Primary->Height;
-    LONG StartX = GpPrimaryDisplay.CursorX - gCursor.HotX;
-    LONG StartY = GpPrimaryDisplay.CursorY - gCursor.HotY;
+    LONG StartX = pPdev->CursorX - gCursor.HotX;
+    LONG StartY = pPdev->CursorY - gCursor.HotY;
 
     for (ULONG Row = 0; Row < gCursor.Height; Row++)
     {
@@ -235,73 +199,458 @@ CurShowInternal(VOID)
         }
     }
 
-    gCursor.DrawnX        = GpPrimaryDisplay.CursorX;
-    gCursor.DrawnY        = GpPrimaryDisplay.CursorY;
+    gCursor.DrawnX        = pPdev->CursorX;
+    gCursor.DrawnY        = pPdev->CursorY;
     gCursor.DrawnOnScreen = TRUE;
+}
+
+/* PUBLIC *****************************************************************/
+
+HCURSOR
+VEAPI
+VeaUserCreateCursor(
+    IN ULONG        Width,
+    IN ULONG        Height,
+    IN LONG         HotX,
+    IN LONG         HotY,
+    IN ULONG        Flags,
+    IN CONST ULONG *PixelsARGB
+)
+{
+    BOOLEAN IsUser   = (KeGetPreviousMode() == UserMode);
+    BOOLEAN IsSystem = ((Flags & CUR_FLAG_SYSTEM) != 0);
+
+    if (!PixelsARGB || Width == 0 || Height == 0 ||
+        Width > MAX_CURSOR_SIZE || Height > MAX_CURSOR_SIZE)
+    {
+        return NULL;
+    }
+
+    if (IsSystem && gDefaultArrowCursor != NULL)
+    {
+        return gDefaultArrowCursor;
+    }
+
+    SIZE_T PixelBytes = (SIZE_T)(Width * Height * sizeof(ULONG));
+    SIZE_T AllocSize  = FIELD_OFFSET(CUR_OBJECT, Pixels) + PixelBytes;
+
+    PCUR_OBJECT Cur = (PCUR_OBJECT)WND_POOL_ALLOC(AllocSize);
+    if (!Cur)
+    {
+        return NULL;
+    }
+
+    RtlZeroMemory(Cur, FIELD_OFFSET(CUR_OBJECT, Pixels));
+
+    if (IsUser)
+    {
+        ULONG_PTR Start = (ULONG_PTR)PixelsARGB;
+        ULONG_PTR End   = Start + PixelBytes;
+        if (Start >= (ULONG_PTR)MM_HIGHEST_USER_ADDRESS ||
+            End < Start ||
+            End >= (ULONG_PTR)MM_HIGHEST_USER_ADDRESS)
+        {
+            WND_POOL_FREE(Cur);
+            return NULL;
+        }
+
+        _VEA_TRY
+        {
+            RtlCopyMemory(Cur->Pixels, (PVOID)PixelsARGB, PixelBytes);
+        }
+        _VEA_EXCEPT(VEA_EXCEPTION_EXECUTE_HANDLER)
+        {
+            WND_POOL_FREE(Cur);
+            return NULL;
+        }
+        _VEA_END
+    }
+    else
+    {
+        RtlCopyMemory(Cur->Pixels, (PVOID)PixelsARGB, PixelBytes);
+    }
+
+    ULONG HandleFlags = VEA_HENTRY_PUBLIC;
+    if (IsSystem)
+    {
+        HandleFlags |= VEA_HENTRY_STOCK;
+    }
+
+    HCURSOR hCursor = (HCURSOR)VpCreateHandle(
+        Cur,
+        VEA_TYPE_CURSOR,
+        HandleFlags
+    );
+    if (!hCursor)
+    {
+        WND_POOL_FREE(Cur);
+        return NULL;
+    }
+
+    Cur->Magic        = CUR_OBJECT_MAGIC;
+    Cur->SystemCursor = IsSystem;
+    Cur->IsIcon       = ((Flags & CUR_FLAG_ICON) != 0);
+    Cur->Width        = Width;
+    Cur->Height       = Height;
+    Cur->HotX         = HotX;
+    Cur->HotY         = HotY;
+    Cur->OwnerProcess = IsSystem ? NULL : (PEPROCESS)PtGetCurrentProcess();
+
+    if (IsSystem && gDefaultArrowCursor == NULL)
+    {
+        gDefaultArrowCursor = hCursor;
+    }
+
+    return hCursor;
+}
+
+HCURSOR
+VEAPI
+VeaUserSetCursor(
+    IN HCURSOR hCursor
+)
+{
+    PGDI_PDEV pPdev = gPrimaryPdev;
+    KIRQL OldIrql;
+    HCURSOR PrevCursor;
+    LONG OldLeft = 0, OldTop = 0, NewLeft = 0, NewTop = 0;
+    ULONG OldW = 0, OldH = 0, NewW = 0, NewH = 0;
+    BOOLEAN NeedPresent = FALSE;
+
+    CurEnsureLock();
+
+    if (hCursor == NULL)
+    {
+        KsAcquireSpinLock(&gCursorLock, &OldIrql);
+        PrevCursor = gCurrentCursorHandle;
+        if (gCurrentCursorHandle != NULL)
+        {
+            gCursor.ShowCount--;
+            if (gCursor.ShowCount == -1 && pPdev)
+            {
+                OldLeft = pPdev->CursorX - gCursor.HotX;
+                OldTop  = pPdev->CursorY - gCursor.HotY;
+                OldW    = gCursor.Width;
+                OldH    = gCursor.Height;
+                CurHidePdevInternal(pPdev);
+                NeedPresent = TRUE;
+            }
+            gCurrentCursorHandle = NULL;
+        }
+        KsReleaseSpinLock(&gCursorLock, OldIrql);
+
+        if (NeedPresent && pPdev && pPdev->BackBuffer != NULL && OldW > 0 && OldH > 0)
+        {
+            CurPresentPdevClippedRect(pPdev, OldLeft, OldTop,
+                                      OldLeft + (LONG)OldW, OldTop + (LONG)OldH);
+        }
+
+        return PrevCursor;
+    }
+
+    PCUR_OBJECT Cur = CurLookupHandle(hCursor);
+    if (!Cur)
+    {
+        return gCurrentCursorHandle;
+    }
+
+    KsAcquireSpinLock(&gCursorLock, &OldIrql);
+    PrevCursor = gCurrentCursorHandle;
+
+    if (gCurrentCursorHandle != hCursor)
+    {
+        OldLeft = gCursor.DrawnX - gCursor.HotX;
+        OldTop  = gCursor.DrawnY - gCursor.HotY;
+        OldW    = gCursor.Width;
+        OldH    = gCursor.Height;
+
+        if (pPdev)
+        {
+            CurHidePdevInternal(pPdev);
+        }
+
+        gCursor.Width    = Cur->Width;
+        gCursor.Height   = Cur->Height;
+        gCursor.HotX     = Cur->HotX;
+        gCursor.HotY     = Cur->HotY;
+        RtlCopyMemory(gCursor.Pixels, Cur->Pixels,
+                      (SIZE_T)(Cur->Width * Cur->Height * sizeof(ULONG)));
+        gCursor.HasShape = TRUE;
+
+        if (PrevCursor == NULL)
+        {
+            gCursor.ShowCount++;
+        }
+
+        if (pPdev)
+        {
+            gCursor.DrawnX = pPdev->CursorX;
+            gCursor.DrawnY = pPdev->CursorY;
+            NewLeft        = gCursor.DrawnX - Cur->HotX;
+            NewTop         = gCursor.DrawnY - Cur->HotY;
+            NewW           = Cur->Width;
+            NewH           = Cur->Height;
+            CurShowPdevInternal(pPdev);
+            NeedPresent    = TRUE;
+        }
+
+        gCurrentCursorHandle = hCursor;
+    }
+
+    KsReleaseSpinLock(&gCursorLock, OldIrql);
+
+    if (NeedPresent && pPdev && pPdev->BackBuffer != NULL)
+    {
+        if (OldW > 0 && OldH > 0)
+        {
+            CurPresentPdevClippedRect(pPdev, OldLeft, OldTop,
+                                      OldLeft + (LONG)OldW, OldTop + (LONG)OldH);
+        }
+        if (NewW > 0 && NewH > 0)
+        {
+            CurPresentPdevClippedRect(pPdev, NewLeft, NewTop,
+                                      NewLeft + (LONG)NewW, NewTop + (LONG)NewH);
+        }
+    }
+
+    return PrevCursor;
+}
+
+HCURSOR
+VEAPI
+VeaUserGetCursor(VOID)
+{
+    return gCurrentCursorHandle ? gCurrentCursorHandle : gDefaultArrowCursor;
+}
+
+BOOLEAN
+VEAPI
+VeaUserDestroyCursor(
+    IN HCURSOR hCursor
+)
+{
+    if (!hCursor || VEA_HANDLE_IS_STOCK(hCursor))
+    {
+        return FALSE;
+    }
+
+    PCUR_OBJECT Cursor = CurLookupHandle(hCursor);
+    if (!Cursor || Cursor->SystemCursor)
+    {
+        return FALSE;
+    }
+
+    if (Cursor->OwnerProcess != (PEPROCESS)PtGetCurrentProcess())
+    {
+        return FALSE;
+    }
+
+    if (gCurrentCursorHandle == hCursor)
+    {
+        VeaUserSetCursor(gDefaultArrowCursor);
+    }
+
+    if (!VpDestroyHandle((HANDLE)hCursor, VEA_TYPE_CURSOR, FALSE))
+    {
+        return FALSE;
+    }
+
+    Cursor->Magic = 0;
+    WND_POOL_FREE(Cursor);
+    return TRUE;
+}
+
+VOID
+VEAPI
+CurCompositeToPdevRect(
+    IN PGDI_PDEV pPdev,
+    IN LONG      ClipX,
+    IN LONG      ClipY,
+    IN ULONG     ClipW,
+    IN ULONG     ClipH
+)
+{
+    if (!pPdev || !(pPdev->Flags & PDEV_ENABLED) || ClipW == 0 || ClipH == 0)
+    {
+        return;
+    }
+
+    PVEAGDI_SURFACE Primary = &pPdev->PrimarySurface;
+    KIRQL OldIrql;
+
+    if (!Primary->Scan0)
+    {
+        return;
+    }
+
+    CurEnsureLock();
+    KsAcquireSpinLock(&gCursorLock, &OldIrql);
+
+    if (!gCursor.HasShape || gCursor.ShowCount < 0)
+    {
+        KsReleaseSpinLock(&gCursorLock, OldIrql);
+        return;
+    }
+
+    LONG CurL = pPdev->CursorX - gCursor.HotX;
+    LONG CurT = pPdev->CursorY - gCursor.HotY;
+    LONG CurR = CurL + (LONG)gCursor.Width;
+    LONG CurB = CurT + (LONG)gCursor.Height;
+
+    LONG InterL = (CurL > ClipX) ? CurL : ClipX;
+    LONG InterT = (CurT > ClipY) ? CurT : ClipY;
+    LONG InterR = (CurR < ClipX + (LONG)ClipW) ? CurR : (ClipX + (LONG)ClipW);
+    LONG InterB = (CurB < ClipY + (LONG)ClipH) ? CurB : (ClipY + (LONG)ClipH);
+
+    LONG ScrW = (LONG)Primary->Width;
+    LONG ScrH = (LONG)Primary->Height;
+
+    if (InterL < 0)    InterL = 0;
+    if (InterT < 0)    InterT = 0;
+    if (InterR > ScrW) InterR = ScrW;
+    if (InterB > ScrH) InterB = ScrH;
+
+    if (InterL < InterR && InterT < InterB)
+    {
+        for (LONG Py = InterT; Py < InterB; Py++)
+        {
+            ULONG Row     = (ULONG)(Py - CurT);
+            PULONG DstRow = (PULONG)((PUCHAR)Primary->Scan0 + (SIZE_T)Py * Primary->Pitch);
+
+            for (LONG Px = InterL; Px < InterR; Px++)
+            {
+                ULONG Col      = (ULONG)(Px - CurL);
+                ULONG SrcPixel = gCursor.Pixels[Row * gCursor.Width + Col];
+                UCHAR Alpha    = (UCHAR)(SrcPixel >> 24);
+
+                if (Alpha == 0) continue;
+
+                if (Alpha == 255)
+                {
+                    DstRow[Px] = SrcPixel;
+                }
+                else
+                {
+                    ULONG DstPx = DstRow[Px];
+                    ULONG InvA  = 255 - Alpha;
+                    ULONG OutR  = (((SrcPixel >> 16) & 0xFF) * Alpha + ((DstPx >> 16) & 0xFF) * InvA + 127) / 255;
+                    ULONG OutG  = (((SrcPixel >> 8)  & 0xFF) * Alpha + ((DstPx >> 8)  & 0xFF) * InvA + 127) / 255;
+                    ULONG OutB  = ((SrcPixel         & 0xFF) * Alpha + (DstPx         & 0xFF) * InvA + 127) / 255;
+                    DstRow[Px]  = 0xFF000000 | (OutR << 16) | (OutG << 8) | OutB;
+                }
+            }
+        }
+    }
+
+    KsReleaseSpinLock(&gCursorLock, OldIrql);
+}
+
+VOID
+VEAPI
+CurCompositeToPrimaryRect(
+    IN LONG  ClipX,
+    IN LONG  ClipY,
+    IN ULONG ClipW,
+    IN ULONG ClipH
+)
+{
+    CurCompositeToPdevRect(gPrimaryPdev, ClipX, ClipY, ClipW, ClipH);
+}
+
+VOID
+VEAPI
+EngHidePdevPointer(
+    IN PGDI_PDEV pPdev
+)
+{
+    if (!pPdev || pPdev->BackBuffer != NULL)
+    {
+        return;
+    }
+
+    KIRQL OldIrql;
+    CurEnsureLock();
+    KsAcquireSpinLock(&gCursorLock, &OldIrql);
+    CurHidePdevInternal(pPdev);
+    KsReleaseSpinLock(&gCursorLock, OldIrql);
+}
+
+VOID
+VEAPI
+EngShowPdevPointer(
+    IN PGDI_PDEV pPdev
+)
+{
+    if (!pPdev || pPdev->BackBuffer != NULL)
+    {
+        return;
+    }
+
+    KIRQL OldIrql;
+    CurEnsureLock();
+    KsAcquireSpinLock(&gCursorLock, &OldIrql);
+    CurShowPdevInternal(pPdev);
+    KsReleaseSpinLock(&gCursorLock, OldIrql);
 }
 
 VOID
 VEAPI
 EngHidePointer(VOID)
 {
-    if (GpPrimaryDisplay.BackBuffer != NULL)
-    {
-        return;
-    }
-
-    KIRQL OldIrql;
-    CurEnsureLock();
-    KsAcquireSpinLock(&gCursorLock, &OldIrql);
-    CurHideInternal();
-    KsReleaseSpinLock(&gCursorLock, OldIrql);
+    EngHidePdevPointer(gPrimaryPdev);
 }
 
 VOID
 VEAPI
 EngShowPointer(VOID)
 {
-    if (GpPrimaryDisplay.BackBuffer != NULL)
+    EngShowPdevPointer(gPrimaryPdev);
+}
+
+VOID
+VEAPI
+EngMovePdevPointer(
+    IN PGDI_PDEV pPdev,
+    IN LONG      NewX,
+    IN LONG      NewY
+)
+{
+    if (!pPdev || !(pPdev->Flags & PDEV_ENABLED))
     {
         return;
     }
 
     KIRQL OldIrql;
-    CurEnsureLock();
-    KsAcquireSpinLock(&gCursorLock, &OldIrql);
-    CurShowInternal();
-    KsReleaseSpinLock(&gCursorLock, OldIrql);
-}
-
-VOID
-VEAPI
-EngMovePointer(
-    IN LONG NewX,
-    IN LONG NewY
-)
-{
-    KIRQL OldIrql;
     LONG OldLeft, OldTop, NewLeft, NewTop;
     ULONG CurW, CurH;
-    LONG ScrW = (LONG)GpPrimaryDisplay.PrimarySurface.Width;
-    LONG ScrH = (LONG)GpPrimaryDisplay.PrimarySurface.Height;
+    LONG ScrW = (LONG)pPdev->PrimarySurface.Width;
+    LONG ScrH = (LONG)pPdev->PrimarySurface.Height;
 
     if (NewX < 0) NewX = 0;
     if (NewY < 0) NewY = 0;
     if (ScrW > 0 && NewX >= ScrW) NewX = ScrW - 1;
     if (ScrH > 0 && NewY >= ScrH) NewY = ScrH - 1;
 
-    gCursorX = NewX;
-    gCursorY = NewY;
+    if (pPdev == gPrimaryPdev)
+    {
+        gCursorX = NewX;
+        gCursorY = NewY;
+    }
+
+    if (pPdev->pfn.DrvMovePointer)
+    {
+        pPdev->pfn.DrvMovePointer(pPdev->dhpdev, NewX, NewY);
+    }
 
     CurEnsureLock();
     KsAcquireSpinLock(&gCursorLock, &OldIrql);
 
-    if (GpPrimaryDisplay.BackBuffer == NULL)
+    if (pPdev->BackBuffer == NULL)
     {
-        CurHideInternal();
-        GpPrimaryDisplay.CursorX = NewX;
-        GpPrimaryDisplay.CursorY = NewY;
-        CurShowInternal();
+        CurHidePdevInternal(pPdev);
+        pPdev->CursorX = NewX;
+        pPdev->CursorY = NewY;
+        CurShowPdevInternal(pPdev);
         KsReleaseSpinLock(&gCursorLock, OldIrql);
         return;
     }
@@ -309,10 +658,10 @@ EngMovePointer(
     OldLeft = gCursor.DrawnX - gCursor.HotX;
     OldTop  = gCursor.DrawnY - gCursor.HotY;
 
-    GpPrimaryDisplay.CursorX = NewX;
-    GpPrimaryDisplay.CursorY = NewY;
-    gCursor.DrawnX           = NewX;
-    gCursor.DrawnY           = NewY;
+    pPdev->CursorX = NewX;
+    pPdev->CursorY = NewY;
+    gCursor.DrawnX = NewX;
+    gCursor.DrawnY = NewY;
 
     NewLeft = NewX - gCursor.HotX;
     NewTop  = NewY - gCursor.HotY;
@@ -338,13 +687,23 @@ EngMovePointer(
         LONG UnionT = (OldTop   < NewTop)   ? OldTop   : NewTop;
         LONG UnionR = (OldRight > NewRight) ? OldRight : NewRight;
         LONG UnionB = (OldBot   > NewBot)   ? OldBot   : NewBot;
-        CurPresentClippedRect(UnionL, UnionT, UnionR, UnionB);
+        CurPresentPdevClippedRect(pPdev, UnionL, UnionT, UnionR, UnionB);
     }
     else
     {
-        CurPresentClippedRect(OldLeft, OldTop, OldRight, OldBot);
-        CurPresentClippedRect(NewLeft, NewTop, NewRight, NewBot);
+        CurPresentPdevClippedRect(pPdev, OldLeft, OldTop, OldRight, OldBot);
+        CurPresentPdevClippedRect(pPdev, NewLeft, NewTop, NewRight, NewBot);
     }
+}
+
+VOID
+VEAPI
+EngMovePointer(
+    IN LONG NewX,
+    IN LONG NewY
+)
+{
+    EngMovePdevPointer(gPrimaryPdev, NewX, NewY);
 }
 
 BOOLEAN
@@ -357,13 +716,19 @@ VeaUserSetCursorShape(
     IN CONST ULONG *PixelsARGB
 )
 {
-    BOOLEAN IsUser = (KeGetPreviousMode() == UserMode);
+    PGDI_PDEV pPdev = gPrimaryPdev;
+    BOOLEAN IsUser  = (KeGetPreviousMode() == UserMode);
     KIRQL OldIrql;
     LONG OldLeft, OldTop, NewLeft, NewTop;
     ULONG OldW, OldH;
 
     DPRINT("[VEAPI/CUR] VeaUserSetCursorShape: %lux%lu Hot=(%ld,%ld)\n",
            Width, Height, HotX, HotY);
+
+    if (!pPdev || !(pPdev->Flags & PDEV_ENABLED))
+    {
+        return FALSE;
+    }
 
     if (!PixelsARGB || Width == 0 || Height == 0 ||
         Width > MAX_CURSOR_SIZE || Height > MAX_CURSOR_SIZE)
@@ -404,28 +769,28 @@ VeaUserSetCursorShape(
     OldW    = gCursor.Width;
     OldH    = gCursor.Height;
 
-    CurHideInternal();
+    CurHidePdevInternal(pPdev);
     gCursor.Width    = Width;
     gCursor.Height   = Height;
     gCursor.HotX     = HotX;
     gCursor.HotY     = HotY;
     RtlCopyMemory(gCursor.Pixels, gCursorStagingBuf, ByteLen);
     gCursor.HasShape = TRUE;
-    gCursor.DrawnX   = GpPrimaryDisplay.CursorX;
-    gCursor.DrawnY   = GpPrimaryDisplay.CursorY;
+    gCursor.DrawnX   = pPdev->CursorX;
+    gCursor.DrawnY   = pPdev->CursorY;
     NewLeft          = gCursor.DrawnX - HotX;
     NewTop           = gCursor.DrawnY - HotY;
-    CurShowInternal();
+    CurShowPdevInternal(pPdev);
 
     KsReleaseSpinLock(&gCursorLock, OldIrql);
 
-    if (GpPrimaryDisplay.BackBuffer != NULL)
+    if (pPdev->BackBuffer != NULL)
     {
         if (OldW > 0 && OldH > 0)
         {
-            CurPresentClippedRect(OldLeft, OldTop, OldLeft + (LONG)OldW, OldTop + (LONG)OldH);
+            CurPresentPdevClippedRect(pPdev, OldLeft, OldTop, OldLeft + (LONG)OldW, OldTop + (LONG)OldH);
         }
-        CurPresentClippedRect(NewLeft, NewTop, NewLeft + (LONG)Width, NewTop + (LONG)Height);
+        CurPresentPdevClippedRect(pPdev, NewLeft, NewTop, NewLeft + (LONG)Width, NewTop + (LONG)Height);
     }
 
     return TRUE;
@@ -437,9 +802,10 @@ VeaUserShowCursor(
     IN BOOLEAN bShow
 )
 {
+    PGDI_PDEV pPdev = gPrimaryPdev;
     KIRQL OldIrql;
     INT NewCount;
-    LONG CurLeft, CurTop;
+    LONG CurLeft = 0, CurTop = 0;
     ULONG CurW, CurH;
     BOOLEAN NeedPresent = FALSE;
 
@@ -449,32 +815,35 @@ VeaUserShowCursor(
     if (bShow)
     {
         gCursor.ShowCount++;
-        if (gCursor.ShowCount == 0)
+        if (gCursor.ShowCount == 0 && pPdev)
         {
-            CurShowInternal();
+            CurShowPdevInternal(pPdev);
             NeedPresent = TRUE;
         }
     }
     else
     {
         gCursor.ShowCount--;
-        if (gCursor.ShowCount == -1)
+        if (gCursor.ShowCount == -1 && pPdev)
         {
-            CurHideInternal();
+            CurHidePdevInternal(pPdev);
             NeedPresent = TRUE;
         }
     }
 
     NewCount = gCursor.ShowCount;
-    CurLeft  = GpPrimaryDisplay.CursorX - gCursor.HotX;
-    CurTop   = GpPrimaryDisplay.CursorY - gCursor.HotY;
-    CurW     = gCursor.Width;
-    CurH     = gCursor.Height;
+    if (pPdev)
+    {
+        CurLeft = pPdev->CursorX - gCursor.HotX;
+        CurTop  = pPdev->CursorY - gCursor.HotY;
+    }
+    CurW = gCursor.Width;
+    CurH = gCursor.Height;
     KsReleaseSpinLock(&gCursorLock, OldIrql);
 
-    if (NeedPresent && GpPrimaryDisplay.BackBuffer != NULL && CurW > 0 && CurH > 0)
+    if (NeedPresent && pPdev && pPdev->BackBuffer != NULL && CurW > 0 && CurH > 0)
     {
-        CurPresentClippedRect(CurLeft, CurTop, CurLeft + (LONG)CurW, CurTop + (LONG)CurH);
+        CurPresentPdevClippedRect(pPdev, CurLeft, CurTop, CurLeft + (LONG)CurW, CurTop + (LONG)CurH);
     }
 
     return NewCount;
@@ -486,13 +855,17 @@ VeaUserGetCursorPos(
     OUT PPOINT lpPoint
 )
 {
-    BOOLEAN IsUser = (KeGetPreviousMode() == UserMode);
+    PGDI_PDEV pPdev = gPrimaryPdev;
+    BOOLEAN IsUser  = (KeGetPreviousMode() == UserMode);
     POINT Pt;
 
-    if (!lpPoint) return FALSE;
+    if (!lpPoint || !pPdev)
+    {
+        return FALSE;
+    }
 
-    Pt.x = GpPrimaryDisplay.CursorX;
-    Pt.y = GpPrimaryDisplay.CursorY;
+    Pt.x = pPdev->CursorX;
+    Pt.y = pPdev->CursorY;
 
     if (IsUser)
     {
@@ -527,8 +900,14 @@ VeaUserSetCursorPos(
     IN LONG Y
 )
 {
-    LONG ScrW = (LONG)GpPrimaryDisplay.PrimarySurface.Width;
-    LONG ScrH = (LONG)GpPrimaryDisplay.PrimarySurface.Height;
+    PGDI_PDEV pPdev = gPrimaryPdev;
+    if (!pPdev || !(pPdev->Flags & PDEV_ENABLED))
+    {
+        return FALSE;
+    }
+
+    LONG ScrW = (LONG)pPdev->PrimarySurface.Width;
+    LONG ScrH = (LONG)pPdev->PrimarySurface.Height;
 
     if (X < 0) X = 0;
     if (Y < 0) Y = 0;
@@ -537,7 +916,7 @@ VeaUserSetCursorPos(
 
     gCursorX = X;
     gCursorY = Y;
-    EngMovePointer(X, Y);
+    EngMovePdevPointer(pPdev, X, Y);
     return TRUE;
 }
 

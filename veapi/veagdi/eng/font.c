@@ -17,13 +17,14 @@
  * REVISION   : Creating file font.c
  * --------------------------------------------------------------------- */
 
-static FT_Library       gFtLibrary      = NULL;
-static BOOLEAN          gFontReady      = FALSE;
+static FT_Library       gFtLibrary         = NULL;
+static BOOLEAN          gFontReady         = FALSE;
 static LIST_ENTRY       gLoadedFaceList;
 static LIST_ENTRY       gFontObjectList;
 static KSPIN_LOCK       gFontListLock;
 static KMUTEX           gFtEngineMutex;
-static PGDI_FONT_OBJECT gDefaultFontObj = NULL;
+static PGDI_FONT_OBJECT gDefaultFontObj    = NULL;
+static HFONT            gDefaultFontHandle = NULL;
 
 static
 BOOLEAN
@@ -357,19 +358,22 @@ GdipBakeFontObject(
     KsReleaseMutex(&gFtEngineMutex, FALSE);
 }
 
-static
 PGDI_FONT_OBJECT
 GdipValidateFontHandle(
     IN HFONT hFont
 )
 {
-    if (!hFont || MI_IS_USER_ADDRESS((ULONG_PTR)hFont))
+    if (!hFont)
     {
         return NULL;
     }
 
-    PGDI_FONT_OBJECT FontObj = (PGDI_FONT_OBJECT)hFont;
-    if (FontObj->Magic != GDI_FONT_MAGIC || !FontObj->ParentFace)
+    PGDI_FONT_OBJECT FontObj = (PGDI_FONT_OBJECT)VpLookupHandle(
+        (HANDLE)hFont,
+        VEA_TYPE_FONT,
+        TRUE
+    );
+    if (!FontObj || FontObj->Magic != GDI_FONT_MAGIC || !FontObj->ParentFace)
     {
         return NULL;
     }
@@ -501,20 +505,45 @@ GdipCreateFontFromFile(
     if (!TargetFace) return NULL;
 
     PGDI_FONT_OBJECT NewFont = (PGDI_FONT_OBJECT)FONT_POOL_ALLOC(sizeof(GDI_FONT_OBJECT));
-    if (!NewFont) return NULL;
+    if (!NewFont)
+    {
+        KsAcquireSpinLock(&gFontListLock, &OldIrql);
+        if (TargetFace->RefCount > 0) TargetFace->RefCount--;
+        KsReleaseSpinLock(&gFontListLock, OldIrql);
+        return NULL;
+    }
 
     RtlZeroMemory(NewFont, sizeof(GDI_FONT_OBJECT));
     NewFont->Magic       = GDI_FONT_MAGIC;
+    NewFont->RefCount    = 1;
     NewFont->ParentFace  = TargetFace;
     NewFont->PixelHeight = PixelHeight;
 
     GdipBakeFontObject(NewFont);
 
+    HFONT hFont = (HFONT)VpCreateHandle(NewFont, VEA_TYPE_FONT, 0);
+    if (!hFont)
+    {
+        for (ULONG i = 0; i < FONT_CACHE_COUNT; i++)
+        {
+            if (NewFont->Glyphs[i].AlphaBuffer)
+            {
+                FONT_POOL_FREE(NewFont->Glyphs[i].AlphaBuffer);
+            }
+        }
+        FONT_POOL_FREE(NewFont);
+
+        KsAcquireSpinLock(&gFontListLock, &OldIrql);
+        if (TargetFace->RefCount > 0) TargetFace->RefCount--;
+        KsReleaseSpinLock(&gFontListLock, OldIrql);
+        return NULL;
+    }
+
     KsAcquireSpinLock(&gFontListLock, &OldIrql);
     InsertTailList(&gFontObjectList, &NewFont->ListEntry);
     KsReleaseSpinLock(&gFontListLock, OldIrql);
 
-    return (HFONT)NewFont;
+    return hFont;
 }
 
 HFONT
@@ -606,7 +635,6 @@ VeaGdiCreateFont(
     PGDI_LOADED_FACE TargetFace = ExactMatch ? ExactMatch : FamilyMatch;
     if (!TargetFace && gDefaultFontObj)
     {
-        /* Fallback ke default system font jika nama font tidak ditemukan */
         TargetFace = gDefaultFontObj->ParentFace;
     }
 
@@ -623,8 +651,18 @@ VeaGdiCreateFont(
         if (ExistingFont->ParentFace == TargetFace &&
             ExistingFont->PixelHeight == PixelHeight)
         {
+            ExistingFont->RefCount++;
             KsReleaseSpinLock(&gFontListLock, OldIrql);
-            return (HFONT)ExistingFont;
+
+            HFONT hShared = (HFONT)VpCreateHandle(ExistingFont, VEA_TYPE_FONT, 0);
+            if (!hShared)
+            {
+                KsAcquireSpinLock(&gFontListLock, &OldIrql);
+                if (ExistingFont->RefCount > 0) ExistingFont->RefCount--;
+                KsReleaseSpinLock(&gFontListLock, OldIrql);
+                return NULL;
+            }
+            return hShared;
         }
     }
 
@@ -644,33 +682,52 @@ VeaGdiCreateFont(
 
     RtlZeroMemory(NewFont, sizeof(GDI_FONT_OBJECT));
     NewFont->Magic       = GDI_FONT_MAGIC;
+    NewFont->RefCount    = 1;
     NewFont->ParentFace  = TargetFace;
     NewFont->PixelHeight = PixelHeight;
 
     GdipBakeFontObject(NewFont);
 
+    HFONT hNewFont = (HFONT)VpCreateHandle(NewFont, VEA_TYPE_FONT, 0);
+    if (!hNewFont)
+    {
+        for (ULONG i = 0; i < FONT_CACHE_COUNT; i++)
+        {
+            if (NewFont->Glyphs[i].AlphaBuffer)
+            {
+                FONT_POOL_FREE(NewFont->Glyphs[i].AlphaBuffer);
+            }
+        }
+        FONT_POOL_FREE(NewFont);
+
+        KsAcquireSpinLock(&gFontListLock, &OldIrql);
+        if (TargetFace->RefCount > 0) TargetFace->RefCount--;
+        KsReleaseSpinLock(&gFontListLock, OldIrql);
+        return NULL;
+    }
+
     KsAcquireSpinLock(&gFontListLock, &OldIrql);
     InsertTailList(&gFontObjectList, &NewFont->ListEntry);
     KsReleaseSpinLock(&gFontListLock, OldIrql);
 
-    return (HFONT)NewFont;
+    return hNewFont;
 }
 
 HFONT
 VEAPI
 VeaGdiSelectFont(
-    IN HDC hdc,
+    IN HDC   hdc,
     IN HFONT hFont
 )
 {
     PGDI_DC_OBJECT Dc = VeaGdiGetDc(hdc);
     if (!Dc) return NULL;
 
-    HFONT OldFont = Dc->hFont ? Dc->hFont : (HFONT)gDefaultFontObj;
+    HFONT OldFont = Dc->hFont ? Dc->hFont : gDefaultFontHandle;
 
     if (hFont == NULL)
     {
-        Dc->hFont = (HFONT)gDefaultFontObj;
+        Dc->hFont = gDefaultFontHandle;
         return OldFont;
     }
 
@@ -680,7 +737,7 @@ VeaGdiSelectFont(
         return NULL;
     }
 
-    Dc->hFont = (HFONT)ValidFont;
+    Dc->hFont = hFont;
     return OldFont;
 }
 
@@ -693,47 +750,60 @@ VeaGdiDeleteFont(
     KIRQL OldIrql;
     PGDI_FONT_OBJECT FontObj = GdipValidateFontHandle(hFont);
 
-    if (!FontObj || FontObj == gDefaultFontObj)
+    if (!FontObj || FontObj == gDefaultFontObj || VEA_HANDLE_IS_STOCK(hFont))
+    {
+        return FALSE;
+    }
+
+    /* Hapus handle secara atomik lebih dulu untuk mencegah double-free */
+    if (!VpDestroyHandle((HANDLE)hFont, VEA_TYPE_FONT, TRUE))
     {
         return FALSE;
     }
 
     PGDI_LOADED_FACE FaceToFree = NULL;
+    BOOLEAN FreeFontObj = FALSE;
 
     KsAcquireSpinLock(&gFontListLock, &OldIrql);
-    RemoveEntryList(&FontObj->ListEntry);
-    FontObj->Magic = 0;
-
-    PGDI_LOADED_FACE ParentFace = FontObj->ParentFace;
-    if (ParentFace->RefCount > 0)
+    if (FontObj->RefCount > 0)
     {
-        ParentFace->RefCount--;
+        FontObj->RefCount--;
     }
-    if (ParentFace->RefCount == 0)
+    if (FontObj->RefCount == 0)
     {
-        RemoveEntryList(&ParentFace->ListEntry);
-        ParentFace->Magic = 0;
-        FaceToFree = ParentFace;
+        RemoveEntryList(&FontObj->ListEntry);
+        FontObj->Magic = 0;
+        FreeFontObj = TRUE;
+
+        PGDI_LOADED_FACE ParentFace = FontObj->ParentFace;
+        if (ParentFace->RefCount > 0)
+        {
+            ParentFace->RefCount--;
+        }
+        if (ParentFace->RefCount == 0)
+        {
+            RemoveEntryList(&ParentFace->ListEntry);
+            ParentFace->Magic = 0;
+            FaceToFree = ParentFace;
+        }
     }
     KsReleaseSpinLock(&gFontListLock, OldIrql);
 
-    for (ULONG i = 0; i < FONT_CACHE_COUNT; i++)
+    if (FreeFontObj)
     {
-        if (FontObj->Glyphs[i].AlphaBuffer)
+        for (ULONG i = 0; i < FONT_CACHE_COUNT; i++)
         {
-            FONT_POOL_FREE(FontObj->Glyphs[i].AlphaBuffer);
+            if (FontObj->Glyphs[i].AlphaBuffer)
+            {
+                FONT_POOL_FREE(FontObj->Glyphs[i].AlphaBuffer);
+            }
         }
+        FONT_POOL_FREE(FontObj);
     }
-    FONT_POOL_FREE(FontObj);
 
     if (FaceToFree)
     {
-        KsWaitForSingleObject(&gFtEngineMutex);
-        if (FaceToFree->Face) FT_Done_Face(FaceToFree->Face);
-        KsReleaseMutex(&gFtEngineMutex, FALSE);
-
-        if (FaceToFree->FileBuffer) FONT_POOL_FREE(FaceToFree->FileBuffer);
-        FONT_POOL_FREE(FaceToFree);
+        GdipReleaseLoadedFace(FaceToFree);
     }
 
     return TRUE;
@@ -956,22 +1026,35 @@ GdiInitializeFontEngine(VOID)
         return STATUS_OBJECT_NAME_NOT_FOUND;
     }
 
-    /* 2. Bake ukuran default-nya (lpszFace = NULL akan mengambil face pertama yang terdaftar) */
-    HFONT DefaultHandle = VeaGdiCreateFont(
+    /* 2. Bake ukuran default-nya */
+    HFONT TempHandle = VeaGdiCreateFont(
         -(INT)FONT_DEFAULT_PIXEL_SIZE,
         FW_NORMAL,
         FALSE,
         NULL
     );
-    if (!DefaultHandle)
+    if (!TempHandle)
     {
         DPRINT("[VEAPI/FONT] Gagal membuat HFONT default dari '%s'\n", DEFAULT_SYSTEM_FONT_PATH);
         return STATUS_UNSUCCESSFUL;
     }
 
-    gDefaultFontObj = (PGDI_FONT_OBJECT)DefaultHandle;
-    gFontReady = TRUE;
+    gDefaultFontObj = GdipValidateFontHandle(TempHandle);
+    VpDestroyHandle((HANDLE)TempHandle, VEA_TYPE_FONT, FALSE);
 
+    /* Daftarkan ulang sebagai stock + public handle agar tidak bisa dihapus user-mode */
+    gDefaultFontHandle = (HFONT)VpCreateHandle(
+        gDefaultFontObj,
+        VEA_TYPE_FONT,
+        VEA_HENTRY_STOCK | VEA_HENTRY_PUBLIC
+    );
+    if (!gDefaultFontHandle)
+    {
+        DPRINT("[VEAPI/FONT] Gagal membuat stock handle default font\n");
+        return STATUS_INSUFFICIENT_RESOURCES;
+    }
+
+    gFontReady = TRUE;
     UserInvalidateAllWindows();
 
     return STATUS_SUCCESS;
@@ -1198,7 +1281,20 @@ VeaGdiAddFontMemResourceEx(
         return NULL;
     }
 
-    return (HANDLE)NewFace;
+    HANDLE hRes = VpCreateHandle(NewFace, VEA_TYPE_FONTRES, 0);
+    if (!hRes)
+    {
+        KIRQL OldIrql;
+        KsAcquireSpinLock(&gFontListLock, &OldIrql);
+        RemoveEntryList(&NewFace->ListEntry);
+        NewFace->Magic = 0;
+        KsReleaseSpinLock(&gFontListLock, OldIrql);
+
+        GdipReleaseLoadedFace(NewFace);
+        return NULL;
+    }
+
+    return hRes;
 }
 
 BOOLEAN
@@ -1207,33 +1303,32 @@ VeaGdiRemoveFontMemResourceEx(
     IN HANDLE hFontResource
 )
 {
-    if (!hFontResource || MI_IS_USER_ADDRESS((ULONG_PTR)hFontResource))
+    PGDI_LOADED_FACE Target = (PGDI_LOADED_FACE)VpLookupHandle(
+        hFontResource,
+        VEA_TYPE_FONTRES,
+        TRUE
+    );
+    if (!Target || Target->Magic != GDI_FACE_MAGIC || !Target->IsMemoryFont)
     {
         return FALSE;
     }
 
-    PGDI_LOADED_FACE Target = (PGDI_LOADED_FACE)hFontResource;
+    if (!VpDestroyHandle(hFontResource, VEA_TYPE_FONTRES, TRUE))
+    {
+        return FALSE;
+    }
+
     PGDI_LOADED_FACE FaceToFree = NULL;
-    BOOLEAN Found = FALSE;
     KIRQL OldIrql;
 
     KsAcquireSpinLock(&gFontListLock, &OldIrql);
-    for (PLIST_ENTRY Entry = gLoadedFaceList.Flink; Entry != &gLoadedFaceList; Entry = Entry->Flink)
+    Target->Registered = FALSE;
+    if (Target->RefCount > 0) Target->RefCount--;
+    if (Target->RefCount == 0)
     {
-        PGDI_LOADED_FACE Face = CONTAINING_RECORD(Entry, GDI_LOADED_FACE, ListEntry);
-        if (Face == Target && Face->Magic == GDI_FACE_MAGIC && Face->IsMemoryFont)
-        {
-            Found = TRUE;
-            Face->Registered = FALSE;
-            if (Face->RefCount > 0) Face->RefCount--;
-            if (Face->RefCount == 0)
-            {
-                RemoveEntryList(&Face->ListEntry);
-                Face->Magic = 0;
-                FaceToFree = Face;
-            }
-            break;
-        }
+        RemoveEntryList(&Target->ListEntry);
+        Target->Magic = 0;
+        FaceToFree = Target;
     }
     KsReleaseSpinLock(&gFontListLock, OldIrql);
 
@@ -1242,7 +1337,103 @@ VeaGdiRemoveFontMemResourceEx(
         GdipReleaseLoadedFace(FaceToFree);
     }
 
-    return Found;
+    return TRUE;
+}
+
+VOID
+VEAPI
+GdipCleanupFontObject(
+    IN PGDI_FONT_OBJECT FontObj
+)
+{
+    if (!FontObj || FontObj == gDefaultFontObj || FontObj->Magic != GDI_FONT_MAGIC)
+    {
+        return;
+    }
+
+    KIRQL OldIrql;
+    PGDI_LOADED_FACE FaceToFree = NULL;
+    BOOLEAN FreeFontObj = FALSE;
+
+    KsAcquireSpinLock(&gFontListLock, &OldIrql);
+    if (FontObj->RefCount > 0)
+    {
+        FontObj->RefCount--;
+    }
+    if (FontObj->RefCount == 0)
+    {
+        RemoveEntryList(&FontObj->ListEntry);
+        FontObj->Magic = 0;
+        FreeFontObj = TRUE;
+
+        PGDI_LOADED_FACE ParentFace = FontObj->ParentFace;
+        if (ParentFace)
+        {
+            if (ParentFace->RefCount > 0)
+            {
+                ParentFace->RefCount--;
+            }
+            if (ParentFace->RefCount == 0)
+            {
+                RemoveEntryList(&ParentFace->ListEntry);
+                ParentFace->Magic = 0;
+                FaceToFree = ParentFace;
+            }
+        }
+    }
+    KsReleaseSpinLock(&gFontListLock, OldIrql);
+
+    if (FreeFontObj)
+    {
+        for (ULONG i = 0; i < FONT_CACHE_COUNT; i++)
+        {
+            if (FontObj->Glyphs[i].AlphaBuffer)
+            {
+                FONT_POOL_FREE(FontObj->Glyphs[i].AlphaBuffer);
+                FontObj->Glyphs[i].AlphaBuffer = NULL;
+            }
+        }
+        FONT_POOL_FREE(FontObj);
+    }
+
+    if (FaceToFree)
+    {
+        GdipReleaseLoadedFace(FaceToFree);
+    }
+}
+
+VOID
+VEAPI
+GdipCleanupFontResource(
+    IN PGDI_LOADED_FACE FaceObj
+)
+{
+    if (!FaceObj || FaceObj->Magic != GDI_FACE_MAGIC)
+    {
+        return;
+    }
+
+    KIRQL OldIrql;
+    PGDI_LOADED_FACE FaceToFree = NULL;
+
+    KsAcquireSpinLock(&gFontListLock, &OldIrql);
+    FaceObj->Registered = FALSE;
+    if (FaceObj->RefCount > 0)
+    {
+        FaceObj->RefCount--;
+    }
+    if (FaceObj->RefCount == 0)
+    {
+        RemoveEntryList(&FaceObj->ListEntry);
+        FaceObj->Magic = 0;
+        FaceToFree = FaceObj;
+    }
+    KsReleaseSpinLock(&gFontListLock, OldIrql);
+
+    if (FaceToFree)
+    {
+        GdipReleaseLoadedFace(FaceToFree);
+    }
 }
 
 /* EOF */

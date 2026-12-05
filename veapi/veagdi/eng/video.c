@@ -15,8 +15,56 @@
  * REVISION   : Creating file video.c
  * --------------------------------------------------------------------- */
 
-VEAPI_DISPLAY_DEVICE GpPrimaryDisplay; 
+/* VARIABLE ***************************************************************/
+
 BOOLEAN UserSubsystemInitialized = FALSE;
+PGDI_PDEV gPrimaryPdev = NULL;
+LIST_ENTRY gPdevListHead;
+
+VOID
+VEAPI
+EngPresentPdevRect(
+    IN PGDI_PDEV pPdev,
+    IN LONG      X,
+    IN LONG      Y,
+    IN ULONG     Width,
+    IN ULONG     Height
+)
+{
+    if (!pPdev || !(pPdev->Flags & PDEV_ENABLED) || !pPdev->BackBuffer)
+    {
+        return;
+    }
+
+    EngBitBlt32(
+        &pPdev->PrimarySurface,
+        X, Y, Width, Height,
+        pPdev->BackBuffer,
+        X, Y
+    );
+
+    if (pPdev == gPrimaryPdev)
+    {
+        CurCompositeToPdevRect(pPdev, X, Y, Width, Height);
+    }
+
+    if (pPdev->pfn.DrvPresentRect)
+    {
+        pPdev->pfn.DrvPresentRect(pPdev->dhpdev, X, Y, Width, Height);
+    }
+}
+
+VOID
+VEAPI
+EngPresentRect(
+    IN LONG  X,
+    IN LONG  Y,
+    IN ULONG Width,
+    IN ULONG Height
+)
+{
+    EngPresentPdevRect(gPrimaryPdev, X, Y, Width, Height);
+}
 
 VOID
 VEAPI
@@ -429,55 +477,6 @@ Return Value:
 
 VOID
 VEAPI
-EngPresentRect(
-    IN LONG X,
-    IN LONG Y,
-    IN ULONG Width,
-    IN ULONG Height
-)
-/*++
-
-Routine Description:
-
-    This routine presents a rectangular region from the primary display's back
-    buffer to the primary surface and composites the cursor over the updated
-    region.
-
-Arguments:
-
-    X - Supplies the starting horizontal coordinate, in pixels, of the region
-        to present.
-
-    Y - Supplies the starting vertical coordinate, in pixels, of the region
-        to present.
-
-    Width - Supplies the width, in pixels, of the region to present.
-
-    Height - Supplies the height, in pixels, of the region to present.
-
-Return Value:
-
-    None.
-
---*/
-{
-    if (!GpPrimaryDisplay.IsInitialized || !GpPrimaryDisplay.BackBuffer)
-    {
-        return;
-    }
-
-    EngBitBlt32(
-        &GpPrimaryDisplay.PrimarySurface,
-        X, Y, Width, Height,
-        GpPrimaryDisplay.BackBuffer,
-        X, Y
-    );
-
-    CurCompositeToPrimaryRect(X, Y, Width, Height);
-}
-
-VOID
-VEAPI
 EngFillDesktopRect(
     IN LONG  X,
     IN LONG  Y,
@@ -514,8 +513,16 @@ Return Value:
 
 --*/
 {
-    PVEAGDI_SURFACE Target = EngGetTargetSurface();
-    if (!Target || !Target->Scan0 || Width == 0 || Height == 0)
+    if (!gPrimaryPdev || !(gPrimaryPdev->Flags & PDEV_ENABLED))
+    {
+        return;
+    }
+
+    PVEAGDI_SURFACE Target = gPrimaryPdev->BackBuffer
+        ? gPrimaryPdev->BackBuffer
+        : &gPrimaryPdev->PrimarySurface;
+
+    if (!Target->Scan0 || Width == 0 || Height == 0)
     {
         return;
     }
@@ -524,10 +531,58 @@ Return Value:
     EngFillRect32(Target, X, Y, Width, Height, ColorARGB);
     EngShowPointer();
 
-    if (Target != &GpPrimaryDisplay.PrimarySurface)
+    if (Target != &gPrimaryPdev->PrimarySurface)
     {
-        EngPresentRect(X, Y, Width, Height);
+        EngPresentPdevRect(gPrimaryPdev, X, Y, Width, Height);
     }
+}
+
+VOID
+VEAPI
+EngFillRect(
+    IN PGDI_PDEV       pPdev,
+    IN PVEAGDI_SURFACE Surface,
+    IN LONG            X,
+    IN LONG            Y,
+    IN ULONG           Width,
+    IN ULONG           Height,
+    IN ULONG           ColorARGB
+)
+{
+    if (pPdev && Surface && Surface->IsPrimary && pPdev->pfn.DrvFillRect)
+    {
+        if (pPdev->pfn.DrvFillRect(Surface, X, Y, Width, Height, ColorARGB))
+        {
+            return;
+        }
+    }
+
+    EngFillRect32(Surface, X, Y, Width, Height, ColorARGB);
+}
+
+VOID
+VEAPI
+EngBitBlt(
+    IN PGDI_PDEV       pPdev,
+    IN PVEAGDI_SURFACE DstSurface,
+    IN LONG            DstX,
+    IN LONG            DstY,
+    IN ULONG           Width,
+    IN ULONG           Height,
+    IN PVEAGDI_SURFACE SrcSurface,
+    IN LONG            SrcX,
+    IN LONG            SrcY
+)
+{
+    if (pPdev && DstSurface && DstSurface->IsPrimary && pPdev->pfn.DrvBitBlt)
+    {
+        if (pPdev->pfn.DrvBitBlt(DstSurface, SrcSurface, DstX, DstY, Width, Height, SrcX, SrcY))
+        {
+            return;
+        }
+    }
+
+    EngBitBlt32(DstSurface, DstX, DstY, Width, Height, SrcSurface, SrcX, SrcY);
 }
 
 VOID
@@ -1041,19 +1096,185 @@ Return Value:
     return IoStatus.Status;
 }
 
+PGDI_PDEV
+VEAPI
+EngpCreatePDEV(
+    IN PVOID                    DriverContext,
+    IN PFILE_OBJECT             FileObject,
+    IN PVEAGDI_DRIVER_FUNCTIONS DriverFuncs
+)
+{
+    PGDI_PDEV pPdev = (PGDI_PDEV)GDI_POOL_ALLOC(sizeof(GDI_PDEV));
+    if (!pPdev)
+    {
+        return NULL;
+    }
+
+    RtlZeroMemory(pPdev, sizeof(GDI_PDEV));
+    pPdev->pfn               = *DriverFuncs;
+    pPdev->DisplayFileObject = FileObject;
+
+    pPdev->dhpdev = pPdev->pfn.DrvEnablePDEV(
+        DriverContext,
+        NULL,
+        (HDEV)pPdev
+    );
+    if (!pPdev->dhpdev)
+    {
+        GDI_POOL_FREE(pPdev);
+        return NULL;
+    }
+
+    if (pPdev->pfn.DrvCompletePDEV)
+    {
+        pPdev->pfn.DrvCompletePDEV(pPdev->dhpdev, (HDEV)pPdev);
+    }
+
+    if (!pPdev->pfn.DrvEnableSurface(pPdev->dhpdev, &pPdev->PrimarySurface))
+    {
+        pPdev->pfn.DrvDisablePDEV(pPdev->dhpdev);
+        GDI_POOL_FREE(pPdev);
+        return NULL;
+    }
+
+    SIZE_T BackBytes = (SIZE_T)pPdev->PrimarySurface.Pitch * pPdev->PrimarySurface.Height;
+    PVEAGDI_SURFACE BackSurf = (PVEAGDI_SURFACE)GDI_POOL_ALLOC(sizeof(VEAGDI_SURFACE));
+    PVOID BackPixels         = BackSurf ? GDI_POOL_ALLOC(BackBytes) : NULL;
+
+    if (BackSurf && BackPixels)
+    {
+        RtlZeroMemory(BackPixels, BackBytes);
+        *BackSurf            = pPdev->PrimarySurface;
+        BackSurf->Scan0      = BackPixels;
+        BackSurf->BufferSize = BackBytes;
+        BackSurf->IsPrimary  = FALSE;
+        pPdev->BackBuffer    = BackSurf;
+    }
+    else if (BackSurf)
+    {
+        GDI_POOL_FREE(BackSurf);
+    }
+
+    pPdev->CursorX = (LONG)(pPdev->PrimarySurface.Width / 2);
+    pPdev->CursorY = (LONG)(pPdev->PrimarySurface.Height / 2);
+    pPdev->Flags   = PDEV_DISPLAY | PDEV_ENABLED;
+
+    InsertTailList(&gPdevListHead, &pPdev->ListEntry);
+    return pPdev;
+}
+
+VOID
+VEAPI
+EngpDestroyPDEV(
+    IN PGDI_PDEV pPdev
+)
+{
+    if (!pPdev)
+    {
+        return;
+    }
+
+    if (pPdev->ListEntry.Flink && pPdev->ListEntry.Blink)
+    {
+        RemoveEntryList(&pPdev->ListEntry);
+    }
+
+    if (pPdev->BackBuffer)
+    {
+        if (pPdev->BackBuffer->Scan0)
+        {
+            GDI_POOL_FREE(pPdev->BackBuffer->Scan0);
+        }
+        GDI_POOL_FREE(pPdev->BackBuffer);
+        pPdev->BackBuffer = NULL;
+    }
+
+    if (pPdev->pfn.DrvDisableSurface)
+    {
+        pPdev->pfn.DrvDisableSurface(pPdev->dhpdev);
+    }
+
+    if (pPdev->pfn.DrvDisablePDEV)
+    {
+        pPdev->pfn.DrvDisablePDEV(pPdev->dhpdev);
+    }
+
+    if (pPdev->DisplayFileObject)
+    {
+        ObDereferenceObject(pPdev->DisplayFileObject);
+    }
+
+    GDI_POOL_FREE(pPdev);
+}
+
+BOOLEAN
+VEAPI
+EngQueryPrimaryDisplaySize(
+    OUT PULONG OutWidth  OPTIONAL,
+    OUT PULONG OutHeight OPTIONAL
+)
+/*++
+
+Routine Description:
+
+    Retrieves the active width and height, in pixels, of the primary display
+    device without exposing internal PDEV or surface structures to upper
+    subsystems.
+
+Arguments:
+
+    OutWidth - Supplies an optional pointer that receives the primary screen
+               width in pixels (0 if the primary display is not ready).
+
+    OutHeight - Supplies an optional pointer that receives the primary screen
+                height in pixels (0 if the primary display is not ready).
+
+Return Value:
+
+    BOOLEAN - Returns TRUE if the primary display device is enabled and has
+              valid dimensions; otherwise returns FALSE.
+
+--*/
+{
+    if (OutWidth)  *OutWidth  = 0;
+    if (OutHeight) *OutHeight = 0;
+
+    if (!gPrimaryPdev || !(gPrimaryPdev->Flags & PDEV_ENABLED))
+    {
+        return FALSE;
+    }
+
+    ULONG Width  = gPrimaryPdev->PrimarySurface.Width;
+    ULONG Height = gPrimaryPdev->PrimarySurface.Height;
+
+    if (Width == 0 || Height == 0)
+    {
+        return FALSE;
+    }
+
+    if (OutWidth)  *OutWidth  = Width;
+    if (OutHeight) *OutHeight = Height;
+
+    return TRUE;
+}
+
 VEASTATUS
 WINAPI
 InitVideo(VOID)
 {
     VEASTATUS Status;
     ANSI_STRING DisplayName = RTL_CONSTANT_ANSI_STRING("/Device/Display0");
-    VIDEO_MEMORY VideoMemReq;
+    PFILE_OBJECT DisplayFileObj = NULL;
+    PDEVICE_OBJECT DisplayDevObj = NULL;
+    VEAGDI_DRIVER_FUNCTIONS DrvFuncs;
+
+    InitializeListHead(&gPdevListHead);
 
     Status = ObioGetDeviceObjectPointer(
         &DisplayName,
         FILE_READ_DATA | FILE_WRITE_DATA,
-        &GpPrimaryDisplay.DisplayFileObject,
-        &GpPrimaryDisplay.DisplayDeviceObject
+        &DisplayFileObj,
+        &DisplayDevObj
     );
     if (!VEA_SUCCESS(Status))
     {
@@ -1061,82 +1282,42 @@ InitVideo(VOID)
         return Status;
     }
 
+    RtlZeroMemory(&DrvFuncs, sizeof(DrvFuncs));
     Status = EngSendVideoIoctl(
-        GpPrimaryDisplay.DisplayDeviceObject,
-        IOCTL_VIDEO_QUERY_CURRENT_MODE,
+        DisplayDevObj,
+        IOCTL_VIDEO_QUERY_DDI_FUNCTIONS,
         NULL,
         0,
-        &GpPrimaryDisplay.ModeInfo,
-        sizeof(VIDEO_MODE_INFORMATION)
+        &DrvFuncs,
+        sizeof(VEAGDI_DRIVER_FUNCTIONS)
     );
     if (!VEA_SUCCESS(Status))
     {
-        DPRINT("[VEAPI] IOCTL_VIDEO_QUERY_CURRENT_MODE failed: 0x%08X\n", Status);
+        DPRINT("[VEAPI] Display0 has no DDI table: 0x%08X\n", Status);
+        ObDereferenceObject(DisplayFileObj);
         return Status;
     }
 
-    RtlZeroMemory(&VideoMemReq, sizeof(VideoMemReq));
-    Status = EngSendVideoIoctl(
-        GpPrimaryDisplay.DisplayDeviceObject,
-        IOCTL_VIDEO_MAP_VIDEO_MEMORY,
-        &VideoMemReq,
-        sizeof(VIDEO_MEMORY),
-        &GpPrimaryDisplay.MemoryInfo,
-        sizeof(VIDEO_MEMORY_INFORMATION)
-    );
-    if (!VEA_SUCCESS(Status))
+    if (!DrvFuncs.DrvEnablePDEV ||
+        !DrvFuncs.DrvDisablePDEV ||
+        !DrvFuncs.DrvEnableSurface ||
+        !DrvFuncs.DrvDisableSurface)
     {
-        DPRINT("[VEAPI] IOCTL_VIDEO_MAP_VIDEO_MEMORY failed: 0x%08X\n", Status);
-        return Status;
+        DPRINT("[VEAPI] Display0 returned incomplete DDI table\n");
+        ObDereferenceObject(DisplayFileObj);
+        return STATUS_INVALID_DEVICE_REQUEST;
     }
 
-    GpPrimaryDisplay.PrimarySurface.Width         = GpPrimaryDisplay.ModeInfo.VisScreenWidth;
-    GpPrimaryDisplay.PrimarySurface.Height        = GpPrimaryDisplay.ModeInfo.VisScreenHeight;
-    GpPrimaryDisplay.PrimarySurface.Pitch         = GpPrimaryDisplay.ModeInfo.ScreenStride;
-    GpPrimaryDisplay.PrimarySurface.BitsPerPixel  = GpPrimaryDisplay.ModeInfo.BitsPerPlane;
-    GpPrimaryDisplay.PrimarySurface.BytesPerPixel = GpPrimaryDisplay.ModeInfo.BitsPerPlane / 8;
-    GpPrimaryDisplay.PrimarySurface.Scan0         = GpPrimaryDisplay.MemoryInfo.FrameBufferBase;
-    GpPrimaryDisplay.PrimarySurface.BufferSize    = GpPrimaryDisplay.MemoryInfo.FrameBufferLength;
-    GpPrimaryDisplay.PrimarySurface.IsPrimary     = TRUE;
-    GpPrimaryDisplay.PrimarySurface.RedMask       = GpPrimaryDisplay.ModeInfo.RedMask;
-    GpPrimaryDisplay.PrimarySurface.GreenMask     = GpPrimaryDisplay.ModeInfo.GreenMask;
-    GpPrimaryDisplay.PrimarySurface.BlueMask      = GpPrimaryDisplay.ModeInfo.BlueMask;
-    GpPrimaryDisplay.CursorX       = (LONG)(GpPrimaryDisplay.PrimarySurface.Width / 2);
-    GpPrimaryDisplay.CursorY       = (LONG)(GpPrimaryDisplay.PrimarySurface.Height / 2);
-    GpPrimaryDisplay.IsInitialized = TRUE;
-    GpPrimaryDisplay.ScreenEnabled = TRUE;
-
-    GpPrimaryDisplay.BackBuffer                   = NULL;
-
-    SIZE_T BackBytes = (SIZE_T)GpPrimaryDisplay.PrimarySurface.Pitch *
-                       GpPrimaryDisplay.PrimarySurface.Height;
-    PVEAGDI_SURFACE BackSurf = (PVEAGDI_SURFACE)GDI_POOL_ALLOC(sizeof(VEAGDI_SURFACE));
-    PVOID BackPixels         = BackSurf ? GDI_POOL_ALLOC(BackBytes) : NULL;
-
-    if (BackSurf && BackPixels)
+    gPrimaryPdev = EngpCreatePDEV(DrvFuncs.DriverContext, DisplayFileObj, &DrvFuncs);
+    if (!gPrimaryPdev)
     {
-        RtlZeroMemory(BackPixels, BackBytes);
-        *BackSurf             = GpPrimaryDisplay.PrimarySurface;
-        BackSurf->Scan0       = BackPixels;
-        BackSurf->BufferSize  = BackBytes;
-        BackSurf->IsPrimary   = FALSE;
-        GpPrimaryDisplay.BackBuffer = BackSurf;
-    }
-    else
-    {
-        if (BackSurf) GDI_POOL_FREE(BackSurf);
-        DPRINT("[VEAPI] BackBuffer alloc failed, fallback to direct VRAM\n");
+        ObDereferenceObject(DisplayFileObj);
+        return STATUS_UNSUCCESSFUL;
     }
 
-    DPRINT("[VEAPI] InitVideo OK: %lux%lu @ %lu bpp, Pitch=%lu, Scan0=%p\n",
-           GpPrimaryDisplay.PrimarySurface.Width,
-           GpPrimaryDisplay.PrimarySurface.Height,
-           GpPrimaryDisplay.PrimarySurface.BitsPerPixel,
-           GpPrimaryDisplay.PrimarySurface.Pitch,
-           GpPrimaryDisplay.PrimarySurface.Scan0);
-    
     GdipInitializeDcManager();
     GdipInitializeGdiObjects();
+    GdipInitializeDefaultBitmap();
 
     return STATUS_SUCCESS;
 }
