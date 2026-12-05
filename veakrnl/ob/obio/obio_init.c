@@ -62,8 +62,17 @@ ObioInitSubsystem(
     TypeInit.InterruptHandler = ObioDummyInterruptHandler;
     TypeInit.AllowAttachByDefault = FALSE;
     TypeInit.ParseRoutine = ObioParseFile;
-    // TypeInit.DeleteRoutine = ObioDeleteFile;
+    TypeInit.DeleteRoutine = ObioDeleteFile;
     // TypeInit.QueryNameMethod  = ObioQueryNameFile;
+
+    TypeInit.GenericMapping.GenericRead =
+        VEA_STANDARD_RIGHTS_READ | FILE_READ_DATA | FILE_READ_ATTRIBUTES | FILE_READ_EA | VEA_SYNCHRONIZE;
+    TypeInit.GenericMapping.GenericWrite =
+        VEA_STANDARD_RIGHTS_WRITE | FILE_WRITE_DATA | FILE_WRITE_ATTRIBUTES | FILE_WRITE_EA | FILE_APPEND_DATA | VEA_SYNCHRONIZE;
+    TypeInit.GenericMapping.GenericExecute =
+        VEA_STANDARD_RIGHTS_EXECUTE | FILE_READ_ATTRIBUTES | FILE_EXECUTE | VEA_SYNCHRONIZE;
+    TypeInit.GenericMapping.GenericAll =
+        FILE_ALL_ACCESS;
 
     ObCreateObjectType("File", &TypeInit, &ObpFileObjectType);
 
