@@ -626,10 +626,10 @@ VeaCreateKey(
     PVK_KEY_OBJECT TargetKeyObject = NULL;
 
     Status = ObCreateObject(
-        KernelMode,
+        KeGetPreviousMode(),
         VkKeyObjectType,
         ObjectAttributes,
-        KernelMode,
+        KeGetPreviousMode(),
         NULL,
         sizeof(VK_KEY_OBJECT),
         0,
@@ -1185,9 +1185,6 @@ VeaInitializeKey(IN ULONG Flags)
 {
     VEASTATUS Status;
 
-    KdPrintf("[Vk] VeaInitializeKey: Flags=0x%X SamHive=%p SoftwareHive=%p\n",
-             Flags, VkSamHive, VkSoftwareHive);
-
     if (Flags == VK_INIT_BOOT_SM)
     {
         //
@@ -1200,10 +1197,10 @@ VeaInitializeKey(IN ULONG Flags)
                 VK_SAM_MOUNT_PATH,
                 &VkSamHive
             );
-            KdPrintf("[Vk] VeaInitializeKey: SAM load returned 0x%X (Hive=%p)\n",
-                     Status, VkSamHive);
             if (!VEA_SUCCESS(Status))
             {
+                DPRINT("[Vk] VeaInitializeKey: SAM load returned 0x%X (Hive=%p)\n",
+                     Status, VkSamHive);
                 return Status;
             }
 
@@ -1220,10 +1217,10 @@ VeaInitializeKey(IN ULONG Flags)
                 VK_SOFTWARE_MOUNT_PATH,
                 &VkSoftwareHive
             );
-            KdPrintf("[Vk] VeaInitializeKey: SOFTWARE load returned 0x%X (Hive=%p)\n",
-                     Status, VkSoftwareHive);
             if (!VEA_SUCCESS(Status))
             {
+                DPRINT("[Vk] VeaInitializeKey: SOFTWARE load returned 0x%X (Hive=%p)\n",
+                     Status, VkSoftwareHive);
                 return Status;
             }
         }

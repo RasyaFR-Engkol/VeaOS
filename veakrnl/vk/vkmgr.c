@@ -340,8 +340,7 @@ VkpMountHive(
         KdPrintf("[Vk] ERROR: Failed to insert %s into Object Namespace (Status: 0x%X)\n", MountPath, Status);
         return FALSE;
     }
-
-    KdPrintf("[Vk] Hive successfully mounted to %s\n", MountPath);
+    
     return TRUE;
 }
 
@@ -394,8 +393,7 @@ VkpLoadAndMountHiveFromFile(
         sizeof(FileInfo),
         FileStandardInformation
     );
-    KdPrintf("[Vk] ObioQueryInformationFileKernel: status=0x%X ioStatus=0x%X information=%u eof=%u\n",
-             Status, IoStatus.Status, IoStatus.Information, FileInfo.EndOfFile.LowPart);
+
     if (!VEA_SUCCESS(Status) || FileInfo.EndOfFile.LowPart == 0)
     {
         VeaClose(FileHandle);
@@ -429,8 +427,7 @@ VkpLoadAndMountHiveFromFile(
         FileSize,
         &ByteOffset
     );
-    KdPrintf("[Vk] ObioReadFileKernel: status=0x%X ioStatus=0x%X information=%u requested=%u\n",
-             Status, IoStatus.Status, IoStatus.Information, FileSize);
+
     VeaClose(FileHandle);
 
     if (!VEA_SUCCESS(Status))
@@ -449,7 +446,6 @@ VkpLoadAndMountHiveFromFile(
     }
 
     UlFreePoolWithTag(TempBuf, 'VkTp');
-    KdPrintf("[Vk] Hive validated: %p (%u bytes)\n", *OutHive, FileSize);
 
     // 5. Mount ke Object Manager Namespace (/REGISTRY/MACHINE/SAM)
     if (!VkpMountHive(*OutHive, MountPath))
