@@ -57,20 +57,31 @@ set(VEA_USER_C_FLAGS
     -ferror-limit=0
 )
 
-# 3. Peta Base Address Terpusat
-set(baseaddress_csrsrv   0x75B00000)
-set(baseaddress_basesrv  0x75B40000)
-set(baseaddress_winsrv   0x75B80000)
-set(baseaddress_lsasrv    0x75C00000)
-set(baseaddress_samsrv    0x75C80000)
-set(baseaddress_msv1_0    0x75CC0000)
-set(baseaddress_securapi  0x75D00000)
-set(baseaddress_veaso    0x7C920000)
-set(baseaddress_kernelapi 0x7C800000)
-set(baseaddress_user32   0x77D40000)
-set(baseaddress_userapi  0x77E00000)
-set(baseaddress_uitheme  0x77C80000)
-set(baseaddress_gdiapi    0x77F10000)
+# Peta Base Address Terpusat VeaOS (Aligned 64 KB / 0x10000, Sorted Low -> High)
+
+# --- Zona 1: Server Subsystems & Security (0x75B00000 - 0x75FF0000) ---
+set(baseaddress_csrsrv    0x75B00000) # Gap: 256 KB
+set(baseaddress_basesrv   0x75B40000) # Gap: 256 KB
+set(baseaddress_winsrv    0x75B80000) # Gap: 512 KB
+set(baseaddress_lsasrv    0x75C00000) # Gap: 512 KB
+set(baseaddress_samsrv    0x75C80000) # Gap: 256 KB
+set(baseaddress_msv1_0    0x75CC0000) # Gap: 256 KB
+set(baseaddress_securapi  0x75D00000) # Gap: > 14 MB (ruang luas buat C runtime / net)
+
+# --- Zona 2: Multimedia & Extended Libraries (0x76B00000 - 0x77C00000) ---
+set(baseaddress_veamm     0x76B40000) # Posisi klasik winmm.dll (Gap: > 17 MB ke uitheme)
+# (Slot cadangan ke depan: comctl32 ~0x77000000, shell32 ~0x77400000, ole32 ~0x77900000)
+
+# --- Zona 3: Core Win32 GUI & Services (0x77C80000 - 0x78200000) ---
+set(baseaddress_uitheme   0x77C80000) # Gap: 768 KB
+set(baseaddress_user32    0x77D40000) # Gap: 768 KB
+set(baseaddress_userapi   0x77E00000) # Gap: 1.06 MB
+set(baseaddress_gdiapi    0x77F10000) # Gap: 576 KB
+set(baseaddress_advapi    0x77FA0000) # Sekarang lega (Gap: > 72 MB sampai kernelapi)
+
+# --- Zona 4: Core Base & Native Layer (0x7C800000 - 0x7CFF0000) ---
+set(baseaddress_kernelapi 0x7C800000) # Gap: 1.12 MB
+set(baseaddress_veaso     0x7C920000) # Native layer paling atas sebelum SharedUserData (0x7FFE0000)
 
 # 4. Helper: Set Image Base
 function(set_image_base MODULE BASE_ADDRESS)
