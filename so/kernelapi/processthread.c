@@ -52,6 +52,246 @@ UserpInitJobObjectAttributes(
     );
 }
 
+static
+BOOLEAN
+BaseFileExists(
+    IN PCHAR NormalizedPath
+)
+{
+    ANSI_STRING PathStr;
+    OBJECT_ATTRIBUTES ObjAttr;
+    OIP_INFORMATION IoStatus;
+    HANDLE hFile = NULL;
+    VEASTATUS Status;
+
+    RtlInitAnsiString(&PathStr, NormalizedPath);
+    InitializeObjectAttributes(&ObjAttr, &PathStr, OBJ_CASE_INSENSITIVE, NULL, NULL);
+
+    Status = VzOpenFile(
+        &hFile,
+        FILE_READ_ATTRIBUTES | VEA_SYNCHRONIZE,
+        &ObjAttr,
+        &IoStatus,
+        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+        FILE_NON_DIRECTORY_FILE
+    );
+
+    if (VEA_SUCCESS(Status))
+    {
+        VzClose(hFile);
+        return TRUE;
+    }
+
+    return FALSE;
+}
+
+static
+BOOLEAN
+BaseTryResolveInDir(
+    IN PCHAR DirPath,
+    IN PCHAR FileName,
+    OUT PCHAR OutNormalizedPath
+)
+{
+    CHAR Candidate[MAX_PATH];
+    ULONG Pos = 0;
+    BOOLEAN HasExt = FALSE;
+
+    if (!DirPath || !DirPath[0] || !FileName || !FileName[0])
+        return FALSE;
+
+    /* Gabung DirPath + '/' + FileName */
+    while (DirPath[Pos] && Pos < MAX_PATH - 2)
+    {
+        Candidate[Pos] = DirPath[Pos];
+        Pos++;
+    }
+    if (Pos > 0 && Candidate[Pos - 1] != '/' && Candidate[Pos - 1] != '\\')
+    {
+        Candidate[Pos++] = '/';
+    }
+
+    ULONG NameStart = Pos;
+    for (ULONG i = 0; FileName[i] && Pos < MAX_PATH - 1; i++)
+    {
+        if (FileName[i] == '.') HasExt = TRUE;
+        Candidate[Pos++] = FileName[i];
+    }
+    Candidate[Pos] = '\0';
+
+    /* 1. Cek nama apa adanya (misal "explorer.exe" atau "explorer.elf") */
+    if (VEA_SUCCESS(RtlNormalizePath(Candidate, OutNormalizedPath)) &&
+        BaseFileExists(OutNormalizedPath))
+    {
+        return TRUE;
+    }
+
+    /* 2. Kalau belum punya ekstensi, coba .elf lalu .exe */
+    if (!HasExt && Pos + 4 < MAX_PATH)
+    {
+        RtlCopyMemory(&Candidate[Pos], ".elf", 5);
+        if (VEA_SUCCESS(RtlNormalizePath(Candidate, OutNormalizedPath)) &&
+            BaseFileExists(OutNormalizedPath))
+        {
+            return TRUE;
+        }
+
+        RtlCopyMemory(&Candidate[Pos], ".exe", 5);
+        if (VEA_SUCCESS(RtlNormalizePath(Candidate, OutNormalizedPath)) &&
+            BaseFileExists(OutNormalizedPath))
+        {
+            return TRUE;
+        }
+    }
+
+    UNREFERENCED_PARAMETER(NameStart);
+    return FALSE;
+}
+
+static
+PCHAR
+BaseGetEnvValue(
+    IN PCHAR EnvBlock,
+    IN PCHAR VarName
+)
+{
+    PCHAR Cursor = EnvBlock;
+    ULONG NameLen = 0;
+
+    if (!EnvBlock || !VarName) return NULL;
+    while (VarName[NameLen]) NameLen++;
+
+    while (*Cursor != '\0')
+    {
+        ULONG EntryLen = 0;
+        while (Cursor[EntryLen] != '\0') EntryLen++;
+
+        if (EntryLen > NameLen && Cursor[NameLen] == '=')
+        {
+            BOOLEAN Match = TRUE;
+            for (ULONG i = 0; i < NameLen; i++)
+            {
+                CHAR c1 = Cursor[i];
+                CHAR c2 = VarName[i];
+                if (c1 >= 'a' && c1 <= 'z') c1 -= 32;
+                if (c2 >= 'a' && c2 <= 'z') c2 -= 32;
+                if (c1 != c2) { Match = FALSE; break; }
+            }
+            if (Match) return Cursor + NameLen + 1;
+        }
+        Cursor += (EntryLen + 1);
+    }
+
+    return NULL;
+}
+
+static
+BOOLEAN
+BaseSearchExecutablePath(
+    IN PCHAR RawCommandLine,
+    IN PCHAR CurDirOverride OPTIONAL,
+    IN PCHAR EnvBlock OPTIONAL,
+    OUT PCHAR OutNormalizedPath
+)
+{
+    CHAR FirstToken[MAX_PATH];
+    PCHAR Src = RawCommandLine;
+    ULONG TokLen = 0;
+    BOOLEAN HasPathSep = FALSE;
+
+    if (!Src) return FALSE;
+
+    while (*Src == ' ' || *Src == '\t') Src++;
+
+    if (*Src == '"')
+    {
+        Src++;
+        while (*Src && *Src != '"' && TokLen < MAX_PATH - 1)
+        {
+            if (*Src == '/' || *Src == '\\' || *Src == ':') HasPathSep = TRUE;
+            FirstToken[TokLen++] = *Src++;
+        }
+    }
+    else
+    {
+        while (*Src && *Src != ' ' && *Src != '\t' && TokLen < MAX_PATH - 1)
+        {
+            if (*Src == '/' || *Src == '\\' || *Src == ':') HasPathSep = TRUE;
+            FirstToken[TokLen++] = *Src++;
+        }
+    }
+    FirstToken[TokLen] = '\0';
+
+    if (TokLen == 0) return FALSE;
+
+    /* Kalau sudah ada path eksplisit (misal "/SystemRoot/explorer.exe"), langsung normalize */
+    if (HasPathSep)
+    {
+        return VEA_SUCCESS(RtlNormalizePath(FirstToken, OutNormalizedPath));
+    }
+
+    PPEB Peb = NtCurrentPeb();
+
+    /* 1. Cek folder direktori aplikasi pemanggil (dari PEB ImagePathName) */
+    if (Peb && Peb->ProcessParameters && Peb->ProcessParameters->ImagePathName.Buffer)
+    {
+        CHAR AppDir[MAX_PATH];
+        PCHAR ImgBuf = Peb->ProcessParameters->ImagePathName.Buffer;
+        ULONG LastSlash = 0;
+        ULONG i = 0;
+
+        while (ImgBuf[i] && i < MAX_PATH - 1)
+        {
+            AppDir[i] = ImgBuf[i];
+            if (ImgBuf[i] == '/' || ImgBuf[i] == '\\') LastSlash = i;
+            i++;
+        }
+        if (LastSlash > 0)
+        {
+            AppDir[LastSlash] = '\0';
+            if (BaseTryResolveInDir(AppDir, FirstToken, OutNormalizedPath))
+                return TRUE;
+        }
+    }
+
+    if (CurDirOverride && CurDirOverride[0])
+    {
+        if (BaseTryResolveInDir(CurDirOverride, FirstToken, OutNormalizedPath))
+            return TRUE;
+    }
+    else if (Peb && Peb->ProcessParameters && Peb->ProcessParameters->CurrentDirectory.DosPath.Buffer)
+    {
+        if (BaseTryResolveInDir(Peb->ProcessParameters->CurrentDirectory.DosPath.Buffer, FirstToken, OutNormalizedPath))
+            return TRUE;
+    }
+
+    PCHAR PathVar = BaseGetEnvValue(EnvBlock, "PATH");
+    if (PathVar)
+    {
+        CHAR DirEntry[MAX_PATH];
+        PCHAR P = PathVar;
+
+        while (*P)
+        {
+            ULONG d = 0;
+            while (*P && *P != ';' && d < MAX_PATH - 1)
+            {
+                DirEntry[d++] = *P++;
+            }
+            DirEntry[d] = '\0';
+
+            if (d > 0 && BaseTryResolveInDir(DirEntry, FirstToken, OutNormalizedPath))
+            {
+                return TRUE;
+            }
+
+            if (*P == ';') P++;
+        }
+    }
+
+    return FALSE;
+}
+
 /* PUBLIC *****************************************************************/
 
 BOOL
@@ -75,6 +315,8 @@ CreateProcessA(
     CSR_KPC_MESSAGE CsrMsg;
     PBASE_CREATE_PROCESS_MSG CreateMsg;
     VEASTATUS Status;
+    CHAR NormalizedAppName[MAX_PATH];
+    PVOID EffectiveEnv = lpEnvironment;
 
     UNREFERENCED_PARAMETER(lpProcessAttributes);
     UNREFERENCED_PARAMETER(lpThreadAttributes);
@@ -96,9 +338,45 @@ CreateProcessA(
     RtlZeroMemory(lpProcessInformation, sizeof(PROCESS_INFORMATION));
     RtlZeroMemory(&ProcessInfo, sizeof(ProcessInfo));
 
-    RtlInitAnsiString(&ImagePath, lpApplicationName ? lpApplicationName : lpCommandLine);
     RtlInitAnsiString(&CmdLine, lpCommandLine ? lpCommandLine : lpApplicationName);
     RtlInitAnsiString(&CurDir, lpCurrentDirectory);
+
+    if (lpApplicationName != NULL)
+    {
+        if (!VEA_SUCCESS(RtlNormalizePath((PCHAR)lpApplicationName, NormalizedAppName)))
+        {
+            SetLastError(ERROR_PATH_NOT_FOUND);
+            return FALSE;
+        }
+        RtlInitAnsiString(&ImagePath, NormalizedAppName);
+    }
+
+    if (!EffectiveEnv && NtCurrentPeb() && NtCurrentPeb()->ProcessParameters)
+    {
+        EffectiveEnv = NtCurrentPeb()->ProcessParameters->Environment;
+    }
+
+    RtlInitAnsiString(&CmdLine, lpCommandLine ? lpCommandLine : lpApplicationName);
+    RtlInitAnsiString(&CurDir, lpCurrentDirectory);
+
+    if (lpApplicationName != NULL)
+    {
+        if (!VEA_SUCCESS(RtlNormalizePath((PCHAR)lpApplicationName, NormalizedAppName)))
+        {
+            SetLastError(ERROR_PATH_NOT_FOUND);
+            return FALSE;
+        }
+    }
+    else
+    {
+        if (!BaseSearchExecutablePath((PCHAR)lpCommandLine, (PCHAR)lpCurrentDirectory, (PCHAR)EffectiveEnv, NormalizedAppName))
+        {
+            SetLastError(ERROR_FILE_NOT_FOUND);
+            return FALSE;
+        }
+    }
+
+    RtlInitAnsiString(&ImagePath, NormalizedAppName);
 
     Status = RtlCreateProcessParameters(
         &ProcessParams,
@@ -106,7 +384,7 @@ CreateProcessA(
         NULL,
         lpCurrentDirectory ? &CurDir : NULL,
         &CmdLine,
-        lpEnvironment,
+        EffectiveEnv,
         NULL,
         NULL,
         NULL,
@@ -133,9 +411,6 @@ CreateProcessA(
     );
     RtlDestroyProcessParameters(ProcessParams);
 
-    KdPrintf("[KERNELAPI] RtlCreateUserProcess status=0x%08X PID=0x%X\n\r",
-             Status, ProcessInfo.ClientId.UniqueProcess);
-
     if (!VEA_SUCCESS(Status))
     {
         BaseSetLastVeaError(Status);
@@ -149,13 +424,11 @@ CreateProcessA(
     CreateMsg->ClientId      = ProcessInfo.ClientId;
     CreateMsg->CreationFlags = dwCreationFlags;
 
-    KdPrintf("[KERNELAPI] Calling CsrClientCallServer(BasepCreateProcess)...\n\r");
     Status = CsrClientCallServer(
         &CsrMsg.Header,
         CSR_MAKE_API_NUMBER(CSR_SERVER_BASE, BasepCreateProcess),
         sizeof(BASE_CREATE_PROCESS_MSG)
     );
-    KdPrintf("[KERNELAPI] CsrClientCallServer returned 0x%08X\n\r", Status);
     if (!VEA_SUCCESS(Status))
     {
         VzTerminateProcess(ProcessInfo.ProcessHandle, Status);
@@ -168,7 +441,6 @@ CreateProcessA(
     if (!(dwCreationFlags & CREATE_SUSPENDED))
     {
         VzResumeThread(ProcessInfo.ThreadHandle, NULL);
-        KdPrintf("[KERNELAPI] CsrClientCallServer returned 0x%08X\n\r", Status);
     }
 
     lpProcessInformation->hProcess    = ProcessInfo.ProcessHandle;
@@ -204,6 +476,20 @@ ExitProcess(
     while (1)
     {
         __asm__ __volatile__("pause");
+    }
+}
+
+VOID
+WINAPI
+ExitThread(
+    IN ULONG dwExitCode
+)
+{
+    VeaTerminateThread((HANDLE)-2, (VEASTATUS)dwExitCode);
+
+    /* Fallback jika syscall kembali secara tidak terduga */
+    while (TRUE)
+    {
     }
 }
 

@@ -3,6 +3,7 @@ add_library(kernelapi SHARED
     error.c
     main.c
     api.c
+    object.c
 )
 
 target_include_directories(kernelapi PRIVATE
