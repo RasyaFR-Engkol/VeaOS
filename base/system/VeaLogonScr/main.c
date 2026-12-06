@@ -202,7 +202,7 @@ LgnWndProc(
             );
             ghEditPass = CreateWindowExA(
                 0, "EDIT", "",
-                WS_CHILD | WS_VISIBLE | WS_TABSTOP,
+                WS_CHILD | WS_VISIBLE | WS_TABSTOP | ES_PASSWORD | ES_AUTOHSCROLL,
                 125, 85, 230, 26,
                 hWnd, (HMENU)ID_EDIT_PASS, NULL, NULL
             );
