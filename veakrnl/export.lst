@@ -60,6 +60,7 @@ export ObReferenceObject
 export ObDereferenceObject
 export ObCreateSymbolicLink
 export ObCreateSymbolicLinkToObject
+export ObCreateSymbolicObject2
 export ObQueryNameString
 export ObDeleteSymbolicLink
 export KsSetEvent
@@ -140,3 +141,13 @@ export InterlockedPushEntrySList
 export ProbeForRead
 export ProbeForWrite
 export KsQueryInterruptTime
+export VeaOpenVeaKey
+export VeaSetValueKey
+export VeaQueryValueKey
+export VeaCreateKey
+export ObCloseHandle
+export VeaFlushKey
+export KsDelayExecutionThread
+export KsAcquireSpinLockAtDpcLevel
+export KsReleaseSpinLockFromDpcLevel
+export RtlRawStringLength
