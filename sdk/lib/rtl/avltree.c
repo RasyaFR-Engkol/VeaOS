@@ -71,6 +71,15 @@ RtlpRotateLeftIterative(
     RightChild->Balance = 1 + AVL_MAX(AVL_GET_HEIGHT(RightChild->Left), AVL_GET_HEIGHT(RightChild->Right));
 }
 
+VOID
+VEAPI
+RtlInitializeAvlTree(PRTL_AVL_TREE Tree)
+{
+    Tree->Root = NULL;
+    Tree->CompareRoutine = NULL;
+    Tree->Leftmost = NULL;
+}
+
 VOID 
 VEAPI 
 RtlInsertElementAvl(PRTL_AVL_TREE Tree, PRTL_BALANCED_NODE NewNode) 
