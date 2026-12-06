@@ -309,4 +309,16 @@ VeaFlushKey(
     IN HANDLE KeyHandle
 );
 
+VEASTATUS
+VEAPI
+VeaCreateKey(
+    OUT PHANDLE KeyHandle,
+    IN ACCESS_MASK DesiredAccess,
+    IN POBJECT_ATTRIBUTES ObjectAttributes,
+    IN ULONG TitleIndex,
+    IN PANSI_STRING Class OPTIONAL,
+    IN ULONG CreateOptions,
+    OUT PULONG Disposition OPTIONAL
+);
+
 /* EOF */

@@ -25,6 +25,9 @@
 #define IOCTL_VIDEO_UNMAP_VIDEO_MEMORY \
     CTL_CODE(FILE_DEVICE_VIDEO, 0x106, METHOD_BUFFERED, FILE_ANY_ACCESS)
 
+#define IOCTL_VIDEO_QUERY_DDI_FUNCTIONS \
+    CTL_CODE(FILE_DEVICE_VIDEO, 0x107, METHOD_BUFFERED, FILE_ANY_ACCESS)
+
 /* =====================================================================
  * Struktur Payload IOCTL Video
  * ===================================================================== */

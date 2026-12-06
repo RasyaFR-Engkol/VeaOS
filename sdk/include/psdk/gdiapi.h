@@ -148,4 +148,68 @@ SetPixel(
     IN ULONG crColor
 );
 
+BOOL
+WINAPI
+StretchBlt(
+    IN HDC   hdcDest,
+    IN INT   xDest,
+    IN INT   yDest,
+    IN INT   wDest,
+    IN INT   hDest,
+    IN HDC   hdcSrc,
+    IN INT   xSrc,
+    IN INT   ySrc,
+    IN INT   wSrc,
+    IN INT   hSrc,
+    IN ULONG rop
+);
+
+BOOL
+WINAPI
+BitBlt(
+    IN HDC   hdcDest,
+    IN INT   x,
+    IN INT   y,
+    IN INT   cx,
+    IN INT   cy,
+    IN HDC   hdcSrc,
+    IN INT   x1,
+    IN INT   y1,
+    IN ULONG rop
+);
+
+HDC
+WINAPI
+CreateCompatibleDC(
+    IN HDC hdc
+);
+
+INT
+WINAPI
+GetObjectA(
+    IN  HANDLE h,
+    IN  INT    c,
+    OUT PVOID pv
+);
+
+HBITMAP
+WINAPI
+CreateBitmap(
+    IN INT         nWidth,
+    IN INT         nHeight,
+    IN UINT        nPlanes,
+    IN UINT        nBitCount,
+    IN CONST VOID *lpBits
+);
+
+HBITMAP
+WINAPI
+CreateBitmap(
+    IN INT         nWidth,
+    IN INT         nHeight,
+    IN UINT        nPlanes,
+    IN UINT        nBitCount,
+    IN CONST VOID *lpBits
+);
+
 /* EOF */

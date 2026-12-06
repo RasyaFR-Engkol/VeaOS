@@ -54,7 +54,6 @@
 #define MI_IS_USER_ADDRESS(Va) \
     ((ULONG_PTR)(Va) <= (ULONG_PTR)MM_HIGHEST_USER_ADDRESS)
 
-#define MM_HIGHEST_USER_ADDRESS  ((PVOID)0xBFFEFFFF)   /* sesuaikan layout */
 #define MM_HIGHEST_VAD_ADDRESS   ((PVOID)((ULONG_PTR)MM_HIGHEST_USER_ADDRESS - _64K))
 #define MM_VIRTMEM_GRANULARITY   _64K
 #define MI_MAX_ZERO_BITS         21
@@ -109,19 +108,6 @@ MmFreePhysicalPage(ULONG PhysicalAddress);
 ULONG 
 VEAPI
 MmAllocatePhysicalPage(VOID);
-
-/* Allocatin berbasis AVL TREE untuk Virtual Allocation */
-ULONG 
-VEAPI 
-MmAllocateVirtualRange(ULONG PageCount);
-
-VOID 
-VEAPI 
-MmFreeVirtualRange(ULONG VirtualAddress);
-
-ULONG
-VEAPI
-MmGetVirtualRangePageCount(ULONG VirtualAddress);
 
 /* MmAllocationPool */
 PVOID
@@ -358,8 +344,6 @@ PMM_VAD
 VEAPI
 MmpFindVadByVpn(PRTL_BALANCED_NODE Node, ULONG Vpn);
 
-extern PMM_VAD MmVadRoot;
-
 VOID VEAPI MmpFreeVadNode(PMM_VAD VadNode);
 
 VEASTATUS
@@ -367,6 +351,14 @@ VEAPI
 MmUnmapViewOfSection(
     IN PEPROCESS Process,
     IN PVOID BaseAddress
+);
+
+VEASTATUS
+VEAPI
+VeaOpenSection(
+    OUT PHANDLE SectionHandle,
+    IN ACCESS_MASK DesiredAccess,
+    IN POBJECT_ATTRIBUTES ObjectAttributes
 );
 
 VEASTATUS
@@ -609,14 +601,89 @@ KsSwitchKernelStack(
     IN PVOID StackLimit
 );
 
+#ifndef MM_SHARED_USER_DATA_VA
 #define MM_SHARED_USER_DATA_VA 0x7FFE0000
+#endif
+
+#ifndef KI_USER_SHARED_DATA
 #define KI_USER_SHARED_DATA  0xFFBF0000UL
-#define SharedUserData          ((KUSER_SHARED_DATA * CONST)KI_USER_SHARED_DATA)
+#endif
+
+#ifndef SharedUserData
+    #if defined(BUILDING_VEAKRNL)
+        #define SharedUserData  ((KUSER_SHARED_DATA * const)KI_USER_SHARED_DATA)
+    #elif defined(BUILD_USER)
+        #define SharedUserData  ((const KUSER_SHARED_DATA * const)MM_SHARED_USER_DATA_VA)
+    #endif
+#endif
 
 extern PFN_NUMBER KiUserSharedDataPhysPage;
 
 VEASTATUS
 VEAPI
 MmMapUserSharedData(IN PEPROCESS Process);
+
+VOID
+VEAPI
+MiInitializeSystemPtes(
+    IN PMMPTE StartingPte,
+    IN ULONG NumberOfPtes,
+    IN MMSYSTEM_PTE_POOL_TYPE PoolType
+);
+
+PMMPTE
+VEAPI
+MiReserveAlignedSystemPtes(
+    IN ULONG NumberOfPtes,
+    IN MMSYSTEM_PTE_POOL_TYPE SystemPtePoolType,
+    IN ULONG Alignment
+);
+
+PMMPTE
+VEAPI
+MiReserveSystemPtes(
+    IN ULONG NumberOfPtes,
+    IN MMSYSTEM_PTE_POOL_TYPE SystemPtePoolType
+);
+
+VOID
+VEAPI
+MiReleaseSystemPtes(
+    IN PMMPTE StartingPte,
+    IN ULONG NumberOfPtes,
+    IN MMSYSTEM_PTE_POOL_TYPE SystemPtePoolType
+);
+
+NO_THREAD_SAFETY_ANALYSIS
+PVOID
+VEAPI
+MiMapTempPhysicalPage(
+    IN ULONG PhysAddr,
+    OUT PKIRQL OldIrql
+);
+
+NO_THREAD_SAFETY_ANALYSIS
+VOID
+VEAPI
+MiUnmapTempPhysicalPage(
+    IN KIRQL OldIrql
+);
+
+PMEMORY_AREA
+VEAPI
+MmpAllocateMemoryArea(VOID);
+
+VOID
+VEAPI
+MmpFreeMemoryArea(IN PMEMORY_AREA MemoryArea);
+
+VEASTATUS
+VEAPI
+MmNotPresentFaultSectionView(
+    IN PMMSUPPORT AddressSpace,
+    IN PMEMORY_AREA MemoryArea,
+    IN PVOID Address,
+    IN BOOLEAN Locked
+);
 
 /* EOF */

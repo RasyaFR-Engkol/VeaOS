@@ -8,6 +8,7 @@
 #include "../psdk/veaelf.h"
 #include <mmtype2.h>
 #include <sftypes.h>
+#include <psdk/kuser.h>
 
 /* TYPES */
 
@@ -103,6 +104,10 @@ RtlCheckBootFlag(
 );
 
 // AVL Specific
+
+VOID
+VEAPI
+RtlInitializeAvlTree(PRTL_AVL_TREE Tree);
 
 VOID 
 VEAPI 
@@ -1057,14 +1062,19 @@ RtlVeaStatusToUserError(
     #define HIWORD(l)           ((USHORT)(((ULONG_PTR)(l) >> 16) & 0xFFFF))
 #endif
 
+#ifndef MM_SHARED_USER_DATA_VA
+#define MM_SHARED_USER_DATA_VA  0x7FFE0000
+#endif
+
+#ifndef KI_USER_SHARED_DATA
+#define KI_USER_SHARED_DATA     0xFFBF0000UL
+#endif
+
 #if !defined(SharedUserData)
-    #include <psdk/kuser.h>
-    #define MM_SHARED_USER_DATA_VA 0x7FFE0000
-    #define KI_USER_SHARED_DATA  0xFFBF0000UL
     #if defined(BUILDING_VEAKRNL)
-        #define SharedUserData      ((KUSER_SHARED_DATA * const)KI_USER_SHARED_DATA)
+        #define SharedUserData  ((KUSER_SHARED_DATA * const)KI_USER_SHARED_DATA)
     #elif defined(BUILD_USER)
-        #define SharedUserData      ((const KUSER_SHARED_DATA * const)MM_SHARED_USER_DATA_VA)
+        #define SharedUserData  ((const KUSER_SHARED_DATA * const)MM_SHARED_USER_DATA_VA)
     #endif
 #endif
 
@@ -1173,5 +1183,24 @@ typedef struct _RTL_SYSTEM_TIME {
 #define TICKSTO1970         0x019db1ded53e8000i64
 #define TICKSTO1980         0x01a8e79fe1d58000i64
 #endif
+
+VEASTATUS
+VEAPI
+RtlNormalizePath(
+    IN PCHAR PointerPath,
+    OUT PCHAR NewPath
+);
+
+SIZE_T
+VEAPI
+RtlSizeHeap(PVOID HeapHandle, ULONG Flags, PVOID BaseAddress);
+
+BOOLEAN
+VEAPI
+RtlDestroyHeap(PVOID HeapHandle);
+
+PVOID
+VEAPI
+RtlReAllocateHeap(PVOID HeapHandle, ULONG Flags, PVOID BaseAddress, SIZE_T Size);
 
 /* EOF */

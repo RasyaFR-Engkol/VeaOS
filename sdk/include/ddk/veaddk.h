@@ -73,6 +73,7 @@ VEA_EXPORT LONG VEAPI ObReferenceObject( PVOID Object );
 VEA_EXPORT LONG VEAPI ObDereferenceObject( PVOID Object );
 VEA_EXPORT LONG VEAPI ObCreateSymbolicLink( PVOID ParentDirectory, PCHAR LinkName, PCHAR TargetPath );
 VEA_EXPORT VEASTATUS VEAPI ObCreateSymbolicLinkToObject( PVOID ParentDirectory, PCHAR LinkName, PVOID TargetObject );
+VEA_EXPORT VEASTATUS VEAPI ObCreateSymbolicObject2( PCHAR LinkName, PVOID TargetObject );
 VEA_EXPORT VEASTATUS VEAPI ObQueryNameString( IN PVOID Object, OUT PANSI_STRING ObjectNameInfo, IN ULONG Length, OUT PULONG ReturnLength );
 VEA_EXPORT VEASTATUS VEAPI ObDeleteSymbolicLink( PVOID ParentDirectory, PCHAR LinkName );
 VEA_EXPORT LONG VEAPI KsSetEvent( IN PKEVENT Event, IN BOOLEAN Wait );
@@ -147,6 +148,16 @@ VEA_EXPORT PSINGLE_LIST_ENTRY VEAFAST InterlockedPushEntrySList( IN PSLIST_HEADE
 VEA_EXPORT VOID VEAPI ProbeForRead( IN const PVOID Address, IN SIZE_T Length, IN ULONG Alignment );
 VEA_EXPORT VOID VEAPI ProbeForWrite(IN PVOID Address, IN SIZE_T Length, IN ULONG Alignment);
 VEA_EXPORT ULONGLONG VEAPI KsQueryInterruptTime(VOID);
+VEA_EXPORT VEASTATUS VEAPI VeaOpenVeaKey( OUT PHANDLE KeyHandle, IN ACCESS_MASK DesiredAccess, IN POBJECT_ATTRIBUTES ObjectAttributes );
+VEA_EXPORT VEASTATUS VEAPI VeaSetValueKey( IN HANDLE KeyHandle, IN PANSI_STRING ValueName, IN ULONG TitleIndex, IN ULONG Type, IN PVOID Data, IN ULONG DataSize );
+VEA_EXPORT VEASTATUS VEAPI VeaQueryValueKey( IN HANDLE KeyHandle, IN PANSI_STRING ValueName, OUT PULONG Type, OUT PVOID Data, IN ULONG DataSize, OUT PULONG ResultLength );
+VEA_EXPORT VEASTATUS VEAPI VeaCreateKey( OUT PHANDLE KeyHandle, IN ACCESS_MASK DesiredAccess, IN POBJECT_ATTRIBUTES ObjectAttributes, IN ULONG TitleIndex, IN PANSI_STRING Class OPTIONAL, IN ULONG CreateOptions, OUT PULONG Disposition OPTIONAL );
+VEA_EXPORT VOID VEAPI ObCloseHandle(IN HANDLE Handle, IN KPROCESSOR_MODE Mode);
+VEA_EXPORT VEASTATUS VEAPI VeaFlushKey( IN HANDLE KeyHandle );
+VEA_EXPORT VEASTATUS VEAPI KsDelayExecutionThread( IN KPROCESSOR_MODE WaitMode, IN BOOLEAN Alertable, IN PLARGE_INTEGER Interval );
+VEA_EXPORT VOID VEAPI KsAcquireSpinLockAtDpcLevel( IN OUT PKSPIN_LOCK Lock ) ACQUIRE(Lock);
+VEA_EXPORT VOID VEAPI KsReleaseSpinLockFromDpcLevel( IN OUT PKSPIN_LOCK Lock ) RELEASE(Lock);
+VEA_EXPORT LONG RtlRawStringLength(const char *string);
 
 #ifdef __cplusplus
 }

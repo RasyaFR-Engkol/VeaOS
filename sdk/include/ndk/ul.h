@@ -298,6 +298,13 @@ VeaSetEvent(
 
 VEASTATUS
 VEAPI
+VeaResetEvent(
+    IN HANDLE EventHandle,
+    OUT PLONG PreviousState OPTIONAL
+);
+
+VEASTATUS
+VEAPI
 VeaCreateEvent(
     OUT PHANDLE EventHandle,
     IN ACCESS_MASK DesiredAccess,
@@ -408,6 +415,13 @@ VEASTATUS
 VEAPI
 VeaQuerySystemTime(
     OUT PLARGE_INTEGER SystemTime
+);
+
+VEASTATUS
+VEAPI
+VeaPulseEvent(
+    IN HANDLE EventHandle,
+    OUT PLONG PreviousState OPTIONAL
 );
 
 /* EOF */

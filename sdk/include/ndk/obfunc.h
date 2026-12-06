@@ -60,6 +60,13 @@ ObCreateSymbolicLinkToObject(
 
 VEASTATUS
 VEAPI
+ObCreateSymbolicObject2(
+    PCHAR LinkName,
+    PVOID TargetObject
+);
+
+VEASTATUS
+VEAPI
 ObDeleteSymbolicLink(
     PVOID ParentDirectory,
     PCHAR LinkName
@@ -753,6 +760,12 @@ ObioParseFile(
     IN POB_LOOKUP_CONTEXT LookupContext,
     IN PVOID Context,
     OUT PVOID* ResolvedObject
+);
+
+VOID
+VEAPI
+ObioDeleteFile(
+    IN PVOID Object
 );
 
 PDEVICE_OBJECT

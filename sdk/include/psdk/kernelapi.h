@@ -6,6 +6,10 @@
 #include "usererror.h"
 #include <ndk/ptfunc.h>
 
+#ifndef WINAPI
+    #define WINAPI VEAPI
+#endif
+
 ULONG
 VEAPI
 BaseSetLastVeaError(
@@ -75,6 +79,193 @@ VOID
 VEAPI
 GetSystemTimeAsFileTime(
     OUT LPFILETIME lpSystemTimeAsFileTime
+);
+
+HMODULE
+VEAPI
+GetModuleHandleA(
+    IN PSTR lpModuleName OPTIONAL
+);
+
+BOOL
+WINAPI
+CloseHandle(
+    IN HANDLE hObject
+);
+
+BOOL
+WINAPI
+ReadFile(
+    IN  HANDLE       hFile,
+    OUT PVOID        lpBuffer,
+    IN  ULONG        nNumberOfBytesToRead,
+    OUT PULONG       lpNumberOfBytesRead OPTIONAL,
+    IN  LPOVERLAPPED lpOverlapped OPTIONAL
+);
+
+ULONG
+WINAPI
+GetFileSize(
+    IN  HANDLE hFile,
+    OUT PULONG lpFileSizeHigh OPTIONAL
+);
+
+HANDLE
+WINAPI
+CreateFileA(
+    IN PSTR                  lpFileName,
+    IN ULONG                 dwDesiredAccess,
+    IN ULONG                 dwShareMode,
+    IN PSECURITY_ATTRIBUTES  lpSecurityAttributes,
+    IN ULONG                 dwCreationDisposition,
+    IN ULONG                 dwFlagsAndAttributes,
+    IN HANDLE                hTemplateFile
+);
+
+BOOL
+WINAPI
+DeviceIoControl(
+    IN HANDLE       hDevice,
+    IN ULONG        dwIoControlCode,
+    IN PVOID        lpInBuffer OPTIONAL,
+    IN ULONG        nInBufferSize,
+    OUT PVOID       lpOutBuffer OPTIONAL,
+    IN ULONG        nOutBufferSize,
+    OUT PULONG      lpBytesReturned OPTIONAL,
+    IN OUT LPOVERLAPPED lpOverlapped OPTIONAL
+);
+
+HANDLE
+WINAPI
+CreateEventA(
+    IN PSECURITY_ATTRIBUTES lpEventAttributes OPTIONAL,
+    IN BOOL                 bManualReset,
+    IN BOOL                 bInitialState,
+    IN PSTR                 lpName OPTIONAL
+);
+
+ULONG
+WINAPI
+WaitForSingleObject(
+    IN HANDLE hHandle,
+    IN ULONG  dwMilliseconds
+);
+
+VOID
+WINAPI
+Sleep(
+    IN ULONG dwMilliseconds
+);
+
+HANDLE
+WINAPI
+CreateThread(
+    IN PSECURITY_ATTRIBUTES   lpThreadAttributes OPTIONAL,
+    IN SIZE_T                 dwStackSize,
+    IN PTHREAD_START_ROUTINE lpStartAddress,
+    IN PVOID                  lpParameter OPTIONAL,
+    IN ULONG                  dwCreationFlags,
+    OUT PULONG                lpThreadId OPTIONAL
+);
+
+VOID
+WINAPI
+ExitThread(
+    IN ULONG dwExitCode
+);
+
+BOOL
+WINAPI
+VirtualFree(
+    IN PVOID  lpAddress,
+    IN SIZE_T dwSize,
+    IN ULONG  dwFreeType
+);
+
+PVOID
+WINAPI
+VirtualAlloc(
+    IN PVOID  lpAddress OPTIONAL,
+    IN SIZE_T dwSize,
+    IN ULONG  flAllocationType,
+    IN ULONG  flProtect
+);
+
+HANDLE
+WINAPI
+GetProcessHeap(
+    VOID
+);
+
+HANDLE
+WINAPI
+HeapCreate(
+    IN DWORD  flOptions,
+    IN SIZE_T dwInitialSize,
+    IN SIZE_T dwMaximumSize
+);
+
+BOOL
+WINAPI
+HeapDestroy(
+    IN HANDLE hHeap
+);
+
+PVOID
+WINAPI
+HeapAlloc(
+    IN HANDLE hHeap,
+    IN DWORD  dwFlags,
+    IN SIZE_T dwBytes
+);
+
+PVOID
+WINAPI
+HeapReAlloc(
+    IN HANDLE hHeap,
+    IN DWORD  dwFlags,
+    IN PVOID lpMem,
+    IN SIZE_T dwBytes
+);
+
+BOOL
+WINAPI
+HeapFree(
+    IN HANDLE hHeap,
+    IN DWORD  dwFlags,
+    IN PVOID lpMem
+);
+
+SIZE_T
+WINAPI
+HeapSize(
+    IN HANDLE  hHeap,
+    IN DWORD   dwFlags,
+    IN PVOID lpMem
+);
+
+BOOL
+WINAPI
+PulseEvent(
+    IN HANDLE hEvent
+);
+
+BOOL
+WINAPI
+SetEvent(
+    IN HANDLE hEvent
+);
+
+BOOL
+WINAPI
+ResetEvent(
+    IN HANDLE hEvent
+);
+
+BOOL
+WINAPI
+ResetEvent(
+    IN HANDLE hEvent
 );
 
 /* EOF */

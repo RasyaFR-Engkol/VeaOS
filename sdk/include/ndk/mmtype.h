@@ -120,6 +120,8 @@ typedef struct _MMPTE_LIST
     ULONG NextEntry:20;
 } MMPTE_LIST;
 
+#define MM_EMPTY_PTE_LIST 0xFFFFF
+
 typedef struct _MMPTE_HARDWARE
 {
     ULONG Valid:1;
@@ -769,7 +771,6 @@ typedef struct _SECTION_OBJECT_POINTERS {
 #define MM_INVALID_PROTECTION  0xFFFFFFFF
 
 extern RTL_AVL_TREE MmSectionBasedTree;
-extern RTL_AVL_TREE MmKernelVadTree;
 
 typedef ULONG PFN_COUNT;
 
@@ -803,5 +804,39 @@ typedef ULONG PFN_COUNT;
 #endif
 
 #define KERNEL_STACK_GUARD_PAGES 1
+
+typedef enum _MMSYSTEM_PTE_POOL_TYPE
+{
+    SystemPteSpace,
+    NonPagedPoolExpansion,
+    MaximumPtePoolTypes
+} MMSYSTEM_PTE_POOL_TYPE;
+
+typedef struct _MEMORY_AREA
+{
+    MM_VAD VadNode;
+
+    ULONG Type;
+    ULONG Flags;
+    BOOLEAN DeleteInProgress;
+    ULONG Magic;
+
+    struct
+    {
+        LONGLONG ViewOffset;
+        PSEGMENT Segment;
+        LIST_ENTRY RegionListHead;
+    } SectionData;
+} MEMORY_AREA, *PMEMORY_AREA;
+
+#define MEMORY_AREA_SECTION_VIEW    1
+#define MEMORY_AREA_MAGIC           0x4D417265
+
+extern RTL_AVL_TREE MmKernelMemoryAreaTree;
+extern KSPIN_LOCK   MmKernelMemoryAreaLock;
+
+#define MM_SYSTEM_RANGE_START       ((PVOID)0xC0000000UL)
+#define MM_USER_PROBE_ADDRESS       0xBFFF0000UL
+#define MM_HIGHEST_USER_ADDRESS     ((PVOID)0xBFFEFFFFUL)
 
 /* EOF */

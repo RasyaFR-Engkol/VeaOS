@@ -24,7 +24,7 @@ extern "C" {
 #endif
 
 typedef USHORT ATOM;
-typedef INT    BOOL;
+typedef INT    BOOL, *PBOOL;
 typedef struct _SECURITY_ATTRIBUTES
 {
     DWORD nLength;
@@ -195,6 +195,10 @@ SetFocus(
     IN HWND hWnd
 );
 
+HWND
+WINAPI
+GetFocus(VOID);
+
 #define DefWindowProc DefWindowProcA
 
 typedef struct _SIZE {
@@ -246,25 +250,6 @@ BOOL    WINAPI GetTextExtentPoint32A(IN HDC hdc, IN PSTR lpString, IN INT c, OUT
 #define DT_NOCLIP               0x00000100
 #define DT_CALCRECT             0x00000400
 #define DT_NOPREFIX             0x00000800
-
-#define LF_FACESIZE             32
-
-typedef struct _LOGFONTA {
-    LONG lfHeight;
-    LONG lfWidth;
-    LONG lfEscapement;
-    LONG lfOrientation;
-    LONG lfWeight;
-    BYTE lfItalic;
-    BYTE lfUnderline;
-    BYTE lfStrikeOut;
-    BYTE lfCharSet;
-    BYTE lfOutPrecision;
-    BYTE lfClipPrecision;
-    BYTE lfQuality;
-    BYTE lfPitchAndFamily;
-    CHAR lfFaceName[LF_FACESIZE];
-} LOGFONTA, *PLOGFONTA, *LPLOGFONTA;
 
 HFONT   WINAPI CreateFontIndirectA(IN CONST LOGFONTA *lplf);
 HFONT   WINAPI CreateFontA(
@@ -622,6 +607,15 @@ BOOL WINAPI DeregisterShellHookWindow(IN HWND hWnd);
 #define MB_YESNO                    0x00000004L
 #define MB_RETRYCANCEL              0x00000005L
 #define MB_TYPEMASK                 0x0000000FL
+#define MB_ICONMASK                 0x000000F0L
+#define MB_DEFMASK                  0x00000F00L
+#define MB_MODEMASK                 0x00003000L
+#define MB_MISCMASK                 0x0000C000L
+
+#define MB_DEFBUTTON1           0x00000000L
+#define MB_DEFBUTTON2           0x00000100L
+#define MB_DEFBUTTON3           0x00000200L
+#define MB_DEFBUTTON4           0x00000300L
 
 /* MessageBox Flags (Icons) */
 #define MB_ICONHAND                 0x00000010L
@@ -666,6 +660,141 @@ HMODULE
 VEAPI
 LoadLibraryA(
     IN PCSTR lpLibFileName
+);
+
+ATOM
+VEAPI
+RegisterClassExA(
+    IN CONST WNDCLASSEXA *lpwcx
+);
+
+BOOL
+VEAPI
+SystemParametersInfoA(
+    IN     UINT  uiAction,
+    IN     UINT  uiParam,
+    IN OUT PVOID pvParam,
+    IN     UINT  fWinIni
+);
+
+HANDLE
+WINAPI
+LoadImageA(
+    IN HINSTANCE hInst,
+    IN PSTR    name,
+    IN UINT      type,
+    IN INT       cx,
+    IN INT       cy,
+    IN UINT      fuLoad
+);
+
+SHORT WINAPI GetAsyncKeyState(INT vKey);
+SHORT WINAPI GetKeyState(INT nVirtKey);
+
+BOOL
+MapDialogRect(
+    IN     HWND   hDlg,
+    IN OUT LPRECT lpRect
+);
+
+BOOL
+EndDialog(
+    HWND    hDlg,
+    INT_PTR nResult
+);
+
+INT
+GetDlgCtrlID(
+    IN HWND hWnd
+);
+
+HWND
+GetDlgItem(
+    IN HWND hDlg,
+    IN INT  nIDDlgItem
+);
+
+LRESULT
+SendDlgItemMessageA(
+    IN HWND   hDlg,
+    IN INT    nIDDlgItem,
+    IN UINT   Msg,
+    IN WPARAM wParam,
+    IN LPARAM lParam
+);
+
+BOOL
+SetDlgItemTextA(
+    IN HWND  hDlg,
+    IN INT   nIDDlgItem,
+    IN PCSTR lpString
+);
+
+UINT
+GetDlgItemTextA(
+    IN  HWND hDlg,
+    IN  INT  nIDDlgItem,
+    OUT PSTR lpString,
+    IN  INT  cchMax
+);
+
+BOOL
+SetDlgItemInt(
+    IN HWND hDlg,
+    IN INT  nIDDlgItem,
+    IN UINT uValue,
+    IN BOOL bSigned
+);
+
+UINT
+GetDlgItemInt(
+    IN  HWND  hDlg,
+    IN  INT   nIDDlgItem,
+    OUT PBOOL lpTranslated,
+    IN  BOOL  bSigned
+);
+
+BOOL
+IsDialogMessageA(
+    IN HWND  hDlg,
+    IN LPMSG lpMsg
+);
+
+HWND
+CreateDialogIndirectParamA(
+    IN HINSTANCE      hInstance,
+    IN LPCDLGTEMPLATE lpTemplate,
+    IN HWND           hWndParent,
+    IN DLGPROC        lpDialogFunc,
+    IN LPARAM         dwInitParam
+);
+
+INT_PTR
+DialogBoxIndirectParamA(
+    IN HINSTANCE      hInstance,
+    IN LPCDLGTEMPLATE hDialogTemplate,
+    IN HWND           hWndParent,
+    IN DLGPROC        lpDialogFunc,
+    IN LPARAM         dwInitParam
+);
+
+BOOL
+IsChild(
+    IN HWND hWndParent,
+    IN HWND hWnd
+);
+
+BOOL
+CheckDlgButton(
+    IN HWND hDlg,
+    IN INT  nIDButton,
+    IN UINT uCheck
+);
+
+UINT
+IsDlgButtonChecked(
+    IN HWND hDlg,
+    IN INT  nIDButton
 );
 
 #ifdef __cplusplus

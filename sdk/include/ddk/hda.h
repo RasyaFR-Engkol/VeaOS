@@ -1,0 +1,208 @@
+#pragma once
+
+
+typedef struct _HDA_STREAM_POSITION {
+    ULONG   PlayOffset; 
+    ULONG   BufferSize;     
+    ULONG   ChunkSize;          
+    ULONG   CurrentChunk;     
+    ULONG   CompletedChunks;  
+    BOOLEAN IsRunning;        
+} HDA_STREAM_POSITION, *PHDA_STREAM_POSITION;
+
+typedef struct _HDA_WRITE_PACKET {
+    ULONG   Offset;   
+    ULONG   Length;  
+    UCHAR   Data[1];   
+} HDA_WRITE_PACKET, *PHDA_WRITE_PACKET;
+
+typedef struct _HDA_STREAM_FORMAT_PARAMS {
+    ULONG   SampleRate;         
+    USHORT  BitsPerSample;      
+    USHORT  Channels;           
+} HDA_STREAM_FORMAT_PARAMS, *PHDA_STREAM_FORMAT_PARAMS;
+
+typedef struct _HDA_VOLUME_PARAMS {
+    UCHAR   Left;               
+    UCHAR   Right;              
+    BOOLEAN Mute;               
+} HDA_VOLUME_PARAMS, *PHDA_VOLUME_PARAMS;
+
+#define IOCTL_HDA_START_STREAM  CTL_CODE(FILE_DEVICE_SOUND, 0x801, OIP_METHOD_BUFFERED, FILE_ANY_ACCESS)
+#define IOCTL_HDA_STOP_STREAM   CTL_CODE(FILE_DEVICE_SOUND, 0x802, OIP_METHOD_BUFFERED, FILE_ANY_ACCESS)
+#define IOCTL_HDA_GET_BUFFER    CTL_CODE(FILE_DEVICE_SOUND, 0x803, OIP_METHOD_BUFFERED, FILE_ANY_ACCESS)
+#define IOCTL_HDA_REGISTER_EVENT CTL_CODE(FILE_DEVICE_SOUND, 0x804, OIP_METHOD_BUFFERED, FILE_ANY_ACCESS)
+#define IOCTL_HDA_GET_POSITION CTL_CODE(FILE_DEVICE_SOUND, 0x805, OIP_METHOD_BUFFERED, FILE_ANY_ACCESS)
+#define IOCTL_HDA_WRITE_BUFFER  CTL_CODE(FILE_DEVICE_SOUND, 0x806, OIP_METHOD_BUFFERED, FILE_ANY_ACCESS)
+#define IOCTL_HDA_SET_FORMAT    OIP_IOCTL_CODE(FILE_DEVICE_SOUND, 0x807, OIP_METHOD_BUFFERED, FILE_ANY_ACCESS)
+#define IOCTL_HDA_SET_VOLUME    OIP_IOCTL_CODE(FILE_DEVICE_SOUND, 0x808, OIP_METHOD_BUFFERED, FILE_ANY_ACCESS)
+#define IOCTL_HDA_SEND_VERB      CTL_CODE(FILE_DEVICE_SOUND, 0x809, OIP_METHOD_BUFFERED, FILE_ANY_ACCESS)
+#define IOCTL_HDA_GET_CODEC_INFO CTL_CODE(FILE_DEVICE_SOUND, 0x80A, OIP_METHOD_BUFFERED, FILE_ANY_ACCESS)
+
+typedef struct _HDA_VERB_TRANSACTION {
+    ULONG   Command;
+    ULONG   Response;
+} HDA_VERB_TRANSACTION, *PHDA_VERB_TRANSACTION;
+
+typedef struct _HDA_CODEC_INFO {
+    UCHAR   CodecAddress;       
+    UCHAR   AfgNid;             
+    UCHAR   StreamTag;          
+    UCHAR   Reserved;
+    USHORT  VendorId;          
+    USHORT  DeviceId;        
+} HDA_CODEC_INFO, *PHDA_CODEC_INFO;
+
+
+//
+// Widget Type
+//
+#define HDA_WTYPE_AUDIO_OUT   0x0
+#define HDA_WTYPE_AUDIO_IN    0x1
+#define HDA_WTYPE_MIXER       0x2
+#define HDA_WTYPE_SELECTOR    0x3
+#define HDA_WTYPE_PIN         0x4
+
+//
+// WIDGET_CAPS bits
+//
+#define HDA_WCAP_IN_AMP        (1 << 1)
+#define HDA_WCAP_OUT_AMP       (1 << 2)
+#define HDA_WCAP_AMP_OVERRIDE  (1 << 3)
+#define HDA_WCAP_CONN_LIST     (1 << 8)
+#define HDA_WCAP_POWER_CTRL    (1 << 10)
+
+//
+// PIN_CAPS bits
+//
+#define HDA_PINCAP_HP_DRIVE    (1 << 3)
+#define HDA_PINCAP_OUTPUT      (1 << 4)
+#define HDA_PINCAP_EAPD        (1 << 16)
+
+//
+// Pin Widget Control
+//
+#define HDA_PINCTL_OUT_EN      0x40
+#define HDA_PINCTL_HP_EN       0x80
+
+/* Command With param */
+#define COMMAND_HDA_CAD(c)   ((ULONG)((c)  & 0x0F) << 28)
+#define COMMAND_HDA_NID(n)   ((ULONG)((n)  & 0xFF) << 20)
+#define COMMAND_HDA_MAKE12(cad, nid, verb, payload) \
+    (COMMAND_HDA_CAD(cad) | COMMAND_HDA_NID(nid) | \
+     ((ULONG)((verb) & 0xFFF) << 8) | (ULONG)((payload) & 0xFF))
+#define COMMAND_HDA_MAKE4(cad, nid, verb, payload) \
+    (COMMAND_HDA_CAD(cad) | COMMAND_HDA_NID(nid) | \
+     ((ULONG)((verb) & 0xF) << 16) | (ULONG)((payload) & 0xFFFF))
+
+//
+// Intel HDA Command
+//
+#define COMMAND_HDA_VERB_GET_PARAMETER        0xF00
+#define COMMAND_HDA_VERB_GET_CONN_SELECT      0xF01
+#define COMMAND_HDA_VERB_SET_CONN_SELECT      0x701
+#define COMMAND_HDA_VERB_GET_CONN_LIST        0xF02
+#define COMMAND_HDA_VERB_GET_PROC_STATE       0xF03
+#define COMMAND_HDA_VERB_SET_PROC_STATE       0x703
+#define COMMAND_HDA_VERB_GET_POWER_STATE      0xF05
+#define COMMAND_HDA_VERB_SET_POWER_STATE      0x705
+#define COMMAND_HDA_VERB_GET_STREAM_CHAN      0xF06
+#define COMMAND_HDA_VERB_SET_STREAM_CHAN      0x706
+#define COMMAND_HDA_VERB_GET_PIN_CTRL         0xF07
+#define COMMAND_HDA_VERB_SET_PIN_CTRL         0x707
+#define COMMAND_HDA_VERB_GET_UNSOL_RESP       0xF08
+#define COMMAND_HDA_VERB_SET_UNSOL_RESP       0x708
+#define COMMAND_HDA_VERB_GET_PIN_SENSE        0xF09
+#define COMMAND_HDA_VERB_EXEC_PIN_SENSE       0x709
+#define COMMAND_HDA_VERB_GET_EAPD             0xF0C
+#define COMMAND_HDA_VERB_SET_EAPD             0x70C
+#define COMMAND_HDA_VERB_GET_GPIO_DATA        0xF15
+#define COMMAND_HDA_VERB_SET_GPIO_DATA        0x715
+#define COMMAND_HDA_VERB_GET_GPIO_MASK        0xF16
+#define COMMAND_HDA_VERB_SET_GPIO_MASK        0x716
+#define COMMAND_HDA_VERB_GET_GPIO_DIR         0xF17
+#define COMMAND_HDA_VERB_SET_GPIO_DIR         0x717
+#define COMMAND_HDA_VERB_GET_CONFIG_DEFAULT   0xF1C
+#define COMMAND_HDA_VERB_GET_SUBSYSTEM_ID     0xF20
+#define COMMAND_HDA_VERB_FUNC_GROUP_RESET     0x7FF
+#define COMMAND_HDA_VERB_GET_CONV_FORMAT      0xA
+#define COMMAND_HDA_VERB_SET_CONV_FORMAT      0x2
+#define COMMAND_HDA_VERB_GET_AMP_GAIN         0xB
+#define COMMAND_HDA_VERB_SET_AMP_GAIN         0x3
+#define COMMAND_HDA_PARAM_VENDOR_ID           0x00
+#define COMMAND_HDA_PARAM_REVISION_ID         0x02
+#define COMMAND_HDA_PARAM_SUB_NODE_COUNT      0x04
+#define COMMAND_HDA_PARAM_FUNC_GROUP_TYPE     0x05
+#define COMMAND_HDA_PARAM_AFG_CAPS            0x08
+#define COMMAND_HDA_PARAM_WIDGET_CAPS         0x09
+#define COMMAND_HDA_PARAM_PCM_SIZE_RATE       0x0A
+#define COMMAND_HDA_PARAM_STREAM_FORMATS      0x0B
+#define COMMAND_HDA_PARAM_PIN_CAPS            0x0C
+#define COMMAND_HDA_PARAM_INPUT_AMP_CAPS      0x0D
+#define COMMAND_HDA_PARAM_CONN_LIST_LEN       0x0E
+#define COMMAND_HDA_PARAM_POWER_STATES        0x0F
+#define COMMAND_HDA_PARAM_PROC_CAPS           0x10
+#define COMMAND_HDA_PARAM_GPIO_COUNT          0x11
+#define COMMAND_HDA_PARAM_OUTPUT_AMP_CAPS     0x12
+#define COMMAND_HDA_PARAM_VOLUME_KNOB_CAPS    0x13
+
+//
+// Amplifier Gain Payload Bits
+//
+#define COMMAND_HDA_AMP_SET_OUTPUT   0x8000
+#define COMMAND_HDA_AMP_SET_INPUT    0x4000
+#define COMMAND_HDA_AMP_SET_LEFT     0x2000
+#define COMMAND_HDA_AMP_SET_RIGHT    0x1000
+#define COMMAND_HDA_AMP_INDEX(i)     (((i) & 0x0F) << 8)
+#define COMMAND_HDA_AMP_MUTE         0x0080
+#define COMMAND_HDA_AMP_GAIN(g)      ((g) & 0x7F)
+
+// 
+// Shortcut Commands
+//
+#define COMMAND_HDA_GET_PARAMETER(cad, nid, param) \
+    COMMAND_HDA_MAKE12(cad, nid, COMMAND_HDA_VERB_GET_PARAMETER, param)
+
+#define COMMAND_HDA_GET_VENDOR_ID(cad, nid) \
+    COMMAND_HDA_GET_PARAMETER(cad, nid, COMMAND_HDA_PARAM_VENDOR_ID)
+
+#define COMMAND_HDA_GET_SUB_NODE_COUNT(cad, nid) \
+    COMMAND_HDA_GET_PARAMETER(cad, nid, COMMAND_HDA_PARAM_SUB_NODE_COUNT)
+
+#define COMMAND_HDA_GET_WIDGET_CAPS(cad, nid) \
+    COMMAND_HDA_GET_PARAMETER(cad, nid, COMMAND_HDA_PARAM_WIDGET_CAPS)
+
+#define COMMAND_HDA_GET_CONFIG_DEFAULT(cad, nid) \
+    COMMAND_HDA_MAKE12(cad, nid, COMMAND_HDA_VERB_GET_CONFIG_DEFAULT, 0)
+
+#define COMMAND_HDA_SET_POWER_STATE(cad, nid, d) \
+    COMMAND_HDA_MAKE12(cad, nid, COMMAND_HDA_VERB_SET_POWER_STATE, d)
+
+#define COMMAND_HDA_SET_PIN_CTRL(cad, nid, v) \
+    COMMAND_HDA_MAKE12(cad, nid, COMMAND_HDA_VERB_SET_PIN_CTRL, v)
+
+#define COMMAND_HDA_SET_STREAM_CHAN(cad, nid, stream, chan) \
+    COMMAND_HDA_MAKE12(cad, nid, COMMAND_HDA_VERB_SET_STREAM_CHAN, \
+                       (((stream) & 0x0F) << 4) | ((chan) & 0x0F))
+
+#define COMMAND_HDA_SET_CONV_FORMAT(cad, nid, fmt) \
+    COMMAND_HDA_MAKE4(cad, nid, COMMAND_HDA_VERB_SET_CONV_FORMAT, fmt)
+
+#define COMMAND_HDA_SET_AMP_GAIN(cad, nid, flags) \
+    COMMAND_HDA_MAKE4(cad, nid, COMMAND_HDA_VERB_SET_AMP_GAIN, flags)
+
+#define HDA_MAX_WIDGETS     128
+#define HDA_MAX_CONN        16
+#define HDA_MAX_PATH        8
+
+typedef struct _HDA_WIDGET {
+    UCHAR   Nid;
+    UCHAR   Type;
+    UCHAR   ConnCount;
+    UCHAR   Conn[HDA_MAX_CONN];
+    ULONG   Caps;
+    ULONG   PinCaps;
+    ULONG   PinConfig;
+} HDA_WIDGET, *PHDA_WIDGET;
+
+/* EOF */

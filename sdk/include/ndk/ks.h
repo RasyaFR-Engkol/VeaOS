@@ -9,8 +9,6 @@
 
 // #define SPINLOCK_DBG 1
 
-typedef ULONG_PTR CAPABILITY("mutex") KSPIN_LOCK, *PKSPIN_LOCK;
-
 /* Simplified Dispatcher Header */
 typedef struct _DISPATCHER_HEADER
 {
@@ -295,6 +293,7 @@ typedef struct _KTHREAD {
     UCHAR FxSaveBuffer[528];
     PVOID Win32Thread;
     BOOLEAN LargeStack;
+    BOOLEAN InCfsTree;
 } KTHREAD, *PKTHREAD;
 
 _Static_assert(__builtin_offsetof(KTHREAD, Dispatcher) == 0,
@@ -1211,5 +1210,12 @@ KsSetSystemTime(
 ULONGLONG
 VEAPI
 KsQueryInterruptTime(VOID);
+
+LONG
+VEAPI
+KsPulseEvent(
+    IN PKEVENT Event,
+    IN BOOLEAN Wait
+);
 
 /* EOF */

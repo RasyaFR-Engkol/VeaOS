@@ -44,8 +44,10 @@ DEFINE_HANDLE(HPALETTE);
 DEFINE_HANDLE(HCOLORSPACE);
 DEFINE_HANDLE(HMETAFILE);
 DEFINE_HANDLE(HENHMETAFILE);
+DEFINE_HANDLE(HDEV);
+DEFINE_HANDLE(DHPDEV);
 
-typedef LONG_PTR LRESULT;
+typedef LONG_PTR LRESULT, LSTATUS;
 typedef ULONG_PTR WPARAM;
 typedef LONG_PTR  LPARAM;
 
@@ -71,8 +73,10 @@ typedef LRESULT (CALLBACK *WNDPROC)(
 #define WM_CLOSE                0x0010
 #define WM_QUIT                 0x0012
 #define WM_ERASEBKGND           0x0014
+#define WM_GETMINMAXINFO        0x0024
+#define WM_SETTINGCHANGE        26
 #define WM_CANCELMODE           31
-#define WM_COPYDATA 74
+#define WM_COPYDATA             74
 #define WM_NCDESTROY            0x0082
 #define WM_KEYDOWN              0x0100
 #define WM_KEYUP                0x0101
@@ -99,9 +103,13 @@ typedef LRESULT (CALLBACK *WNDPROC)(
 #define WM_MOUSEFIRST 512
 #define WM_TIMER 275
 #define WM_DRAWITEM         0x002B
+#define WM_USER 0x0400
 #define WM_SHELLHOOKMESSAGE         0xC001
 
 #define WS_OVERLAPPED           0x00000000L
+#define WS_EX_TOOLWINDOW        0x00000080L
+#define WS_CLIPCHILDREN         0x02000000L
+#define WS_CLIPSIBLINGS         0x04000000L
 #define WS_POPUP                0x80000000L
 #define WS_CHILD                0x40000000L
 #define WS_THICKFRAME           0x00040000L
@@ -154,12 +162,18 @@ typedef WNDCLASSEXA WNDCLASSEX, *PWNDCLASSEX, *NPWNDCLASSEX, *LPWNDCLASSEX;
 
 #define USER_CALLBACK_WNDPROC   0
 
+#define WNDPROC_FLAG_LPARAM_OFFSET  0x00000001
+#define WNDPROC_MAX_FIXUPS          4
+
 typedef struct _WNDPROC_CALLBACK_ARGS {
-    WNDPROC   lpfnWndProc;      /* +0  */
-    HWND      hWnd;             /* +4  */
-    ULONG     Msg;              /* +8  */
-    ULONG_PTR wParam;           /* +12 */
-    LONG_PTR  lParam;           /* +16 */
+    PVOID     lpfnWndProc;              /* +0x00 */
+    HWND      hWnd;                     /* +0x04 */
+    ULONG     Msg;                      /* +0x08 */
+    WPARAM    wParam;                   /* +0x0C */
+    LPARAM    lParam;                   /* +0x10 (berisi offset dari awal Args jika flag aktif) */
+    ULONG     Flags;                    /* +0x14 */
+    ULONG     FixupCount;               /* +0x18 */
+    ULONG     FixupOffsets[WNDPROC_MAX_FIXUPS]; /* +0x1C: offset field pointer di dalam payload */
 } WNDPROC_CALLBACK_ARGS, *PWNDPROC_CALLBACK_ARGS;
 
 typedef struct tagCREATESTRUCTA
@@ -190,9 +204,34 @@ typedef struct tagCREATESTRUCTA
 #define WS_EX_APPWINDOW     0x00040000L
 
 /* Static (Label) Styles */
-#define SS_LEFT             0x00000000L
-#define SS_CENTER           0x00000001L
-#define SS_RIGHT            0x00000002L
+#define SS_LEFT             0x0000L
+#define SS_CENTER           0x0001L
+#define SS_RIGHT            0x0002L
+#define SS_ICON             0x0003L
+#define SS_BLACKRECT        0x0004L
+#define SS_GRAYRECT         0x0005L
+#define SS_WHITERECT        0x0006L
+#define SS_BLACKFRAME       0x0007L
+#define SS_GRAYFRAME        0x0008L
+#define SS_WHITEFRAME       0x0009L
+#define SS_USERITEM         0x000AL
+#define SS_SIMPLE           0x000BL
+#define SS_LEFTNOWORDWRAP   0x000CL
+#define SS_OWNERDRAW        0x000DL
+#define SS_REALSIZEIMAGE    0x0800L
+#define SS_BITMAP           0x000EL
+#define SS_ETCHEDHORZ       0x0010L
+#define SS_ETCHEDVERT       0x0011L
+#define SS_ETCHEDFRAME      0x0012L
+#define SS_TYPEMASK         0x001FL
+#define SS_NOPREFIX         0x0080L
+#define SS_NOTIFY           0x0100L
+#define SS_CENTERIMAGE      0x0200L
+#define SS_SUNKEN           0x1000L
+
+#define STN_CLICKED         0
+#define STM_SETIMAGE        0x0172
+#define STM_GETIMAGE        0x0173
 
 /* Edit (TextBox) Styles */
 #define ES_LEFT             0x0000L
@@ -207,6 +246,14 @@ typedef struct tagCREATESTRUCTA
 #define BS_DEFPUSHBUTTON    0x00000001L
 #define BS_OWNERDRAW        0x0000000BL
 #define BS_TYPEMASK         0x0000000FL
+#define BS_ICON             0x00000040L
+#define BS_BITMAP           0x00000080L
+#define BS_CHECKBOX         0x00000002L
+#define BS_AUTOCHECKBOX     0x00000003L
+#define BS_3STATE           0x00000005L
+#define BS_AUTO3STATE       0x00000006L
+#define BS_LEFTTEXT         0x00000020L
+#define BS_RIGHTBUTTON      BS_LEFTTEXT
 #define BN_CLICKED          0
 
 /* Messages & Helper Macros */
@@ -254,7 +301,10 @@ typedef struct tagCREATESTRUCTA
 
 #define LOWORD(l)           ((USHORT)((ULONG_PTR)(l) & 0xFFFF))
 #define HIWORD(l)           ((USHORT)(((ULONG_PTR)(l) >> 16) & 0xFFFF))
+#define MAKEWORD(a,b)       ((WORD)(((BYTE)(a))|(((WORD)((BYTE)(b)))<<8)))
+#define MAKELONG(a,b)       ((LONG)(((WORD)(a))|(((DWORD)((WORD)(b)))<<16)))
 #define MAKEWPARAM(l, h)    ((WPARAM)(((USHORT)(l)) | ((ULONG)((USHORT)(h)) << 16)))
+#define MAKELRESULT(l,h)    ((LRESULT)(DWORD)MAKELONG(l,h))
 
 #ifndef MAKEINTRESOURCEA
 #define MAKEINTRESOURCEA(i) ((PSTR)((ULONG_PTR)((USHORT)(i))))
@@ -443,6 +493,7 @@ typedef struct tagCREATESTRUCTA
 #define COLOR_BTNSHADOW         16
 #define COLOR_GRAYTEXT          17
 #define COLOR_BTNTEXT           18
+#define COLOR_BTNHIGHLIGHT      20
 #define COLOR_3DFACE            COLOR_BTNFACE
 #define COLOR_DESKTOP           COLOR_BACKGROUND
 
@@ -649,5 +700,287 @@ typedef struct _SYSTEMTIME {
     USHORT wSecond;
     USHORT wMilliseconds;
 } SYSTEMTIME, *PSYSTEMTIME, *LPSYSTEMTIME;
+
+#define HWND_BROADCAST (HWND)(ULONG_PTR)0xFFFF
+
+#define WM_WINDOWPOSCHANGING    0x0046
+#define WM_WINDOWPOSCHANGED     0x0047
+
+typedef struct tagWINDOWPOS {
+    HWND hwnd;
+    HWND hwndInsertAfter;
+    int  x;
+    int  y;
+    int  cx;
+    int  cy;
+    UINT flags;
+} WINDOWPOS, *LPWINDOWPOS, *PWINDOWPOS;
+
+typedef struct tagPOINT
+{
+    LONG x;
+    LONG y;
+} POINT, *PPOINT, *LPPOINT;
+
+typedef struct tagMINMAXINFO {
+    POINT ptReserved;
+    POINT ptMaxSize;
+    POINT ptMaxPosition;
+    POINT ptMinTrackSize;
+    POINT ptMaxTrackSize;
+} MINMAXINFO, *PMINMAXINFO, *LPMINMAXINFO;
+
+#define WS_EX_NOACTIVATE    0x08000000L
+
+/* Wallpaper Style Constants */
+#define WPSTYLE_CENTER              0
+#define WPSTYLE_TILE                1
+#define WPSTYLE_STRETCH             2
+
+/* SystemParametersInfo Flags (fWinIni) */
+#define SPIF_UPDATEINIFILE          0x0001
+#define SPIF_SENDCHANGE             0x0002
+#define SPIF_SENDWININICHANGE       SPIF_SENDCHANGE
+
+/* SystemParametersInfo Actions (uiAction) */
+#define SPI_GETBEEP                 0x0001
+#define SPI_SETBEEP                 0x0002
+#define SPI_GETMOUSE                0x0003
+#define SPI_SETMOUSE                0x0004
+#define SPI_GETBORDER               0x0005
+#define SPI_SETBORDER               0x0006
+#define SPI_GETKEYBOARDSPEED        0x000A
+#define SPI_SETKEYBOARDSPEED        0x000B
+#define SPI_GETSCREENSAVETIMEOUT    0x000E
+#define SPI_SETSCREENSAVETIMEOUT    0x000F
+#define SPI_GETSCREENSAVEACTIVE     0x0010
+#define SPI_SETSCREENSAVEACTIVE     0x0011
+#define SPI_SETDESKWALLPAPER        0x0014
+#define SPI_SETDESKPATTERN          0x0015
+#define SPI_GETKEYBOARDDELAY        0x0016
+#define SPI_SETKEYBOARDDELAY        0x0017
+#define SPI_SETDOUBLECLKWIDTH       0x001D
+#define SPI_SETDOUBLECLKHEIGHT      0x001E
+#define SPI_GETDOUBLECLKTIME        0x001F
+#define SPI_SETDOUBLECLKTIME        0x0020
+#define SPI_SETMOUSEBUTTONSWAP      0x0021
+#define SPI_GETDRAGFULLWINDOWS      0x0026
+#define SPI_SETDRAGFULLWINDOWS      0x0027
+#define SPI_GETNONCLIENTMETRICS     0x0029
+#define SPI_SETNONCLIENTMETRICS     0x002A
+#define SPI_GETICONMETRICS          0x002D
+#define SPI_SETICONMETRICS          0x002E
+#define SPI_SETWORKAREA             0x002F
+#define SPI_GETWORKAREA             0x0030
+#define SPI_GETFONTSMOOTHING        0x004A
+#define SPI_SETFONTSMOOTHING        0x004B
+#define SPI_GETWHEELSCROLLLINES     0x0068
+#define SPI_SETWHEELSCROLLLINES     0x0069
+#define SPI_GETMOUSESPEED           0x0070
+#define SPI_SETMOUSESPEED           0x0071
+#define SPI_GETDESKWALLPAPER        0x0073
+#define SPI_GETFLATMENU             0x1022
+#define SPI_SETFLATMENU             0x1023
+#define SPI_GETDROPSHADOW           0x1024
+#define SPI_SETDROPSHADOW           0x1025
+#define SPI_GETCARETWIDTH           0x2006
+#define SPI_SETCARETWIDTH           0x2007
+
+#define VEAPI_SYS_COLOR_COUNT       31
+
+#define MAX_PATH 255
+
+#define CREATE_NEW	1
+#define CREATE_ALWAYS	2
+#define OPEN_EXISTING	3
+#define OPEN_ALWAYS	4
+#define TRUNCATE_EXISTING	5
+
+#define INVALID_HANDLE_VALUE (HANDLE)(-1)
+#define INVALID_FILE_SIZE 0xFFFFFFFF
+
+typedef struct _OVERLAPPED
+{
+    ULONG_PTR Internal;
+    ULONG_PTR InternalHigh;
+    union
+    {
+        struct
+        {
+            DWORD Offset;
+            DWORD OffsetHigh;
+        } DUMMYSTRUCTNAME;
+        PVOID Pointer;
+    };
+    HANDLE hEvent;
+} OVERLAPPED, *POVERLAPPED, *LPOVERLAPPED;
+
+#define IMAGE_BITMAP	0
+#define IMAGE_ICON	1
+#define IMAGE_CURSOR	2
+#define IMAGE_ENHMETAFILE	3
+#define LR_DEFAULTCOLOR 0
+#define LR_MONOCHROME 1
+#define LR_COLOR 2
+#define LR_COPYRETURNORG 4
+#define LR_COPYDELETEORG 8
+#define LR_LOADFROMFILE 16
+#define LR_LOADTRANSPARENT 32
+#define LR_DEFAULTSIZE 64
+#define LR_LOADREALSIZE 128
+#define LR_VGACOLOR 128
+#define LR_LOADMAP3DCOLORS 4096
+#define LR_CREATEDIBSECTION 8192
+#define LR_COPYFROMRESOURCE 0x4000
+#define LR_SHARED 32768
+
+typedef struct tagBITMAP {
+	LONG	bmType;
+	LONG	bmWidth;
+	LONG	bmHeight;
+	LONG	bmWidthBytes;
+	WORD	bmPlanes;
+	WORD	bmBitsPixel;
+	PVOID	bmBits;
+} BITMAP,*PBITMAP,*LPBITMAP;
+
+#define LF_FACESIZE             32
+
+typedef struct _LOGFONTA {
+    LONG lfHeight;
+    LONG lfWidth;
+    LONG lfEscapement;
+    LONG lfOrientation;
+    LONG lfWeight;
+    BYTE lfItalic;
+    BYTE lfUnderline;
+    BYTE lfStrikeOut;
+    BYTE lfCharSet;
+    BYTE lfOutPrecision;
+    BYTE lfClipPrecision;
+    BYTE lfQuality;
+    BYTE lfPitchAndFamily;
+    CHAR lfFaceName[LF_FACESIZE];
+} LOGFONTA, *PLOGFONTA, *LPLOGFONTA;
+
+#define WAIT_OBJECT_0 0
+#define WAIT_ABANDONED_0 128
+#define WAIT_TIMEOUT 258
+#define WAIT_ABANDONED 128
+#define WAIT_FAILED ((DWORD)0xFFFFFFFF)
+
+#define INFINITE	0xFFFFFFFF
+
+#define HKEY_CLASSES_ROOT        ((HKEY)(ULONG_PTR)0x80000000)
+#define HKEY_CURRENT_USER        ((HKEY)(ULONG_PTR)0x80000001)
+#define HKEY_LOCAL_MACHINE       ((HKEY)(ULONG_PTR)0x80000002)
+#define HKEY_USERS               ((HKEY)(ULONG_PTR)0x80000003)
+
+#define IS_PREDEFINED_HKEY(h)    (((ULONG_PTR)(h) & 0xF0000000) == 0x80000000)
+
+typedef ULONG ACCESS_MASK;
+typedef ACCESS_MASK REGSAM;
+
+#define SERVICE_WIN32_OWN_PROCESS   0x00000010
+#define SERVICE_AUTO_START          0x00000002
+
+#define SERVICE_STOPPED             0x00000001
+#define SERVICE_START_PENDING       0x00000002
+#define SERVICE_RUNNING             0x00000004
+#define SERVICE_STOP_PENDING        0x00000008
+
+#define EN_CHANGE 0x0300
+
+#define EM_GETSEL       0x00B0
+#define EM_SETSEL       0x00B1
+#define EM_REPLACESEL   0x00C2
+
+#define HTTRANSPARENT (-1)
+
+//
+// BM 
+//
+
+#define BM_GETCHECK         0x00F0
+#define BM_SETCHECK         0x00F1
+#define BM_GETSTATE         0x00F2
+#define BM_SETSTATE         0x00F3
+#define BM_SETSTYLE         0x00F4
+#define BM_CLICK            0x00F5
+#define BM_GETIMAGE         0x00F6
+#define BM_SETIMAGE         0x00F7
+
+// 
+// BST
+//
+
+#define BST_UNCHECKED       0x0000
+#define BST_CHECKED         0x0001
+#define BST_INDETERMINATE   0x0002
+#define BST_PUSHED          0x0004
+#define BST_FOCUS           0x0008
+
+#define WC_DIALOG           "#32770"
+
+/* Dialog Messages & Styles */
+#define DM_GETDEFID         (WM_USER + 0)
+#define DM_SETDEFID         (WM_USER + 1)
+#define DC_HASDEFID         0x534B
+
+#define DS_ABSALIGN         0x01L
+#define DS_SYSMODAL         0x02L
+#define DS_3DLOOK           0x04L
+#define DS_FIXEDSYS         0x08L
+#define DS_NOFAILCREATE     0x10L
+#define DS_LOCALEDIT        0x20L
+#define DS_SETFONT          0x40L
+#define DS_MODALFRAME       0x80L
+#define DS_NOIDLEMSG        0x100L
+#define DS_SETFOREGROUND    0x200L
+#define DS_CONTROL          0x400L
+#define DS_CENTER           0x800L
+#define DS_CENTERMOUSE      0x1000L
+#define DS_CONTEXTHELP      0x2000L
+
+/* DWL_* offsets  */
+#define DWL_MSGRESULT       0
+#define DWL_DLGPROC         4
+#define DWL_USER            8
+
+typedef INT_PTR (CALLBACK *DLGPROC)(HWND hDlg, UINT Msg, WPARAM wParam, LPARAM lParam);
+
+#pragma pack(push, 2)
+typedef struct _DLGTEMPLATE
+{
+    DWORD style;
+    DWORD dwExtendedStyle;
+    WORD  cdit;     /* Jumlah child control (item) */
+    short x;
+    short y;
+    short cx;
+    short cy;
+} DLGTEMPLATE, *LPDLGTEMPLATE;
+typedef const DLGTEMPLATE *LPCDLGTEMPLATE;
+
+typedef struct _DLGITEMTEMPLATE
+{
+    DWORD style;
+    DWORD dwExtendedStyle;
+    short x;
+    short y;
+    short cx;
+    short cy;
+    WORD  id;
+} DLGITEMTEMPLATE, *LPDLGITEMTEMPLATE;
+typedef const DLGITEMTEMPLATE *LPCDLGITEMTEMPLATE;
+#pragma pack(pop)
+
+#define WM_NEXTDLGCTL       0x0028
+#define WM_INITDIALOG       0x0110
+
+#define DM_GETDEFID         (WM_USER + 0)
+#define DM_SETDEFID         (WM_USER + 1)
+#define DM_REPOSITION       (WM_USER + 2)
+#define DC_HASDEFID         0x534B
 
 /* EOF */

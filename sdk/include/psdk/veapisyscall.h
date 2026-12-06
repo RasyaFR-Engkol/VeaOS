@@ -44,7 +44,6 @@ ULONG VEAPI VeaGdiGetPixel(IN HDC hdc, IN INT X, IN INT Y);
 BOOLEAN VEAPI VeaGdiLineTo(IN HDC hdc, IN INT X1, IN INT Y1, IN INT X2, IN INT Y2, IN ULONG ColorARGB);
 BOOLEAN VEAPI VeaGdiInvertRect(IN HDC hdc, IN CONST PRECT lprc);
 BOOLEAN VEAPI VeaGdiGradientFill(IN HDC hdc, IN CONST PRECT lprc, IN ULONG ColorStartARGB, IN ULONG ColorEndARGB, IN BOOLEAN Vertical);
-BOOLEAN VEAPI VeaGdiBitBlt(IN HDC hdc, IN INT DstX, IN INT DstY, IN ULONG Width, IN ULONG Height, IN CONST PULONG Pixels, IN ULONG SourceWidth, IN ULONG SourceHeight, IN INT SrcX, IN INT SrcY);
 BOOLEAN VEAPI VeaGdiTransparentBlt(IN HDC hdc, IN INT DstX, IN INT DstY, IN ULONG Width, IN ULONG Height, IN CONST PULONG Pixels, IN ULONG SourceWidth, IN ULONG SourceHeight, IN INT SrcX, IN INT SrcY, IN ULONG TransparentColorRGB);
 BOOLEAN VEAPI VeaGdiAlphaBlend(IN HDC hdc, IN INT DstX, IN INT DstY, IN ULONG Width, IN ULONG Height, IN CONST PULONG Pixels, IN ULONG SourceWidth, IN ULONG SourceHeight, IN INT SrcX, IN INT SrcY, IN UCHAR Alpha);
 BOOLEAN VEAPI VeaGdiDrawGlyph(IN HDC hdc, IN INT X, IN INT Y, IN CONST UCHAR GlyphBitmap[16], IN ULONG TextColorARGB, IN ULONG BkColorARGB, IN BOOLEAN TransparentBk);
@@ -110,6 +109,10 @@ VEAPI
 VeaUserSetFocus(
     IN HWND hWnd
 );
+
+HWND
+VEAPI
+VeaUserGetFocus(VOID);
 
 HFONT
 VEAPI
@@ -580,6 +583,127 @@ BOOLEAN
 VEAPI
 VeaUserUpdateWindow(
     IN HWND hWnd
+);
+
+BOOLEAN
+WINAPI
+VeaUserSystemParametersInfo(
+    IN     UINT  uiAction,
+    IN     UINT  uiParam,
+    IN OUT PVOID pvParam,
+    IN     UINT  fWinIni
+);
+
+BOOLEAN
+VEAPI
+VeaGdiStretchBlt(
+    IN HDC   hdc,
+    IN INT   DstX,
+    IN INT   DstY,
+    IN ULONG DstWidth,
+    IN ULONG DstHeight,
+    IN HDC   hdcSrc,
+    IN INT   SrcX,
+    IN INT   SrcY,
+    IN ULONG SrcWidth,
+    IN ULONG SrcHeight
+);
+
+BOOLEAN
+VEAPI
+VeaGdiDeleteBitmap(
+    IN HBITMAP hBitmap
+);
+
+BOOLEAN
+VEAPI
+VeaGdiGetBitmapInfo(
+    IN  HBITMAP hBitmap,
+    OUT PBITMAP OutBitmap
+);
+
+HDC
+VEAPI
+VeaGdiCreateCompatibleDC(
+    IN HDC hdc
+);
+
+HBITMAP
+VEAPI
+VeaGdiCreateCompatibleBitmap(
+    IN HDC hdc,
+    IN INT nWidth,
+    IN INT nHeight
+);
+
+HBITMAP
+VEAPI
+VeaGdiCreateBitmap(
+    IN INT         nWidth,
+    IN INT         nHeight,
+    IN UINT        nPlanes,
+    IN UINT        nBitCount,
+    IN CONST VOID *lpBits OPTIONAL
+);
+
+INT
+VEAPI
+VeaGdiGetObject(
+    IN  HGDIOBJ hObj,
+    IN  INT     cbSize,
+    OUT PVOID   lpBuffer OPTIONAL
+);
+
+BOOLEAN
+VEAPI
+VeaGdiBitBlt(
+    IN HDC   hdc,
+    IN INT   DstX,
+    IN INT   DstY,
+    IN ULONG Width,
+    IN ULONG Height,
+    IN HDC   hdcSrc,
+    IN INT   SrcX,
+    IN INT   SrcY
+);
+
+BOOLEAN
+VEAPI
+VeaUserDestroyCursor(
+    IN HCURSOR hCursor
+);
+
+HCURSOR
+VEAPI
+VeaUserGetCursor(VOID);
+
+HCURSOR
+VEAPI
+VeaUserSetCursor(
+    IN HCURSOR hCursor
+);
+
+HCURSOR
+VEAPI
+VeaUserCreateCursor(
+    IN ULONG        Width,
+    IN ULONG        Height,
+    IN LONG         HotX,
+    IN LONG         HotY,
+    IN ULONG        Flags,
+    IN CONST ULONG *PixelsARGB
+);
+
+SHORT
+VEAPI
+VeaUserGetKeyState(
+    IN INT nVirtKey
+);
+
+SHORT
+VEAPI
+VeaUserGetAsyncKeyState(
+    IN INT vKey
 );
 
 /* EOF */

@@ -97,7 +97,7 @@ typedef unsigned char BOOLEAN, *PBOOLEAN;
 #define TRUE  1
 #define FALSE 0
 
-typedef unsigned long ULONG_PTR, *PULONG_PTR;
+typedef unsigned long ULONG_PTR, *PULONG_PTR, DWORD_PTR, *PDWORD_PTR;
 typedef long LONG_PTR, *PLONG_PTR;
 typedef long long INT_PTR, SSIZE_T;
 typedef unsigned long SIZE_T, *PSIZE_T;
@@ -491,5 +491,7 @@ typedef struct _KSYSTEM_TIME {
     LONG  High1Time;
     LONG  High2Time;
 } KSYSTEM_TIME, *PKSYSTEM_TIME;
+
+typedef ULONG_PTR CAPABILITY("mutex") KSPIN_LOCK, *PKSPIN_LOCK;
 
 /* EOF */

@@ -7,9 +7,11 @@
 #include <ndk/irqtypes.h>
 #include <psdk/veaioctl.h>
 #include <psdk/veaseh.h>
+#include <psdk/video.h>
 #include <ddk/keyboard.h>
 #include <../lib/gcc/gcc_intrin.h>
 #include <tag.h>
+#include "winuser.h"
 
 struct _MDL;
 typedef struct _MDL *PMDL;
@@ -35,8 +37,6 @@ typedef VEASTATUS (VEAPI *POBIO_INTERRUPT_HANDLER)(
         KdPrintf("[%s:%d] ", __FILE__, __LINE__); \
         KdPrintf(fmt, ##__VA_ARGS__); \
     } while (0)
-
-#endif // _VEADRVTYPE_H_
 
 // IRQL LEVEL
 #define PASSIVE_LEVEL       0   // Normal user/kernel execution
@@ -153,3 +153,38 @@ typedef KSTART_ROUTINE *PKSTART_ROUTINE;
 
 struct _VEAPI_CALLOUTS_FPNS;
 typedef struct _VEAPI_CALLOUTS_FPNS *PVEAPI_CALLOUTS_FPNS;
+
+typedef struct _VEAGDI_SURFACE {
+    ULONG   Width;              /* Lebar dalam pixel (misal: 800) */
+    ULONG   Height;             /* Tinggi dalam pixel (misal: 600) */
+    ULONG   Pitch;              /* Bytes per scanline (misal: 3200) */
+    ULONG   BitsPerPixel;       /* 32 bpp */
+    ULONG   BytesPerPixel;      /* 4 byte (BitsPerPixel / 8) */
+    PVOID   Scan0;              /* Pointer ke baris pixel pertama (LFB / RAM buffer) */
+    SIZE_T  BufferSize;         /* Total ukuran buffer dalam byte */
+    BOOLEAN IsPrimary;          /* TRUE kalau nunjuk langsung ke VRAM/LFB */
+
+    /* Mask warna dari VIDEO_MODE_INFORMATION */
+    ULONG   RedMask;
+    ULONG   GreenMask;
+    ULONG   BlueMask;
+} VEAGDI_SURFACE, *PVEAGDI_SURFACE;
+
+typedef struct _VEAGDI_DRIVER_FUNCTIONS {
+    PVOID   DriverContext;
+    DHPDEV  (VEAPI *DrvEnablePDEV)(PVOID DriverContext,
+                                   PVIDEO_MODE_INFORMATION ModeInfo,
+                                   HDEV hdev);
+    VOID    (VEAPI *DrvCompletePDEV)(DHPDEV dhpdev, HDEV hdev);
+    VOID    (VEAPI *DrvDisablePDEV)(DHPDEV dhpdev);
+    BOOLEAN (VEAPI *DrvEnableSurface)(DHPDEV dhpdev, PVEAGDI_SURFACE OutSurface);
+    VOID    (VEAPI *DrvDisableSurface)(DHPDEV dhpdev);
+    BOOLEAN (VEAPI *DrvBitBlt)(PVEAGDI_SURFACE Dst, PVEAGDI_SURFACE Src,
+                               LONG DstX, LONG DstY, ULONG W, ULONG H, LONG SrcX, LONG SrcY);
+    BOOLEAN (VEAPI *DrvFillRect)(PVEAGDI_SURFACE Dst, LONG X, LONG Y,
+                                 ULONG W, ULONG H, ULONG ColorARGB);
+    VOID    (VEAPI *DrvPresentRect)(DHPDEV dhpdev, LONG X, LONG Y, ULONG W, ULONG H);
+    VOID    (VEAPI *DrvMovePointer)(DHPDEV dhpdev, LONG X, LONG Y);
+} VEAGDI_DRIVER_FUNCTIONS, *PVEAGDI_DRIVER_FUNCTIONS;
+
+#endif

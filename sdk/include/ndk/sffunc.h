@@ -99,4 +99,11 @@ VeaCreateToken(
     IN PTOKEN_SOURCE TokenSource
 );
 
+VOID
+VEAPI
+SfMapGenericMask(
+    PULONG AccessMask,
+    PGENERIC_MAPPING GenericMapping
+);
+
 /* EOF */

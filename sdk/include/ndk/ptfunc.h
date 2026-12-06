@@ -372,4 +372,25 @@ PtpRemoveProcessFromJob(
     IN PEPROCESS Process
 );
 
+VOID
+VEAPI
+PtDequeueThreadCfs(
+    PKRUNQUEUE RunQueue,
+    PKTHREAD Thread
+);
+
+
+VOID
+VEAPI
+PtDeleteThread(
+    IN PVOID Object
+);
+
+VEASTATUS
+VEAPI
+VeaDelayExecution(
+    IN BOOLEAN        Alertable,
+    IN PLARGE_INTEGER DelayInterval
+);
+
 /* EOF */
