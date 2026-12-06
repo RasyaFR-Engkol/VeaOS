@@ -159,6 +159,13 @@ GetForegroundWindow(VOID)
     return VeaUserGetForegroundWindow();
 }
 
+HWND
+WINAPI
+GetFocus(VOID)
+{
+    return VeaUserGetFocus();
+}
+
 BOOLEAN
 WINAPI
 SetForegroundWindow(
@@ -206,7 +213,6 @@ GetWindowTextA(
         return 0;
     }
 
-    /* SendMessageA mengembalikan 0 jika lintas proses (belum marshaled) */
     LRESULT Len = SendMessageA(hWnd, WM_GETTEXT, (WPARAM)nMaxCount, (LPARAM)lpString);
     if (Len > 0)
     {
@@ -412,6 +418,47 @@ EnableWindow(
     }
 
     return VeaUserEnableWindow(hWnd, bEnable ? TRUE : FALSE) ? TRUE: FALSE;
+}
+
+SHORT WINAPI GetKeyState(INT nVirtKey)
+{
+    return VeaUserGetKeyState(nVirtKey);
+}
+
+SHORT WINAPI GetAsyncKeyState(INT vKey)
+{
+    return VeaUserGetAsyncKeyState(vKey);
+}
+
+BOOL
+IsChild(
+    IN HWND hWndParent,
+    IN HWND hWnd
+)
+{
+    if (!hWndParent || !hWnd || hWndParent == hWnd)
+    {
+        return FALSE;
+    }
+
+    HWND Cur = hWnd;
+    while (Cur != NULL)
+    {
+        /* Pastikan window ini memang WS_CHILD, bukan owned top-level window */
+        LONG Style = GetWindowLongA(Cur, GWL_STYLE);
+        if (!(Style & WS_CHILD))
+        {
+            return FALSE;
+        }
+
+        Cur = (HWND)GetWindowLongA(Cur, GWL_HWNDPARENT);
+        if (Cur == hWndParent)
+        {
+            return TRUE;
+        }
+    }
+
+    return FALSE;
 }
 
 /* EOF */

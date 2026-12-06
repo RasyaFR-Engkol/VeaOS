@@ -8,7 +8,8 @@
  ----- Effective since 11-2026 til FOREVER ------------------------------- */
 
 #include <psdk/userapi.h>
-#include "userapi_priv.h"
+#include <psdk/gdiapi.h>
+#include <userapi_priv.h>
 
 /* Revision History ------------------------------------------------------
  * DATE       : 21-11-2026
@@ -38,7 +39,9 @@ CtrlEnsureListInitialized(VOID)
     }
 }
 
-static PCTRL_STATE
+/* PUBLIC *****************************************************************/
+
+PCTRL_STATE
 CtrlFindState(
     IN HWND hWnd
 )
@@ -66,7 +69,7 @@ CtrlFindState(
     return NULL;
 }
 
-static BOOLEAN
+BOOLEAN
 CtrlEnsureCapacity(
     IN PCTRL_STATE St,
     IN ULONG       NeededBytes
@@ -105,7 +108,7 @@ CtrlEnsureCapacity(
     return TRUE;
 }
 
-static VOID
+VOID
 CtrlSetText(
     IN PCTRL_STATE St,
     IN CONST CHAR *NewText
@@ -146,7 +149,7 @@ CtrlSetText(
     St->TextLen   = Len;
 }
 
-static PCTRL_STATE
+PCTRL_STATE
 CtrlCreateState(
     IN HWND   hWnd,
     IN LPARAM lParamCreate
@@ -184,7 +187,7 @@ CtrlCreateState(
     return St;
 }
 
-static VOID
+VOID
 CtrlFreeState(
     IN HWND hWnd
 )
@@ -449,101 +452,224 @@ UserDefDoSizeMoveLoop(
     SendMessageA(hWnd, WM_EXITSIZEMOVE, 0, 0);
 }
 
-/* PUBLIC *****************************************************************/
-
-LRESULT
-CALLBACK
-StaticWndProc(
-    HWND hWnd,
-    UINT Msg,
-    WPARAM wParam,
-    LPARAM lParam
+static VOID
+ButtonPaintOwnerDraw(
+    IN HWND        hWnd,
+    IN HDC         hdc,
+    IN LPCRECT     prcPaint,
+    IN PCTRL_STATE St
 )
 {
-    PCTRL_STATE St = (Msg == WM_CREATE)
-                     ? CtrlCreateState(hWnd, lParam)
-                     : CtrlFindState(hWnd);
+    DRAWITEMSTRUCT dis;
+    RtlZeroMemory(&dis, sizeof(dis));
+    dis.CtlType    = ODT_BUTTON;
+    dis.CtlID      = St->CtrlId;
+    dis.itemID     = 0;
+    dis.itemAction = ODA_DRAWENTIRE;
+    dis.itemState  = 0;
 
-    switch (Msg)
+    if (St->IsPressed && St->IsHovered) dis.itemState |= ODS_SELECTED;
+    if (St->IsHovered)                 dis.itemState |= ODS_HOTLIGHT;
+    if (St->IsFocused)                 dis.itemState |= ODS_FOCUS;
+    if (St->Style & WS_DISABLED)       dis.itemState |= ODS_DISABLED;
+
+    dis.hwndItem = hWnd;
+    dis.hDC      = hdc;
+    dis.rcItem   = *prcPaint;
+
+    if (St->hParent)
     {
-        case WM_CREATE:
-            KdPrintf("[STATIC] Created hWnd=%p text='%s'\n\r",
-                     hWnd, (St && St->Text) ? St->Text : "");
-            return 0;
+        SendMessageA(
+            St->hParent,
+            WM_DRAWITEM,
+            (WPARAM)St->CtrlId,
+            (LPARAM)&dis
+        );
+    }
+}
 
-        case WM_SETTEXT:
-            CtrlSetText(St, (PSTR)lParam);
-            KdPrintf("[STATIC] WM_SETTEXT hWnd=%p -> '%s'\n\r",
-                     hWnd, (St && St->Text) ? St->Text : "");
-            InvalidateRect(hWnd, NULL, TRUE);
-            return TRUE;
+static VOID
+ButtonPaintCheckBox(
+    IN HWND        hWnd,
+    IN HDC         hdc,
+    IN PCTRL_STATE St
+)
+{
+    RECT rcClient;
+    GetClientRect(hWnd, &rcClient);
 
-        case WM_GETTEXT:
+    /* 1. Isi background mengikuti parent (dialog / window) */
+    HWND hParent = (HWND)GetWindowLongA(hWnd, GWL_HWNDPARENT);
+    HBRUSH hBgBrush = NULL;
+    if (hParent)
+    {
+        hBgBrush = (HBRUSH)SendMessageA(
+            hParent,
+            WM_CTLCOLORSTATIC,
+            (WPARAM)hdc,
+            (LPARAM)hWnd
+        );
+        if (!hBgBrush)
         {
-            INT MaxCount = (INT)wParam;
-            PSTR Dst = (PSTR)lParam;
-            if (!St || !Dst || MaxCount <= 0) return 0;
-
-            INT CopyLen = (INT)St->TextLen;
-            if (CopyLen >= MaxCount) CopyLen = MaxCount - 1;
-            RtlCopyMemory(Dst, St->Text, (SIZE_T)CopyLen);
-            Dst[CopyLen] = '\0';
-            return CopyLen;
+            hBgBrush = (HBRUSH)(ULONG_PTR)GetClassLongA(hParent, GCL_HBRBACKGROUND);
         }
+    }
+    if (!hBgBrush)
+    {
+        hBgBrush = (HBRUSH)GetStockObject(LTGRAY_BRUSH);
+    }
+    FillRect(hdc, &rcClient, hBgBrush);
 
-        case WM_PAINT:
-        {
-            PAINTSTRUCT ps;
-            HDC hdc = BeginPaint(hWnd, &ps);
-            if (hdc)
-            {
-                HWND hParent = (HWND)GetWindowLongA(hWnd, GWL_HWNDPARENT);
-                HBRUSH hBgBrush;
+    BOOLEAN Pressed  = (St && St->IsPressed && St->IsHovered);
+    BOOLEAN Hovered  = (St && St->IsHovered && !Pressed);
+    BOOLEAN Disabled = (St && (St->Style & WS_DISABLED));
+    BOOLEAN LeftText = (St && (St->Style & BS_LEFTTEXT));
+    ULONG   State    = St ? St->CheckState : BST_UNCHECKED;
 
-                if (hParent)
-                {
-                    hBgBrush = (HBRUSH)SendMessageA(
-                        hParent,
-                        WM_CTLCOLORSTATIC,
-                        (WPARAM)hdc,
-                        (LPARAM)hWnd
-                    );
+    /* 2. Posisi kotak centang 13x13 */
+    INT BoxSize = 13;
+    INT BoxX = LeftText ? (rcClient.right - BoxSize - 2) : 2;
+    INT BoxY = (rcClient.bottom - BoxSize) / 2;
+    if (BoxY < 1) BoxY = 1;
 
-                    if (!hBgBrush)
-                    {
-                        hBgBrush = (HBRUSH)(ULONG_PTR)GetClassLongA(hParent, GCL_HBRBACKGROUND);
-                    }
-                }
+    INT BoxR = BoxX + BoxSize - 1;
+    INT BoxB = BoxY + BoxSize - 1;
 
-                if (!hBgBrush)
-                {
-                    hBgBrush = (HBRUSH)GetStockObject(WHITE_BRUSH);
-                }
+    RECT rcBox = { BoxX + 1, BoxY + 1, BoxR, BoxB };
+    ULONG FillCol = Disabled ? 0xFFE4E4E4 : (Pressed ? 0xFFDCEBFA : 0xFFFFFFFF);
+    VeaGdiGradientFill(hdc, &rcBox, FillCol, FillCol, TRUE);
 
-                FillRect(hdc, &ps.rcPaint, hBgBrush);
+    ULONG BoxBorder = Disabled ? 0xFF999999 :
+                      Pressed  ? 0xFF2C628B :
+                      Hovered  ? 0xFF3C7FB1 : 0xFF707070;
+    VeaGdiLineTo(hdc, BoxX, BoxY, BoxR, BoxY, BoxBorder);
+    VeaGdiLineTo(hdc, BoxX, BoxB, BoxR, BoxB, BoxBorder);
+    VeaGdiLineTo(hdc, BoxX, BoxY, BoxX, BoxB, BoxBorder);
+    VeaGdiLineTo(hdc, BoxR, BoxY, BoxR, BoxB, BoxBorder);
 
-                if (St && St->TextLen > 0)
-                {
-                    COLORREF Cr = GetTextColor(hdc);
-                    ULONG TextColorARGB = 0xFF000000 |
-                                          ((Cr & 0x0000FF) << 16) |
-                                          (Cr & 0x00FF00) |
-                                          ((Cr & 0xFF0000) >> 16);
-
-                    VeaGdiDrawText(hdc, 0, 2, St->Text, TextColorARGB);
-                }
-
-                EndPaint(hWnd, &ps);
-            }
-            return 0;
-        }
-
-        case WM_NCDESTROY:
-            CtrlFreeState(hWnd);
-            return 0;
+    /* 3. Gambar tanda centang atau indeterminate */
+    if (State == BST_CHECKED)
+    {
+        ULONG TickCol = Disabled ? 0xFF808080 : 0xFF1B5E20;
+        VeaGdiLineTo(hdc, BoxX + 3, BoxY + 6, BoxX + 5, BoxY + 8, TickCol);
+        VeaGdiLineTo(hdc, BoxX + 3, BoxY + 7, BoxX + 5, BoxY + 9, TickCol);
+        VeaGdiLineTo(hdc, BoxX + 5, BoxY + 8, BoxX + 9, BoxY + 4, TickCol);
+        VeaGdiLineTo(hdc, BoxX + 5, BoxY + 9, BoxX + 9, BoxY + 5, TickCol);
+    }
+    else if (State == BST_INDETERMINATE)
+    {
+        ULONG IndCol = Disabled ? 0xFF808080 : 0xFF3C7FB1;
+        RECT rcInd = { BoxX + 3, BoxY + 3, BoxR - 2, BoxB - 2 };
+        VeaGdiGradientFill(hdc, &rcInd, IndCol, IndCol, TRUE);
     }
 
-    return DefWindowProcA(hWnd, Msg, wParam, lParam);
+    /* 4. Render caption di samping kotak */
+    if (St && St->TextLen > 0)
+    {
+        ULONG TextW = 0, TextH = 0;
+        VeaGdiGetTextExtent(St->Text, &TextW, &TextH);
+
+        INT TextX = LeftText ? 2 : (BoxX + BoxSize + 6);
+        INT TextY = (rcClient.bottom - (INT)TextH) / 2;
+        if (TextY < 1) TextY = 1;
+
+        ULONG TextCol = Disabled ? 0xFF808080 : 0xFF000000;
+        VeaGdiDrawText(hdc, TextX, TextY, St->Text, TextCol);
+    }
+}
+
+static VOID
+ButtonPaintPushButton(
+    IN HDC         hdc,
+    IN LPCRECT     prcPaint,
+    IN PCTRL_STATE St
+)
+{
+    INT R = prcPaint->right - 1;
+    INT B = prcPaint->bottom - 1;
+    BOOLEAN Pressed = (St && St->IsPressed && St->IsHovered);
+    BOOLEAN Hovered = (St && St->IsHovered && !Pressed);
+
+    /* 1. Isi gradasi permukaan tombol (Aqua/Silver tint) */
+    RECT rcFace = { 1, 1, R, B };
+    if (Pressed)
+    {
+        VeaGdiGradientFill(hdc, &rcFace, 0xFFBDD3E8, 0xFFE3EEF8, TRUE);
+    }
+    else if (Hovered)
+    {
+        VeaGdiGradientFill(hdc, &rcFace, 0xFFFAFDFF, 0xFFDFECFA, TRUE);
+    }
+    else
+    {
+        VeaGdiGradientFill(hdc, &rcFace, 0xFFF7FAFD, 0xFFD6E2EE, TRUE);
+    }
+
+    /* 2. Border luar tombol */
+    ULONG BorderCol = Pressed ? 0xFF2C628B : (Hovered ? 0xFF3C7FB1 : 0xFF707070);
+    VeaGdiLineTo(hdc, 0, 0, R, 0, BorderCol);
+    VeaGdiLineTo(hdc, 0, B, R, B, BorderCol);
+    VeaGdiLineTo(hdc, 0, 0, 0, B, BorderCol);
+    VeaGdiLineTo(hdc, R, 0, R, B, BorderCol);
+
+    /* 3. Inner specular highlight di sisi atas */
+    if (!Pressed && R > 2 && B > 2)
+    {
+        VeaGdiLineTo(hdc, 1, 1, R - 1, 1, 0xFFFFFFFF);
+    }
+
+    /* 4. Render konten tombol: BS_BITMAP / BS_ICON atau teks caption */
+    if (St && (St->Style & BS_BITMAP) && St->hImage != NULL)
+    {
+        HDC hdcMem = CreateCompatibleDC(hdc);
+        if (hdcMem)
+        {
+            HGDIOBJ hOld = SelectObject(hdcMem, (HGDIOBJ)St->hImage);
+
+            INT ImgW = 16, ImgH = 16;
+            BITMAP bm;
+            if (GetObjectA((HGDIOBJ)St->hImage, sizeof(BITMAP), &bm) > 0)
+            {
+                ImgW = bm.bmWidth;
+                ImgH = bm.bmHeight;
+            }
+
+            INT DrawX = ((INT)prcPaint->right - ImgW) / 2;
+            INT DrawY = ((INT)prcPaint->bottom - ImgH) / 2;
+            if (Pressed)
+            {
+                DrawX += 1;
+                DrawY += 1;
+            }
+
+            BitBlt(hdc, DrawX, DrawY, ImgW, ImgH, hdcMem, 0, 0, SRCCOPY);
+
+            SelectObject(hdcMem, hOld);
+            DeleteDC(hdcMem);
+        }
+    }
+    else if (St && (St->Style & BS_ICON) && St->hImage != NULL)
+    {
+        /* TODO: DrawIconEx rata tengah saat HICON siap */
+    }
+    else if (St && St->TextLen > 0)
+    {
+        ULONG TextW = 0, TextH = 0;
+        VeaGdiGetTextExtent(St->Text, &TextW, &TextH);
+
+        INT TextX = ((INT)prcPaint->right - (INT)TextW) / 2;
+        INT TextY = ((INT)prcPaint->bottom - (INT)TextH) / 2;
+        if (TextX < 4) TextX = 4;
+        if (TextY < 2) TextY = 2;
+
+        if (Pressed)
+        {
+            TextX += 1;
+            TextY += 1;
+        }
+
+        VeaGdiDrawText(hdc, TextX, TextY, St->Text, 0xFF000000);
+    }
 }
 
 LRESULT
@@ -562,8 +688,6 @@ ButtonWndProc(
     switch (Msg)
     {
         case WM_CREATE:
-            KdPrintf("[BUTTON] Created hWnd=%p id=%u caption='%s'\n\r",
-                     hWnd, St ? St->CtrlId : 0, (St && St->Text) ? St->Text : "");
             return 0;
 
         case WM_SETTEXT:
@@ -625,6 +749,28 @@ ButtonWndProc(
             break;
         }
 
+        case BM_GETCHECK:
+            return St ? (LRESULT)St->CheckState : BST_UNCHECKED;
+
+        case BM_SETCHECK:
+        {
+            if (!St) return 0;
+
+            ULONG OldState = St->CheckState;
+
+            if (wParam == BST_CHECKED || wParam == BST_INDETERMINATE)
+            {
+                St->CheckState = (ULONG)wParam;
+            }
+            else
+            {
+                St->CheckState = BST_UNCHECKED;
+            }
+
+            InvalidateRect(hWnd, NULL, FALSE);
+            return (LRESULT)OldState;
+        }
+
         case WM_LBUTTONDOWN:
             if (St)
             {
@@ -641,24 +787,35 @@ ButtonWndProc(
                 BOOLEAN ShouldClick = St->IsHovered;
                 St->IsPressed = FALSE;
                 ReleaseCapture();
-                InvalidateRect(hWnd, NULL, FALSE);
 
                 if (ShouldClick)
                 {
-                    KdPrintf("[BUTTON] Clicked hWnd=%p id=%u -> notify parent %p\n\r",
-                             hWnd, St->CtrlId, St->hParent);
-
-                    if (St->hParent)
+                    ULONG BtnType = (St->Style & BS_TYPEMASK);
+                    if (BtnType == BS_AUTOCHECKBOX)
                     {
-                        SendMessageA(
-                            St->hParent,
-                            WM_COMMAND,
-                            MAKEWPARAM(St->CtrlId, BN_CLICKED),
-                            (LPARAM)hWnd
-                        );
+                        St->CheckState = (St->CheckState == BST_CHECKED)
+                                         ? BST_UNCHECKED
+                                         : BST_CHECKED;
+                    }
+                    else if (BtnType == BS_AUTO3STATE)
+                    {
+                        St->CheckState = (St->CheckState + 1) % 3;
                     }
                 }
+
+                InvalidateRect(hWnd, NULL, FALSE);
+
+                if (ShouldClick && St->hParent)
+                {
+                    SendMessageA(
+                        St->hParent,
+                        WM_COMMAND,
+                        MAKEWPARAM(St->CtrlId, BN_CLICKED),
+                        (LPARAM)hWnd
+                    );
+                }
             }
+
             return 0;
 
         case WM_PAINT:
@@ -667,109 +824,40 @@ ButtonWndProc(
             HDC hdc = BeginPaint(hWnd, &ps);
             if (hdc)
             {
-                if (St && ((St->Style & BS_TYPEMASK) == BS_OWNERDRAW))
+                ULONG BtnType = St ? (St->Style & BS_TYPEMASK) : BS_PUSHBUTTON;
+
+                if (St && BtnType == BS_OWNERDRAW)
                 {
-                    DRAWITEMSTRUCT dis;
-                    RtlZeroMemory(&dis, sizeof(dis));
-                    dis.CtlType    = ODT_BUTTON;
-                    dis.CtlID      = St->CtrlId;
-                    dis.itemID     = 0;
-                    dis.itemAction = ODA_DRAWENTIRE;
-                    dis.itemState  = 0;
-
-                    if (St->IsPressed && St->IsHovered)
-                    {
-                        dis.itemState |= ODS_SELECTED;
-                    }
-                    if (St->IsHovered)
-                    {
-                        dis.itemState |= ODS_HOTLIGHT;
-                    }
-                    if (St->IsFocused)
-                    {
-                        dis.itemState |= ODS_FOCUS;
-                    }
-                    if (St->Style & WS_DISABLED)
-                    {
-                        dis.itemState |= ODS_DISABLED;
-                    }
-
-                    dis.hwndItem = hWnd;
-                    dis.hDC      = hdc;
-                    dis.rcItem   = ps.rcPaint;
-
-                    if (St->hParent)
-                    {
-                        SendMessageA(
-                            St->hParent,
-                            WM_DRAWITEM,
-                            (WPARAM)St->CtrlId,
-                            (LPARAM)&dis
-                        );
-                    }
-
-                    EndPaint(hWnd, &ps);
-                    return 0;
+                    ButtonPaintOwnerDraw(hWnd, hdc, &ps.rcPaint, St);
                 }
-
-                /* Jalur Default: gambar tombol standar */
-                INT R = ps.rcPaint.right - 1;
-                INT B = ps.rcPaint.bottom - 1;
-                BOOLEAN Pressed = (St && St->IsPressed && St->IsHovered);
-                BOOLEAN Hovered = (St && St->IsHovered && !Pressed);
-
-                /* 1. Isi gradasi permukaan tombol (Aqua/Silver tint) */
-                RECT rcFace = { 1, 1, R, B };
-                if (Pressed)
+                else if (BtnType == BS_CHECKBOX || BtnType == BS_AUTOCHECKBOX ||
+                         BtnType == BS_3STATE   || BtnType == BS_AUTO3STATE)
                 {
-                    VeaGdiGradientFill(hdc, &rcFace, 0xFFBDD3E8, 0xFFE3EEF8, TRUE);
-                }
-                else if (Hovered)
-                {
-                    VeaGdiGradientFill(hdc, &rcFace, 0xFFFAFDFF, 0xFFDFECFA, TRUE);
+                    ButtonPaintCheckBox(hWnd, hdc, St);
                 }
                 else
                 {
-                    VeaGdiGradientFill(hdc, &rcFace, 0xFFF7FAFD, 0xFFD6E2EE, TRUE);
-                }
-
-                /* 2. Border luar tombol */
-                ULONG BorderCol = Pressed ? 0xFF2C628B : (Hovered ? 0xFF3C7FB1 : 0xFF707070);
-                VeaGdiLineTo(hdc, 0, 0, R, 0, BorderCol);
-                VeaGdiLineTo(hdc, 0, B, R, B, BorderCol);
-                VeaGdiLineTo(hdc, 0, 0, 0, B, BorderCol);
-                VeaGdiLineTo(hdc, R, 0, R, B, BorderCol);
-
-                /* 3. Inner specular highlight di sisi atas */
-                if (!Pressed && R > 2 && B > 2)
-                {
-                    VeaGdiLineTo(hdc, 1, 1, R - 1, 1, 0xFFFFFFFF);
-                }
-
-                /* 4. Render caption rata tengah berdasarkan metrik VerdanaNow.ttf */
-                if (St && St->TextLen > 0)
-                {
-                    ULONG TextW = 0, TextH = 0;
-                    VeaGdiGetTextExtent(St->Text, &TextW, &TextH);
-
-                    INT TextX = ((INT)ps.rcPaint.right - (INT)TextW) / 2;
-                    INT TextY = ((INT)ps.rcPaint.bottom - (INT)TextH) / 2;
-                    if (TextX < 4) TextX = 4;
-                    if (TextY < 2) TextY = 2;
-
-                    if (Pressed)
-                    {
-                        TextX += 1;
-                        TextY += 1;
-                    }
-
-                    VeaGdiDrawText(hdc, TextX, TextY, St->Text, 0xFF000000);
+                    ButtonPaintPushButton(hdc, &ps.rcPaint, St);
                 }
 
                 EndPaint(hWnd, &ps);
             }
             return 0;
         }
+
+        case BM_SETIMAGE:
+        {
+            if (!St) return 0;
+            HANDLE OldImg = St->hImage;
+            St->ImageType = (ULONG)wParam;
+            St->hImage    = (HANDLE)lParam;
+            InvalidateRect(hWnd, NULL, FALSE);
+            return (LRESULT)OldImg;
+        }
+
+        case BM_GETIMAGE:
+            if (!St || St->ImageType != (ULONG)wParam) return 0;
+            return (LRESULT)St->hImage;
 
         case WM_NCDESTROY:
             KillTimer(hWnd, BTN_HOVER_TIMER_ID);
@@ -780,199 +868,4 @@ ButtonWndProc(
     return DefWindowProcA(hWnd, Msg, wParam, lParam);
 }
 
-LRESULT
-CALLBACK
-EditWndProc(
-    HWND hWnd,
-    UINT Msg,
-    WPARAM wParam,
-    LPARAM lParam
-)
-{
-    PCTRL_STATE St = (Msg == WM_CREATE)
-                     ? CtrlCreateState(hWnd, lParam)
-                     : CtrlFindState(hWnd);
-    switch (Msg)
-    {
-        case WM_CREATE:
-            KdPrintf("[EDIT] Created hWnd=%p id=%u initial='%s'\n\r",
-                     hWnd, St ? St->CtrlId : 0, (St && St->Text) ? St->Text : "");
-            return 0;
-
-        case WM_SETTEXT:
-            CtrlSetText(St, (PSTR)lParam);
-            InvalidateRect(hWnd, NULL, TRUE);
-            return TRUE;
-
-        case WM_GETTEXT:
-        {
-            INT MaxCount = (INT)wParam;
-            PSTR Dst = (PSTR)lParam;
-            if (!St || !Dst || MaxCount <= 0) return 0;
-
-            INT CopyLen = (INT)St->TextLen;
-            if (CopyLen >= MaxCount) CopyLen = MaxCount - 1;
-            if (CopyLen > 0 && St->Text)
-            {
-                RtlCopyMemory(Dst, St->Text, (SIZE_T)CopyLen);
-            }
-            Dst[CopyLen] = '\0';
-            return CopyLen;
-        }
-
-        case WM_GETTEXTLENGTH:
-            return St ? (LRESULT)St->TextLen : 0;
-
-        case WM_LBUTTONDOWN:
-            SetFocus(hWnd);
-            if (St && St->IsFocused)
-            {
-                St->CaretVisible = TRUE;
-                SetTimer(hWnd, EDIT_CARET_TIMER_ID, EDIT_CARET_BLINK_MS, NULL);
-                InvalidateRect(hWnd, NULL, FALSE);
-            }
-            return 0;
-
-        case WM_SETFOCUS:
-            if (St)
-            {
-                St->IsFocused    = TRUE;
-                St->CaretVisible = TRUE;
-                SetTimer(hWnd, EDIT_CARET_TIMER_ID, EDIT_CARET_BLINK_MS, NULL);
-                InvalidateRect(hWnd, NULL, FALSE);
-            }
-            return 0;
-
-        case WM_KILLFOCUS:
-            if (St)
-            {
-                St->IsFocused    = FALSE;
-                St->CaretVisible = FALSE;
-                KillTimer(hWnd, EDIT_CARET_TIMER_ID);
-                InvalidateRect(hWnd, NULL, FALSE);
-            }
-            return 0;
-
-        case WM_TIMER:
-            if (wParam == EDIT_CARET_TIMER_ID)
-            {
-                if (St && St->IsFocused)
-                {
-                    St->CaretVisible = !St->CaretVisible;
-                    InvalidateRect(hWnd, NULL, FALSE);
-                }
-                return 0;
-            }
-            break;
-
-        case WM_CHAR:
-        {
-            if (!St) return 0;
-            CHAR Ch = (CHAR)wParam;
-            BOOLEAN TextChanged = FALSE;
-
-            if (Ch == '\b' || Ch == 0x08)
-            {
-                /* Backspace */
-                if (St->Text && St->TextLen > 0)
-                {
-                    St->TextLen--;
-                    St->Text[St->TextLen] = '\0';
-                    TextChanged = TRUE;
-                }
-            }
-            else if (Ch >= 32 && Ch <= 126)
-            {
-                /* Alokasikan / perbesar buffer secara dinamis sebelum menulis */
-                if (CtrlEnsureCapacity(St, St->TextLen + 2))
-                {
-                    St->Text[St->TextLen++] = Ch;
-                    St->Text[St->TextLen]   = '\0';
-                    TextChanged = TRUE;
-                }
-            }
-
-            if (TextChanged)
-            {
-                St->CaretVisible = TRUE;
-                SetTimer(hWnd, EDIT_CARET_TIMER_ID, EDIT_CARET_BLINK_MS, NULL);
-                InvalidateRect(hWnd, NULL, FALSE);
-                TextChanged = FALSE;
-            }
-            return 0;
-        }
-
-        case WM_PAINT:
-        {
-            PAINTSTRUCT ps;
-            HDC hdc = BeginPaint(hWnd, &ps);
-            if (hdc)
-            {
-                INT R = ps.rcPaint.right - 1;
-                INT B = ps.rcPaint.bottom - 1;
-
-                /* 1. Latar belakang putih TextBox */
-                FillRect(hdc, &ps.rcPaint, (HBRUSH)GetStockObject(WHITE_BRUSH));
-
-                /* 2. Sunken 3D Border (gelap di atas/kiri, terang di bawah/kanan) */
-                ULONG TopLeftCol = (St && St->IsFocused) ? 0xFF3D7BAD : 0xFF7A7A7A;
-                VeaGdiLineTo(hdc, 0, 0, R, 0, TopLeftCol);
-                VeaGdiLineTo(hdc, 0, 0, 0, B, TopLeftCol);
-                VeaGdiLineTo(hdc, 0, B, R, B, 0xFFD8E4F0);
-                VeaGdiLineTo(hdc, R, 0, R, B, 0xFFD8E4F0);
-
-                /* 3. Siapkan teks tampilan (mask '*' jika ES_PASSWORD) */
-                CHAR DisplayBuf[MAX_CTRL_TEXT];
-                DisplayBuf[0] = '\0';
-                ULONG TextW = 0, TextH = 0;
-
-                if (St && St->Text && St->TextLen > 0)
-                {
-                    ULONG DispLen = St->TextLen;
-                    if (DispLen >= MAX_CTRL_TEXT)
-                    {
-                        DispLen = MAX_CTRL_TEXT - 1;
-                    }
-
-                    if (St->Style & ES_PASSWORD)
-                    {
-                        for (ULONG i = 0; i < DispLen; i++) DisplayBuf[i] = '*';
-                        DisplayBuf[DispLen] = '\0';
-                    }
-                    else
-                    {
-                        RtlCopyMemory(DisplayBuf, St->Text, DispLen);
-                        DisplayBuf[DispLen] = '\0';
-                    }
-
-                    VeaGdiGetTextExtent(DisplayBuf, &TextW, &TextH);
-
-                    INT TextY = ((INT)ps.rcPaint.bottom - (INT)TextH) / 2;
-                    if (TextY < 3) TextY = 3;
-
-                    VeaGdiDrawText(hdc, 6, TextY, DisplayBuf, 0xFF000000);
-                }
-
-                /* 4. Gambar garis kursor ketik (caret) hanya saat fokus aktif */
-                if (St && St->IsFocused && St->CaretVisible)
-                {
-                    INT CaretX = 6 + (INT)TextW;
-                    if (CaretX < R - 4 && B > 8)
-                    {
-                        VeaGdiLineTo(hdc, CaretX, 4, CaretX, B - 4, 0xFF000000);
-                    }
-                }
-
-                EndPaint(hWnd, &ps);
-            }
-            return 0;
-        }
-
-        case WM_NCDESTROY:
-            KillTimer(hWnd, EDIT_CARET_TIMER_ID);
-            CtrlFreeState(hWnd);
-            return 0;
-    }
-
-    return DefWindowProcA(hWnd, Msg, wParam, lParam);
-}
+/* EOF */

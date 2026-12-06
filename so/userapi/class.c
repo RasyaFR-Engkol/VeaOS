@@ -113,6 +113,14 @@ UserapiRegisterSystemControls(VOID)
     wc.lpfnWndProc   = ButtonWndProc;
     wc.lpszClassName = "BUTTON";
     RegisterClassA(&wc);
+
+    /* 4. Dialog ("#32770") TODO: Use MAKEINTATOM */
+    RtlZeroMemory(&wc, sizeof(wc));
+    wc.style         = CS_GLOBALCLASS | CS_DBLCLKS;
+    wc.lpfnWndProc   = DefDlgProcA;
+    wc.hbrBackground = (HBRUSH)GetStockObject(LTGRAY_BRUSH);
+    wc.lpszClassName = WC_DIALOG;
+    RegisterClassA(&wc);
 }
 
 DWORD

@@ -8,6 +8,7 @@
  ----- Effective since 11-2026 til FOREVER ------------------------------- */
 
 #include <userapi.h>
+#include <kernelapi.h>
 
 /* Revision History ------------------------------------------------------
  * DATE       : 28-11-2026
@@ -15,10 +16,7 @@
  * REVISION   : Creating file msgbox.c
  * --------------------------------------------------------------------- */
 
-#define MSGBOX_CLASS_NAME       "VeaMessageBox"
-#define MSGBOX_MAX_ACTIVE       8
 #define MSGBOX_MAX_BUTTONS      3
-
 #define MSGBOX_PAD_X            20
 #define MSGBOX_PAD_Y            18
 #define MSGBOX_ICON_SIZE        32
@@ -36,131 +34,87 @@ typedef struct _MSGBOX_BTN_DEF
     PCSTR Label;
 } MSGBOX_BTN_DEF;
 
-typedef struct _MSGBOX_STATE
+typedef struct _MSGBOX_CONTEXT
 {
-    BOOLEAN        InUse;
-    HWND           hWnd;
     PCSTR          Text;
     UINT           Type;
-    INT            Result;
-    BOOLEAN        Done;
     INT            CancelId;
+    INT            DefaultId;
     INT            ButtonCount;
     MSGBOX_BTN_DEF Buttons[MSGBOX_MAX_BUTTONS];
     INT            TextX;
     INT            TextY;
     INT            LineHeight;
     INT            FooterY;
-} MSGBOX_STATE, *PMSGBOX_STATE;
+} MSGBOX_CONTEXT, *PMSGBOX_CONTEXT;
 
-static MSGBOX_STATE gMsgBoxStates[MSGBOX_MAX_ACTIVE];
-static BOOLEAN      gMsgBoxClassRegistered = FALSE;
-
-static
-PMSGBOX_STATE
-MsgBoxAllocateState(VOID)
-{
-    for (INT i = 0; i < MSGBOX_MAX_ACTIVE; i++)
-    {
-        if (!gMsgBoxStates[i].InUse)
-        {
-            RtlZeroMemory(&gMsgBoxStates[i], sizeof(MSGBOX_STATE));
-            gMsgBoxStates[i].InUse = TRUE;
-            return &gMsgBoxStates[i];
-        }
-    }
-
-    return NULL;
-}
-
-static
-PMSGBOX_STATE
-MsgBoxFindState(
-    IN HWND hWnd
+static VOID
+MsgBoxSetupButtons(
+    IN OUT PMSGBOX_CONTEXT Ctx
 )
 {
-    for (INT i = 0; i < MSGBOX_MAX_ACTIVE; i++)
-    {
-        if (gMsgBoxStates[i].InUse && gMsgBoxStates[i].hWnd == hWnd)
-        {
-            return &gMsgBoxStates[i];
-        }
-    }
-
-    return NULL;
-}
-
-static
-VOID
-MsgBoxSetupButtons(IN PMSGBOX_STATE State)
-{
-    UINT BtnType = State->Type & MB_TYPEMASK;
-    State->CancelId = 0;
+    UINT BtnType = Ctx->Type & MB_TYPEMASK;
+    Ctx->CancelId = 0;
 
     switch (BtnType)
     {
         case MB_OKCANCEL:
-        {
-            State->ButtonCount = 2;
-            State->Buttons[0] = (MSGBOX_BTN_DEF){IDOK, "OK"};
-            State->Buttons[1] = (MSGBOX_BTN_DEF){IDCANCEL, "Cancel"};
-            State->CancelId = IDCANCEL;
+            Ctx->ButtonCount = 2;
+            Ctx->Buttons[0]  = (MSGBOX_BTN_DEF){ IDOK,     "OK"     };
+            Ctx->Buttons[1]  = (MSGBOX_BTN_DEF){ IDCANCEL, "Cancel" };
+            Ctx->CancelId    = IDCANCEL;
             break;
-        }
 
         case MB_ABORTRETRYIGNORE:
-        {
-            State->ButtonCount = 3;
-            State->Buttons[0] = (MSGBOX_BTN_DEF){IDABORT, "Abort"};
-            State->Buttons[1] = (MSGBOX_BTN_DEF){IDRETRY, "Retry"};
-            State->Buttons[2] = (MSGBOX_BTN_DEF){IDIGNORE, "Ignore"};
-            State->CancelId = 0;
+            Ctx->ButtonCount = 3;
+            Ctx->Buttons[0]  = (MSGBOX_BTN_DEF){ IDABORT,  "Abort"  };
+            Ctx->Buttons[1]  = (MSGBOX_BTN_DEF){ IDRETRY,  "Retry"  };
+            Ctx->Buttons[2]  = (MSGBOX_BTN_DEF){ IDIGNORE, "Ignore" };
             break;
-        }
 
         case MB_YESNOCANCEL:
-        {
-            State->ButtonCount = 3;
-            State->Buttons[0] = (MSGBOX_BTN_DEF){IDYES, "Yes"};
-            State->Buttons[1] = (MSGBOX_BTN_DEF){IDNO, "No"};
-            State->Buttons[2] = (MSGBOX_BTN_DEF){IDCANCEL, "Cancel"};
-            State->CancelId = IDCANCEL;
+            Ctx->ButtonCount = 3;
+            Ctx->Buttons[0]  = (MSGBOX_BTN_DEF){ IDYES,    "Yes"    };
+            Ctx->Buttons[1]  = (MSGBOX_BTN_DEF){ IDNO,     "No"     };
+            Ctx->Buttons[2]  = (MSGBOX_BTN_DEF){ IDCANCEL, "Cancel" };
+            Ctx->CancelId    = IDCANCEL;
             break;
-        }
 
         case MB_YESNO:
-        {
-            State->ButtonCount = 2;
-            State->Buttons[0] = (MSGBOX_BTN_DEF){IDYES, "Yes"};
-            State->Buttons[1] = (MSGBOX_BTN_DEF){IDNO, "No"};
-            State->CancelId = 0;
+            Ctx->ButtonCount = 2;
+            Ctx->Buttons[0]  = (MSGBOX_BTN_DEF){ IDYES, "Yes" };
+            Ctx->Buttons[1]  = (MSGBOX_BTN_DEF){ IDNO,  "No"  };
             break;
-        }
 
         case MB_RETRYCANCEL:
-        {
-            State->ButtonCount = 2;
-            State->Buttons[0] = (MSGBOX_BTN_DEF){IDRETRY, "Retry"};
-            State->Buttons[1] = (MSGBOX_BTN_DEF){IDCANCEL, "Cancel"};
-            State->CancelId = IDCANCEL;
+            Ctx->ButtonCount = 2;
+            Ctx->Buttons[0]  = (MSGBOX_BTN_DEF){ IDRETRY,  "Retry"  };
+            Ctx->Buttons[1]  = (MSGBOX_BTN_DEF){ IDCANCEL, "Cancel" };
+            Ctx->CancelId    = IDCANCEL;
             break;
-        }
 
         case MB_OK:
         default:
-            State->ButtonCount = 1;
-            State->Buttons[0]  = (MSGBOX_BTN_DEF){ IDOK,     "OK"     };
-            State->CancelId    = IDOK;
+            Ctx->ButtonCount = 1;
+            Ctx->Buttons[0]  = (MSGBOX_BTN_DEF){ IDOK, "OK" };
+            Ctx->CancelId    = IDOK;
             break;
     }
+
+    INT DefIdx = (INT)((Ctx->Type & MB_DEFMASK) >> 8);
+    if (DefIdx < 0 || DefIdx >= Ctx->ButtonCount)
+    {
+        DefIdx = 0;
+    }
+    Ctx->DefaultId = Ctx->Buttons[DefIdx].Id;
 }
 
 static VOID
 MsgBoxMeasureText(
-    IN PCSTR Text,
-    PINT  OutWidth,
-    PINT  OutHeight,
-    PINT  OutLineH
+    IN  PCSTR Text,
+    OUT PINT  OutWidth,
+    OUT PINT  OutHeight,
+    OUT PINT  OutLineH
 )
 {
     ULONG MaxW  = 0;
@@ -183,18 +137,11 @@ MsgBoxMeasureText(
         INT Len = 0;
         while (*Ptr && *Ptr != '\n' && Len < (INT)sizeof(LineBuf) - 1)
         {
-            if (*Ptr != '\r')
-            {
-                LineBuf[Len++] = *Ptr;
-            }
+            if (*Ptr != '\r') LineBuf[Len++] = *Ptr;
             Ptr++;
         }
         LineBuf[Len] = '\0';
-
-        if (*Ptr == '\n')
-        {
-            Ptr++;
-        }
+        if (*Ptr == '\n') Ptr++;
 
         ULONG W = 0, H = 0;
         if (Len > 0)
@@ -215,10 +162,10 @@ MsgBoxMeasureText(
 
 static VOID
 MsgBoxDrawIcon(
-    HDC  hdc,
-    UINT IconType,
-    INT  X,
-    INT  Y
+    IN HDC  hdc,
+    IN UINT IconType,
+    IN INT  X,
+    IN INT  Y
 )
 {
     ULONG BgTop = 0, BgBot = 0, Border = 0, Fg = 0xFFFFFFFF;
@@ -227,34 +174,17 @@ MsgBoxDrawIcon(
     switch (IconType)
     {
         case MB_ICONERROR:
-            BgTop  = 0xFFE55353;
-            BgBot  = 0xFFB81D1D;
-            Border = 0xFF8A1414;
-            Glyph  = "X";
+            BgTop = 0xFFE55353; BgBot = 0xFFB81D1D; Border = 0xFF8A1414; Glyph = "X";
             break;
-
         case MB_ICONWARNING:
-            BgTop  = 0xFFF7D547;
-            BgBot  = 0xFFE0A800;
-            Border = 0xFF9C7200;
-            Fg     = 0xFF202020;
-            Glyph  = "!";
+            BgTop = 0xFFF7D547; BgBot = 0xFFE0A800; Border = 0xFF9C7200; Fg = 0xFF202020; Glyph = "!";
             break;
-
         case MB_ICONQUESTION:
-            BgTop  = 0xFF5CA4E8;
-            BgBot  = 0xFF2B6CB0;
-            Border = 0xFF1E4E8C;
-            Glyph  = "?";
+            BgTop = 0xFF5CA4E8; BgBot = 0xFF2B6CB0; Border = 0xFF1E4E8C; Glyph = "?";
             break;
-
         case MB_ICONINFORMATION:
-            BgTop  = 0xFF4FB3E8;
-            BgBot  = 0xFF1F78B4;
-            Border = 0xFF155682;
-            Glyph  = "i";
+            BgTop = 0xFF4FB3E8; BgBot = 0xFF1F78B4; Border = 0xFF155682; Glyph = "i";
             break;
-
         default:
             return;
     }
@@ -271,276 +201,260 @@ MsgBoxDrawIcon(
 
     ULONG Gw = 0, Gh = 0;
     VeaGdiGetTextExtent(Glyph, &Gw, &Gh);
-    INT Gx = X + (MSGBOX_ICON_SIZE - (INT)Gw) / 2;
-    INT Gy = Y + (MSGBOX_ICON_SIZE - (INT)Gh) / 2;
-    VeaGdiDrawText(hdc, Gx, Gy, Glyph, Fg);
+    VeaGdiDrawText(hdc,
+                   X + (MSGBOX_ICON_SIZE - (INT)Gw) / 2,
+                   Y + (MSGBOX_ICON_SIZE - (INT)Gh) / 2,
+                   Glyph,
+                   Fg);
 }
 
-static LRESULT
+static INT_PTR
 CALLBACK
-MsgBoxWndProc(
-    HWND   hWnd,
+MsgBoxDlgProc(
+    HWND   hDlg,
     UINT   Msg,
     WPARAM wParam,
     LPARAM lParam
 )
 {
-    PMSGBOX_STATE St = MsgBoxFindState(hWnd);
+    PMSGBOX_CONTEXT Ctx = (PMSGBOX_CONTEXT)(ULONG_PTR)GetWindowLongA(hDlg, GWL_USERDATA);
 
     switch (Msg)
     {
-        case WM_COMMAND:
+        case WM_INITDIALOG:
         {
-            if (St)
+            Ctx = (PMSGBOX_CONTEXT)lParam;
+            SetWindowLongA(hDlg, GWL_USERDATA, (LONG)(ULONG_PTR)Ctx);
+
+            if (Ctx && Ctx->DefaultId != 0)
             {
-                INT CtrlId = (INT)(wParam & 0xFFFF);
-                for (INT i = 0; i < St->ButtonCount; i++)
+                SendMessageA(hDlg, DM_SETDEFID, (WPARAM)Ctx->DefaultId, 0);
+                HWND hDefBtn = GetDlgItem(hDlg, Ctx->DefaultId);
+                if (hDefBtn)
                 {
-                    if (St->Buttons[i].Id == CtrlId)
-                    {
-                        St->Result = CtrlId;
-                        St->Done   = TRUE;
-                        return 0;
-                    }
+                    SetFocus(hDefBtn);
+                    return FALSE; /* Fokus sudah diatur manual ke tombol default */
                 }
             }
-            return 0;
+            return TRUE;
+        }
+
+        case WM_COMMAND:
+        {
+            if (Ctx)
+            {
+                INT CtrlId = (INT)LOWORD(wParam);
+                for (INT i = 0; i < Ctx->ButtonCount; i++)
+                {
+                    if (Ctx->Buttons[i].Id == CtrlId)
+                    {
+                        EndDialog(hDlg, CtrlId);
+                        return TRUE;
+                    }
+                }
+                /* Esc dari IsDialogMessageA mengirim IDCANCEL walau tombolnya cuma OK */
+                if (CtrlId == IDCANCEL && Ctx->CancelId != 0)
+                {
+                    EndDialog(hDlg, Ctx->CancelId);
+                    return TRUE;
+                }
+            }
+            return TRUE;
         }
 
         case WM_CLOSE:
         {
-            if (St && St->CancelId != 0)
+            if (Ctx && Ctx->CancelId != 0)
             {
-                St->Result = St->CancelId;
-                St->Done   = TRUE;
+                EndDialog(hDlg, Ctx->CancelId);
             }
-            return 0;
+            return TRUE;
         }
+
+        case WM_ERASEBKGND:
+            /* Cegah DefDlgProcA menimpa background dengan abu-abu sebelum WM_PAINT */
+            return TRUE;
 
         case WM_PAINT:
         {
             PAINTSTRUCT ps;
-            HDC hdc = BeginPaint(hWnd, &ps);
-            if (hdc && St)
+            HDC hdc = BeginPaint(hDlg, &ps);
+            if (hdc && Ctx)
             {
                 RECT rcClient;
-                GetClientRect(hWnd, &rcClient);
+                GetClientRect(hDlg, &rcClient);
 
-                /* 1. Area body putih */
-                RECT rcBody = { 0, 0, rcClient.right, St->FooterY };
+                RECT rcBody = { 0, 0, rcClient.right, Ctx->FooterY };
                 VeaGdiGradientFill(hdc, &rcBody, 0xFFFFFFFF, 0xFFFFFFFF, TRUE);
 
-                /* 2. Area footer abu-abu muda + garis pemisah */
-                RECT rcFooter = { 0, St->FooterY + 1, rcClient.right, rcClient.bottom };
+                RECT rcFooter = { 0, Ctx->FooterY + 1, rcClient.right, rcClient.bottom };
                 VeaGdiGradientFill(hdc, &rcFooter, 0xFFF0F0F0, 0xFFF0F0F0, TRUE);
-                VeaGdiLineTo(hdc, 0, St->FooterY, rcClient.right, St->FooterY, 0xFFD9D9D9);
+                VeaGdiLineTo(hdc, 0, Ctx->FooterY, rcClient.right, Ctx->FooterY, 0xFFD9D9D9);
 
-                /* 3. Ikon jika ada */
-                UINT IconType = St->Type & MB_ICONMASK;
+                UINT IconType = Ctx->Type & MB_ICONMASK;
                 if (IconType != 0)
                 {
                     MsgBoxDrawIcon(hdc, IconType, MSGBOX_PAD_X, MSGBOX_PAD_Y);
                 }
 
-                /* 4. Render teks pesan per baris */
-                if (St->Text && St->Text[0] != '\0')
+                if (Ctx->Text && Ctx->Text[0] != '\0')
                 {
                     CHAR  LineBuf[256];
-                    PCSTR Ptr = St->Text;
-                    INT   CurY = St->TextY;
+                    PCSTR Ptr  = Ctx->Text;
+                    INT   CurY = Ctx->TextY;
 
                     while (*Ptr)
                     {
                         INT Len = 0;
                         while (*Ptr && *Ptr != '\n' && Len < (INT)sizeof(LineBuf) - 1)
                         {
-                            if (*Ptr != '\r')
-                            {
-                                LineBuf[Len++] = *Ptr;
-                            }
+                            if (*Ptr != '\r') LineBuf[Len++] = *Ptr;
                             Ptr++;
                         }
                         LineBuf[Len] = '\0';
-
-                        if (*Ptr == '\n')
-                        {
-                            Ptr++;
-                        }
+                        if (*Ptr == '\n') Ptr++;
 
                         if (Len > 0)
                         {
-                            VeaGdiDrawText(hdc, St->TextX, CurY, LineBuf, 0xFF000000);
+                            VeaGdiDrawText(hdc, Ctx->TextX, CurY, LineBuf, 0xFF000000);
                         }
-                        CurY += St->LineHeight + MSGBOX_LINE_GAP;
+                        CurY += Ctx->LineHeight + MSGBOX_LINE_GAP;
                     }
                 }
 
-                EndPaint(hWnd, &ps);
+                EndPaint(hDlg, &ps);
             }
-            return 0;
+            return TRUE;
         }
-
-        case WM_DESTROY:
-            return 0;
     }
 
-    return DefWindowProcA(hWnd, Msg, wParam, lParam);
+    return FALSE;
+}
+
+static PWORD
+MsgBoxWriteAnsiAsUtf16(
+    OUT PWORD Dst,
+    IN  PCSTR Src
+)
+{
+    if (Src)
+    {
+        while (*Src)
+        {
+            *Dst++ = (WORD)(UCHAR)(*Src++);
+        }
+    }
+    *Dst++ = 0x0000;
+    return Dst;
 }
 
 INT
 MessageBoxA(
-    HWND  hWnd,
+    HWND hWnd,
     PSTR lpText,
     PSTR lpCaption,
-    UINT  uType
+    UINT uType
 )
 {
-    if (!gMsgBoxClassRegistered)
-    {
-        WNDCLASSA wc;
-        RtlZeroMemory(&wc, sizeof(wc));
-        wc.lpfnWndProc   = MsgBoxWndProc;
-        wc.lpszClassName = MSGBOX_CLASS_NAME;
-        RegisterClassA(&wc);
-        gMsgBoxClassRegistered = TRUE;
-    }
+    MSGBOX_CONTEXT Ctx;
+    RtlZeroMemory(&Ctx, sizeof(Ctx));
+    Ctx.Text = lpText ? lpText : "";
+    Ctx.Type = uType;
+    MsgBoxSetupButtons(&Ctx);
 
-    PMSGBOX_STATE St = MsgBoxAllocateState();
-    if (!St)
-    {
-        return 0;
-    }
-
-    St->Text = lpText ? lpText : "";
-    St->Type = uType;
-    MsgBoxSetupButtons(St);
-
-    /* Hitung ukuran teks & layout client area */
+    /* 1. Hitung ukuran piksel layout */
     INT TextW = 0, TextH = 0, LineH = 16;
-    MsgBoxMeasureText(St->Text, &TextW, &TextH, &LineH);
+    MsgBoxMeasureText(Ctx.Text, &TextW, &TextH, &LineH);
 
     BOOLEAN HasIcon = ((uType & MB_ICONMASK) != 0);
     INT ContentX = MSGBOX_PAD_X + (HasIcon ? (MSGBOX_ICON_SIZE + MSGBOX_ICON_GAP) : 0);
     INT ContentH = (HasIcon && TextH < MSGBOX_ICON_SIZE) ? MSGBOX_ICON_SIZE : TextH;
 
-    INT ButtonsTotalW = (St->ButtonCount * MSGBOX_BTN_W) +
-                        ((St->ButtonCount - 1) * MSGBOX_BTN_GAP);
+    INT ButtonsTotalW = (Ctx.ButtonCount * MSGBOX_BTN_W) +
+                        ((Ctx.ButtonCount - 1) * MSGBOX_BTN_GAP);
 
     INT ClientW = ContentX + TextW + MSGBOX_PAD_X;
-    if (ClientW < ButtonsTotalW + (MSGBOX_PAD_X * 2))
-    {
-        ClientW = ButtonsTotalW + (MSGBOX_PAD_X * 2);
-    }
-    if (ClientW < MSGBOX_MIN_WIDTH)
-    {
-        ClientW = MSGBOX_MIN_WIDTH;
-    }
+    if (ClientW < ButtonsTotalW + (MSGBOX_PAD_X * 2)) ClientW = ButtonsTotalW + (MSGBOX_PAD_X * 2);
+    if (ClientW < MSGBOX_MIN_WIDTH) ClientW = MSGBOX_MIN_WIDTH;
 
     INT BodyH   = ContentH + (MSGBOX_PAD_Y * 2);
     INT ClientH = BodyH + MSGBOX_FOOTER_H;
 
-    St->TextX      = ContentX;
-    St->TextY      = MSGBOX_PAD_Y + ((ContentH - TextH) / 2);
-    St->LineHeight = LineH;
-    St->FooterY    = BodyH;
+    Ctx.TextX      = ContentX;
+    Ctx.TextY      = MSGBOX_PAD_Y + ((ContentH - TextH) / 2);
+    Ctx.LineHeight = LineH;
+    Ctx.FooterY    = BodyH;
 
-    /* Tambahkan estimasi frame window (border + titlebar) */
-    INT WinW = ClientW + 8;
-    INT WinH = ClientH + 30;
+    /* 2. Konversi piksel ke Dialog Base Units agar presisi dengan CreateDialogIndirectParamA */
+    ULONG FontW = 0, FontH = 0;
+    VeaGdiGetTextExtent("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz", &FontW, &FontH);
+    INT BaseX = (FontW > 0) ? (INT)((FontW / 26 + 1) / 2) : 6;
+    INT BaseY = (FontH > 0) ? (INT)FontH : 14;
 
-    /* Posisikan di tengah owner window jika ada, atau fallback ke (200, 180) */
-    INT PosX = 200;
-    INT PosY = 180;
-    if (hWnd)
+    PCSTR Caption = lpCaption ? lpCaption : "Error";
+    ULONG CapLen = 0;
+    while (Caption[CapLen]) CapLen++;
+
+    /* Alokasi buffer DLGTEMPLATE dinamis di heap */
+    SIZE_T BufSize = sizeof(DLGTEMPLATE) + (CapLen + 8) * sizeof(WCHAR) +
+                     (Ctx.ButtonCount * (sizeof(DLGITEMTEMPLATE) + 32 * sizeof(WCHAR)));
+    PUCHAR RawBuf = (PUCHAR)HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, BufSize);
+    if (!RawBuf)
     {
-        RECT rcOwner;
-        if (GetWindowRect(hWnd, &rcOwner))
-        {
-            PosX = rcOwner.left + ((rcOwner.right - rcOwner.left) - WinW) / 2;
-            PosY = rcOwner.top  + ((rcOwner.bottom - rcOwner.top) - WinH) / 2;
-            if (PosX < 0) PosX = 0;
-            if (PosY < 0) PosY = 0;
-        }
-    }
-
-    HWND hDlg = CreateWindowExA(
-        0,
-        MSGBOX_CLASS_NAME,
-        lpCaption ? lpCaption : "Error",
-        WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_VISIBLE,
-        PosX,
-        PosY,
-        WinW,
-        WinH,
-        hWnd,
-        NULL,
-        NULL,
-        NULL
-    );
-
-    if (!hDlg)
-    {
-        St->InUse = FALSE;
         return 0;
     }
 
-    St->hWnd = hDlg;
+    LPDLGTEMPLATE Dlg = (LPDLGTEMPLATE)RawBuf;
+    Dlg->style = WS_POPUP | WS_CAPTION | WS_SYSMENU | DS_MODALFRAME;
+    if (hWnd) Dlg->style |= DS_CENTER;
+    Dlg->cdit = (WORD)Ctx.ButtonCount;
+    Dlg->x    = (short)((200 * 4) / BaseX);
+    Dlg->y    = (short)((180 * 8) / BaseY);
+    Dlg->cx   = (short)((ClientW * 4 + BaseX - 1) / BaseX);
+    Dlg->cy   = (short)((ClientH * 8 + BaseY - 1) / BaseY);
 
-    /* Buat child button di area footer (rata kanan) */
-    RECT rcActual;
-    GetClientRect(hDlg, &rcActual);
-    INT ActualW = (rcActual.right > 0) ? rcActual.right : ClientW;
+    PWORD Ptr = (PWORD)(Dlg + 1);
+    *Ptr++ = 0x0000; /* Menu */
+    *Ptr++ = 0x0000; /* Class default WC_DIALOG (#32770) */
+    Ptr = MsgBoxWriteAnsiAsUtf16(Ptr, Caption);
 
-    INT BtnX = ActualW - MSGBOX_PAD_X - ButtonsTotalW;
-    INT BtnY = St->FooterY + ((MSGBOX_FOOTER_H - MSGBOX_BTN_H) / 2);
+    /* 3. Tambahkan item tombol ke dalam template */
+    INT BtnX = ClientW - MSGBOX_PAD_X - ButtonsTotalW;
+    INT BtnY = Ctx.FooterY + ((MSGBOX_FOOTER_H - MSGBOX_BTN_H) / 2);
 
-    for (INT i = 0; i < St->ButtonCount; i++)
+    for (INT i = 0; i < Ctx.ButtonCount; i++)
     {
-        CreateWindowExA(
-            0,
-            "BUTTON",
-            (PSTR)St->Buttons[i].Label,
-            WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON,
-            BtnX,
-            BtnY,
-            MSGBOX_BTN_W,
-            MSGBOX_BTN_H,
-            hDlg,
-            (HMENU)(ULONG_PTR)St->Buttons[i].Id,
-            NULL,
-            NULL
-        );
+        ULONG_PTR Addr = ((ULONG_PTR)Ptr + 3) & ~(ULONG_PTR)3;
+        LPDLGITEMTEMPLATE Item = (LPDLGITEMTEMPLATE)Addr;
+
+        BOOLEAN IsDef = (Ctx.Buttons[i].Id == Ctx.DefaultId);
+        Item->style = WS_CHILD | WS_VISIBLE | WS_TABSTOP |
+                      (IsDef ? BS_DEFPUSHBUTTON : BS_PUSHBUTTON);
+        Item->x  = (short)((BtnX * 4 + BaseX - 1) / BaseX);
+        Item->y  = (short)((BtnY * 8 + BaseY - 1) / BaseY);
+        Item->cx = (short)((MSGBOX_BTN_W * 4 + BaseX - 1) / BaseX);
+        Item->cy = (short)((MSGBOX_BTN_H * 8 + BaseY - 1) / BaseY);
+        Item->id = (WORD)Ctx.Buttons[i].Id;
+
+        Ptr = (PWORD)(Item + 1);
+        *Ptr++ = 0xFFFF;
+        *Ptr++ = 0x0080; /* Atom BUTTON */
+        Ptr = MsgBoxWriteAnsiAsUtf16(Ptr, Ctx.Buttons[i].Label);
+        *Ptr++ = 0x0000; /* Extra bytes */
+
         BtnX += MSGBOX_BTN_W + MSGBOX_BTN_GAP;
     }
 
-    BOOLEAN OwnerWasDisabled = FALSE;
-    if (hWnd)
-    {
-        OwnerWasDisabled = EnableWindow(hWnd, FALSE);
-    }
+    INT_PTR Result = DialogBoxIndirectParamA(
+        NULL,
+        Dlg,
+        hWnd,
+        MsgBoxDlgProc,
+        (LPARAM)&Ctx
+    );
 
-    ShowWindow(hDlg, SW_SHOW);
-    UpdateWindow(hDlg);
-
-    /* Modal message loop */
-    MSG Msg;
-    while (!St->Done && GetMessageA(&Msg, NULL, 0, 0) > 0)
-    {
-        TranslateMessage(&Msg);
-        DispatchMessageA(&Msg);
-    }
-
-    INT Ret = St->Result;
-
-    if (hWnd && !OwnerWasDisabled)
-    {
-        EnableWindow(hWnd, TRUE);
-    }
-    
-    DestroyWindow(hDlg);
-    St->InUse = FALSE;
-
-    return Ret;
+    HeapFree(GetProcessHeap(), 0, RawBuf);
+    return (Result > 0) ? (INT)Result : 0;
 }
 
 /* EOF */

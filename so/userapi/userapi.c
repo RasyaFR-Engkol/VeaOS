@@ -463,12 +463,18 @@ DefWindowProcA(
 
         case WM_NCMOUSEMOVE:
         {
-            ULONG BtnId = CAPTION_BTN_NONE;
-            if (wParam == HTMINBUTTON) BtnId = CAPTION_BTN_MIN;
-            else if (wParam == HTMAXBUTTON) BtnId = CAPTION_BTN_MAX;
-            else if (wParam == HTCLOSE) BtnId = CAPTION_BTN_CLOSE;
+            LONG Style = GetWindowLongA(hWnd, GWL_STYLE);
+            if ((Style & WS_CHILD) || ((Style & WS_CAPTION) != WS_CAPTION))
+            {
+                return 0;
+            }
 
-            VeaUserSetCaptionButtonState(hWnd, BtnId, CAPTION_BTN_NONE);
+            ULONG HoverBtn = CAPTION_BTN_NONE;
+            if (wParam == HTMINBUTTON)      HoverBtn = CAPTION_BTN_MIN;
+            else if (wParam == HTMAXBUTTON) HoverBtn = CAPTION_BTN_MAX;
+            else if (wParam == HTCLOSE)     HoverBtn = CAPTION_BTN_CLOSE;
+
+            VeaUserSetCaptionButtonState(hWnd, HoverBtn, CAPTION_BTN_NONE);
             return 0;
         }
 
@@ -813,6 +819,34 @@ UserapiInitDcListHead(VOID)
 
     UserpDcInitialized = TRUE;
     InitializeListHead(&gUserDcWndListHead);
+}
+
+BOOL
+VEAPI
+SystemParametersInfoA(
+    IN     UINT  uiAction,
+    IN     UINT  uiParam,
+    IN OUT PVOID pvParam,
+    IN     UINT  fWinIni
+)
+{
+    BOOL Result;
+
+    Result = (BOOL)VeaUserSystemParametersInfo(
+        uiAction,
+        uiParam,
+        pvParam,
+        fWinIni
+    );
+
+    if (!Result)
+    {
+        // FIXME:
+        // SetLastError(ERROR_INVALID_PARAMETER);
+        return FALSE;
+    }
+
+    return TRUE;
 }
 
 BOOL

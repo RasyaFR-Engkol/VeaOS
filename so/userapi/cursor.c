@@ -19,52 +19,7 @@
 - REVISION   : Migrate default cursor bitmap from .asm to .rsrc
 - --------------------------------------------------------------------- */
 
-USER_CURSOR_OBJECT gUserCursors[MAX_USER_CURSORS];
 HCURSOR            ghDefaultArrowCursor = NULL;
-HCURSOR            ghCurrentCursor      = NULL;
-
-static
-PUSER_CURSOR_OBJECT
-UserpAllocateCursorSlot(VOID)
-{
-    for (ULONG i = 0; i < MAX_USER_CURSORS; i++)
-    {
-        if (!gUserCursors[i].Used)
-        {
-            RtlZeroMemory(&gUserCursors[i], sizeof(USER_CURSOR_OBJECT));
-            gUserCursors[i].Magic = USER_CURSOR_MAGIC;
-            gUserCursors[i].Used  = TRUE;
-            return &gUserCursors[i];
-        }
-    }
-
-    return NULL;
-}
-
-static
-PUSER_CURSOR_OBJECT
-UserpValidateCursor(
-    IN HCURSOR hCursor
-)
-{
-    if (!hCursor)
-    {
-        return NULL;
-    }
-
-    PUSER_CURSOR_OBJECT Obj = (PUSER_CURSOR_OBJECT)hCursor;
-    if (Obj < &gUserCursors[0] || Obj >= &gUserCursors[MAX_USER_CURSORS])
-    {
-        return NULL;
-    }
-
-    if (!Obj->Used || Obj->Magic != USER_CURSOR_MAGIC)
-    {
-        return NULL;
-    }
-
-    return Obj;
-}
 
 static
 HCURSOR
@@ -73,20 +28,10 @@ UserpParseBmpToCursor(
     IN SIZE_T       DataSize,
     IN LONG         HotX,
     IN LONG         HotY,
-    IN BOOLEAN      IsSystem
+    IN ULONG        Flags
 )
 {
-    if (!BmpData || DataSize == 0)
-    {
-        return NULL;
-    }
-
-    KdPrintf("[USERAPI/CUR] BmpData=%p Size=%lu Magic=%c%c\n",
-         BmpData, (ULONG)DataSize,
-         DataSize > 0 ? BmpData[0] : '?',
-         DataSize > 1 ? BmpData[1] : '?');
-
-    if (DataSize < 54 || BmpData[0] != 'B' || BmpData[1] != 'M')
+    if (!BmpData || DataSize < 54 || BmpData[0] != 'B' || BmpData[1] != 'M')
     {
         return NULL;
     }
@@ -95,9 +40,6 @@ UserpParseBmpToCursor(
     LONG   RawWidth    = *(const LONG   *)(BmpData + 0x12);
     LONG   RawHeight   = *(const LONG   *)(BmpData + 0x16);
     USHORT Bpp         = *(const USHORT *)(BmpData + 0x1C);
-
-    KdPrintf("[USERAPI/CUR] W=%ld H=%ld Bpp=%u Offset=%lu\n",
-         RawWidth, RawHeight, Bpp, PixelOffset);
 
     if (RawWidth <= 0 || RawWidth > MAX_CURSOR_DIM || RawHeight == 0 ||
         (Bpp != 24 && Bpp != 32))
@@ -122,20 +64,10 @@ UserpParseBmpToCursor(
         return NULL;
     }
 
-    PUSER_CURSOR_OBJECT Obj = UserpAllocateCursorSlot();
-    if (!Obj)
-    {
-        return NULL;
-    }
-
-    Obj->SystemCursor = IsSystem;
-    Obj->Width        = Width;
-    Obj->Height       = Height;
-    Obj->HotX         = HotX;
-    Obj->HotY         = HotY;
-
+    ULONG LocalPixels[MAX_CURSOR_DIM * MAX_CURSOR_DIM];
     const UCHAR *PixelBase = BmpData + PixelOffset;
     BOOLEAN HasAlphaChannel = FALSE;
+
     if (Bpp == 32)
     {
         for (ULONG y = 0; y < Height && !HasAlphaChannel; y++)
@@ -168,20 +100,20 @@ UserpParseBmpToCursor(
 
             if (Rgb == 0xFF00FF)
             {
-                Obj->Pixels[y * Width + x] = 0x00000000;
+                LocalPixels[y * Width + x] = 0x00000000;
             }
             else if (Bpp == 32 && HasAlphaChannel)
             {
-                Obj->Pixels[y * Width + x] = ((ULONG)A << 24) | Rgb;
+                LocalPixels[y * Width + x] = ((ULONG)A << 24) | Rgb;
             }
             else
             {
-                Obj->Pixels[y * Width + x] = 0xFF000000 | Rgb;
+                LocalPixels[y * Width + x] = 0xFF000000 | Rgb;
             }
         }
     }
 
-    return (HCURSOR)Obj;
+    return VeaUserCreateCursor(Width, Height, HotX, HotY, Flags, LocalPixels);
 }
 
 VOID
@@ -235,23 +167,15 @@ LoadCursorA(
         return NULL;
     }
 
-    /* Resource sistem bawaan (hInstance == NULL) */
     if (hInstance == NULL && IS_INTRESOURCE(lpCursorName))
     {
-        ULONG_PTR ResId = (ULONG_PTR)lpCursorName;
-
-        switch (ResId)
+        if (!ghDefaultArrowCursor)
         {
-            case 32512: /* IDC_ARROW */
-                return ghDefaultArrowCursor;
-
-            default:
-                /* Fallback ke arrow default jika varian cursor lain belum tersedia */
-                return ghDefaultArrowCursor;
+            UserapiInitDefaultCursor();
         }
+        return ghDefaultArrowCursor;
     }
 
-    /* Load cursor BMP kustom dari section .rsrc milik modul hInstance */
     if (hInstance != NULL)
     {
         CONST RESOURCE_DATA_ENTRY *ResEntry = UserFindResourceEx(
@@ -275,7 +199,7 @@ LoadCursorA(
         {
             CONST UCHAR *ResData = (CONST UCHAR *)UserLockResource((HMODULE)hInstance, ResEntry);
             ULONG ResSize        = UserSizeofResource((HMODULE)hInstance, ResEntry);
-            return UserpParseBmpToCursor(ResData, ResSize, 0, 0, FALSE);
+            return UserpParseBmpToCursor(ResData, ResSize, 0, 0, 0);
         }
     }
 
@@ -288,48 +212,14 @@ SetCursor(
     IN HCURSOR hCursor
 )
 {
-    HCURSOR PrevCursor = ghCurrentCursor;
-
-    if (hCursor == NULL)
-    {
-        if (ghCurrentCursor != NULL)
-        {
-            VeaUserShowCursor(FALSE);
-            ghCurrentCursor = NULL;
-        }
-        return PrevCursor;
-    }
-
-    PUSER_CURSOR_OBJECT Obj = UserpValidateCursor(hCursor);
-    if (!Obj)
-    {
-        return PrevCursor;
-    }
-
-    /* Tidak perlu kirim ulang bitmap ke kernel jika handle-nya masih sama */
-    if (ghCurrentCursor != hCursor)
-    {
-        if (!VeaUserSetCursorShape(Obj->Width, Obj->Height, Obj->HotX, Obj->HotY, Obj->Pixels))
-        {
-            return PrevCursor;
-        }
-
-        if (ghCurrentCursor == NULL)
-        {
-            VeaUserShowCursor(TRUE);
-        }
-
-        ghCurrentCursor = hCursor;
-    }
-
-    return PrevCursor;
+    return VeaUserSetCursor(hCursor);
 }
 
 HCURSOR
 WINAPI
 GetCursor(VOID)
 {
-    return ghCurrentCursor;
+    return VeaUserGetCursor();
 }
 
 HCURSOR
@@ -353,51 +243,43 @@ CreateCursor(
         return NULL;
     }
 
-    PUSER_CURSOR_OBJECT Obj = UserpAllocateCursorSlot();
-    if (!Obj)
-    {
-        return NULL;
-    }
-
-    Obj->SystemCursor = FALSE;
-    Obj->Width        = (ULONG)nWidth;
-    Obj->Height       = (ULONG)nHeight;
-    Obj->HotX         = (LONG)xHotSpot;
-    Obj->HotY         = (LONG)yHotSpot;
-
+    ULONG LocalPixels[MAX_CURSOR_DIM * MAX_CURSOR_DIM];
     CONST UCHAR *AndBytes = (CONST UCHAR *)pvANDPlane;
     CONST UCHAR *XorBytes = (CONST UCHAR *)pvXORPlane;
     ULONG RowBytes        = ((ULONG)nWidth + 7) / 8;
 
-    /* Konversi tabel bitmask standar Win32 (AND + XOR plane) ke ARGB 32-bit */
     for (ULONG y = 0; y < (ULONG)nHeight; y++)
     {
         for (ULONG x = 0; x < (ULONG)nWidth; x++)
         {
-            UCHAR Mask   = (UCHAR)(0x80 >> (x & 7));
-            ULONG ByteIx = y * RowBytes + (x >> 3);
+            UCHAR Mask     = (UCHAR)(0x80 >> (x & 7));
+            ULONG ByteIx   = y * RowBytes + (x >> 3);
             BOOLEAN AndBit = ((AndBytes[ByteIx] & Mask) != 0);
             BOOLEAN XorBit = ((XorBytes[ByteIx] & Mask) != 0);
 
             if (AndBit && !XorBit)
             {
-                /* Transparan */
-                Obj->Pixels[y * (ULONG)nWidth + x] = 0x00000000;
+                LocalPixels[y * (ULONG)nWidth + x] = 0x00000000;
             }
             else if (!AndBit && !XorBit)
             {
-                /* Hitam solid */
-                Obj->Pixels[y * (ULONG)nWidth + x] = 0xFF000000;
+                LocalPixels[y * (ULONG)nWidth + x] = 0xFF000000;
             }
             else
             {
-                /* Putih solid (termasuk fallback mode invert) */
-                Obj->Pixels[y * (ULONG)nWidth + x] = 0xFFFFFFFF;
+                LocalPixels[y * (ULONG)nWidth + x] = 0xFFFFFFFF;
             }
         }
     }
 
-    return (HCURSOR)Obj;
+    return VeaUserCreateCursor(
+        (ULONG)nWidth,
+        (ULONG)nHeight,
+        (LONG)xHotSpot,
+        (LONG)yHotSpot,
+        0,
+        LocalPixels
+    );
 }
 
 BOOL
@@ -406,20 +288,7 @@ DestroyCursor(
     IN HCURSOR hCursor
 )
 {
-    PUSER_CURSOR_OBJECT Obj = UserpValidateCursor(hCursor);
-    if (!Obj || Obj->SystemCursor)
-    {
-        return FALSE;
-    }
-
-    if (ghCurrentCursor == hCursor)
-    {
-        SetCursor(ghDefaultArrowCursor);
-    }
-
-    Obj->Magic = 0;
-    Obj->Used  = FALSE;
-    return TRUE;
+    return VeaUserDestroyCursor(hCursor) ? TRUE : FALSE;
 }
 
 BOOL

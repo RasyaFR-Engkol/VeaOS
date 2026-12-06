@@ -59,10 +59,19 @@ typedef struct _CTRL_STATE {
     ULONG      TextCapacity;
     PSTR       Text;
     BOOLEAN    CaretVisible;
+    ULONG      CaretPos;
+    INT        ScrollX;
+    ULONG      SelAnchor;
+    BOOLEAN    IsSelecting;
+    BOOLEAN    IsShiftDown;
+    HANDLE     hImage;
+    ULONG      ImageType;
+    ULONG      CheckState;
 } CTRL_STATE, *PCTRL_STATE;
 
 #define EDIT_CARET_TIMER_ID   1
 #define EDIT_CARET_BLINK_MS   500
+#define EDIT_PAD_X  6
 
 CONST RESOURCE_DATA_ENTRY *
 VEAPI
@@ -121,6 +130,43 @@ UserDefNcHitTest(
     IN HWND hWnd,
     IN LONG ScreenX,
     IN LONG ScreenY
+);
+
+VOID
+CtrlFreeState(
+    IN HWND hWnd
+);
+
+VOID
+CtrlSetText(
+    IN PCTRL_STATE St,
+    IN CONST CHAR *NewText
+);
+
+PCTRL_STATE
+CtrlCreateState(
+    IN HWND   hWnd,
+    IN LPARAM lParamCreate
+);
+
+PCTRL_STATE
+CtrlFindState(
+    IN HWND hWnd
+);
+
+BOOLEAN
+CtrlEnsureCapacity(
+    IN PCTRL_STATE St,
+    IN ULONG       NeededBytes
+);
+
+LRESULT
+CALLBACK
+DefDlgProcA(
+    HWND   hDlg,
+    UINT   Msg,
+    WPARAM wParam,
+    LPARAM lParam
 );
 
 /* EOF */
