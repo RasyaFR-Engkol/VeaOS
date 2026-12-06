@@ -15,14 +15,6 @@
  * REVISION   : Creating file gdiobj.c
  * --------------------------------------------------------------------- */
 
-typedef struct _GDI_DC_ATTR {
-    LIST_ENTRY ListEntry;
-    HDC        hDC;
-    ULONG      TextColor;
-    ULONG      BkColor;
-    INT        BkMode;
-} GDI_DC_ATTR, *PGDI_DC_ATTR;
-
 static LIST_ENTRY gGdiDcAttrListHead;
 static BOOLEAN    gGdiDcAttrInitialized = FALSE;
 
@@ -37,7 +29,6 @@ GdipEnsureDcAttrList(VOID)
     }
 }
 
-static
 PGDI_DC_ATTR
 GdipFindDcAttr(
     IN HDC hDC
@@ -226,12 +217,7 @@ DeleteObject(
         return FALSE;
     }
 
-    if (VeaGdiDeleteObject(ho))
-    {
-        return TRUE;
-    }
-
-    return VeaGdiDeleteFont((HFONT)ho) ? TRUE : FALSE;
+    return VeaGdiDeleteObject(ho) ? TRUE : FALSE;
 }
 
 ULONG
@@ -417,6 +403,20 @@ TextOutA(
 
     ULONG Color = GetTextColor(hdc);
     return VeaGdiDrawText(hdc, x, y, LocalBuf, Color) ? TRUE : FALSE;
+}
+
+HDC
+WINAPI
+CreateCompatibleDC(
+    IN HDC hdc
+)
+{
+    HDC hMemDc = VeaGdiCreateCompatibleDC(hdc);
+    if (hMemDc)
+    {
+        GdiInitDcAttr(hMemDc);
+    }
+    return hMemDc;
 }
 
 /* EOF */

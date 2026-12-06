@@ -1,6 +1,7 @@
 add_library(gdiapi SHARED
     gdimain.c
     gdiobj.c
+    gdidraw.c
 )
 
 target_include_directories(gdiapi PRIVATE
