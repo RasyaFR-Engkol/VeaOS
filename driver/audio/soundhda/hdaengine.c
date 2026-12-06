@@ -16,6 +16,54 @@
  * REVISION   : Creating file hdaengine.c
  * --------------------------------------------------------------------- */
 
+/* PRIVATE ****************************************************************/
+
+static BOOLEAN
+HDAEncodeStreamFormat(
+    IN ULONG SampleRate,
+    IN USHORT BitsPerSample,
+    IN USHORT Channels,
+    OUT PUSHORT OutFormat
+)
+{
+    USHORT RateBits;
+    USHORT SizeBits;
+    USHORT ChanBits;
+
+    if (Channels == 0 || Channels > 16) {
+        return FALSE;
+    }
+    ChanBits = (USHORT)(Channels - 1);
+
+    switch (BitsPerSample) {
+        case 8:  SizeBits = (0x0 << 4); break;
+        case 16: SizeBits = (0x1 << 4); break;
+        case 20: SizeBits = (0x2 << 4); break;
+        case 24: SizeBits = (0x3 << 4); break;
+        case 32: SizeBits = (0x4 << 4); break;
+        default: return FALSE;
+    }
+
+    switch (SampleRate) {
+        case 8000:   RateBits = (0 << 14) | (0 << 11) | (5 << 8); break; /* 48k / 6 */
+        case 11025:  RateBits = (1 << 14) | (0 << 11) | (3 << 8); break; /* 44.1k / 4 */
+        case 16000:  RateBits = (0 << 14) | (0 << 11) | (2 << 8); break; /* 48k / 3 */
+        case 22050:  RateBits = (1 << 14) | (0 << 11) | (1 << 8); break; /* 44.1k / 2 */
+        case 32000:  RateBits = (0 << 14) | (1 << 11) | (2 << 8); break; /* 48k * 2 / 3 */
+        case 44100:  RateBits = (1 << 14) | (0 << 11) | (0 << 8); break; /* 44.1k */
+        case 48000:  RateBits = (0 << 14) | (0 << 11) | (0 << 8); break; /* 48k */
+        case 88200:  RateBits = (1 << 14) | (1 << 11) | (0 << 8); break; /* 44.1k * 2 */
+        case 96000:  RateBits = (0 << 14) | (1 << 11) | (0 << 8); break; /* 48k * 2 */
+        case 192000: RateBits = (0 << 14) | (3 << 11) | (0 << 8); break; /* 48k * 4 */
+        default:     return FALSE;
+    }
+
+    *OutFormat = RateBits | SizeBits | ChanBits;
+    return TRUE;
+}
+
+/* PUBLIC *****************************************************************/
+
 VEASTATUS
 VEAPI
 HDAResetController(
@@ -318,268 +366,6 @@ HDAProbeCodecs(IN PHDA_DEVICE_EXTENSION DevExt)
     return (DevExt->VendorId != 0) ? STATUS_SUCCESS : STATUS_UNSUCCESSFUL;
 }
 
-static PHDA_WIDGET
-HDAGetWidget(IN PHDA_DEVICE_EXTENSION DevExt, IN UCHAR Nid)
-{
-    if ((ULONG)Nid < DevExt->WidgetStart ||
-        (ULONG)Nid >= (ULONG)DevExt->WidgetStart + DevExt->WidgetCount) {
-        return NULL;
-    }
-    return &DevExt->Widgets[Nid - DevExt->WidgetStart];
-}
-
-static ULONG
-HDAGetConnList(
-    IN PHDA_DEVICE_EXTENSION DevExt,
-    IN UCHAR Nid,
-    OUT PUCHAR List,
-    IN ULONG MaxCount
-)
-{
-    UCHAR Cad = DevExt->PrimaryCodecAddress;
-    ULONG LenResp, Len, LongForm, Per, i, k, Entry, Range;
-    ULONG Resp = 0, Count = 0;
-    UCHAR Prev = 0;
-
-    LenResp = HDASendVerb(DevExt, Cad, Nid, COMMAND_HDA_VERB_GET_PARAMETER,
-                          COMMAND_HDA_PARAM_CONN_LIST_LEN);
-    if (LenResp == 0xFFFFFFFF) return 0;
-
-    Len      = LenResp & 0x7F;
-    LongForm = (LenResp >> 7) & 1;
-    Per      = LongForm ? 2 : 4;     /* entry per respons */
-
-    for (i = 0; i < Len; i++)
-    {
-        if ((i % Per) == 0) {
-            Resp = HDASendVerb(DevExt, Cad, Nid, COMMAND_HDA_VERB_GET_CONN_LIST, i);
-        }
-
-        if (LongForm) {
-            Entry = (Resp >> ((i % 2) * 16)) & 0xFFFF;
-            Range = Entry & 0x8000;
-            Entry &= 0x7FFF;
-        } else {
-            Entry = (Resp >> ((i % 4) * 8)) & 0xFF;
-            Range = Entry & 0x80;
-            Entry &= 0x7F;
-        }
-
-        if (Range && Count > 0) {
-            /* entry ini = ujung range; Prev = awal range */
-            for (k = (ULONG)Prev + 1; k <= Entry && Count < MaxCount; k++) {
-                List[Count++] = (UCHAR)k;
-            }
-        } else if (Count < MaxCount) {
-            List[Count++] = (UCHAR)Entry;
-        }
-        Prev = (UCHAR)Entry;
-    }
-    return Count;
-}
-
-VEASTATUS
-VEAPI
-HDAEnumerateWidgets(IN PHDA_DEVICE_EXTENSION DevExt)
-{
-    UCHAR Cad = DevExt->PrimaryCodecAddress;
-    ULONG Resp, i;
-    UCHAR Start, Count;
-    PHDA_WIDGET W;
-
-    Resp = HDASendVerb(DevExt, Cad, DevExt->AfgNid,
-                       COMMAND_HDA_VERB_GET_PARAMETER,
-                       COMMAND_HDA_PARAM_SUB_NODE_COUNT);
-    if (Resp == 0xFFFFFFFF) return STATUS_UNSUCCESSFUL;
-
-    Start = (UCHAR)((Resp >> 16) & 0xFF);
-    Count = (UCHAR)(Resp & 0xFF);
-    if (Count > HDA_MAX_WIDGETS) Count = HDA_MAX_WIDGETS;
-
-    DevExt->WidgetStart = Start;
-    DevExt->WidgetCount = Count;
-
-    for (i = 0; i < Count; i++)
-    {
-        W = &DevExt->Widgets[i];
-        RtlZeroMemory(W, sizeof(HDA_WIDGET));
-
-        W->Nid  = (UCHAR)(Start + i);
-        W->Caps = HDASendVerb(DevExt, Cad, W->Nid,
-                              COMMAND_HDA_VERB_GET_PARAMETER,
-                              COMMAND_HDA_PARAM_WIDGET_CAPS);
-        W->Type = (UCHAR)((W->Caps >> 20) & 0x0F);
-
-        if (W->Type == HDA_WTYPE_PIN) {
-            W->PinCaps   = HDASendVerb(DevExt, Cad, W->Nid,
-                                       COMMAND_HDA_VERB_GET_PARAMETER,
-                                       COMMAND_HDA_PARAM_PIN_CAPS);
-            W->PinConfig = HDASendVerb(DevExt, Cad, W->Nid,
-                                       COMMAND_HDA_VERB_GET_CONFIG_DEFAULT, 0);
-        }
-
-        if (W->Caps & HDA_WCAP_CONN_LIST) {
-            W->ConnCount = (UCHAR)HDAGetConnList(DevExt, W->Nid, W->Conn, HDA_MAX_CONN);
-        }
-
-        DPRINT("HDA: NID 0x%02X type=%u caps=%08X pincaps=%08X pincfg=%08X conns=%u\n",
-               W->Nid, W->Type, W->Caps, W->PinCaps, W->PinConfig, W->ConnCount);
-    }
-    return STATUS_SUCCESS;
-}
-
-static BOOLEAN
-HDASearchPath(
-    IN PHDA_DEVICE_EXTENSION DevExt,
-    IN UCHAR Nid,
-    IN ULONG Depth,
-    OUT PUCHAR Path,
-    OUT PUCHAR Sel,
-    OUT PULONG PathLen
-)
-{
-    PHDA_WIDGET W = HDAGetWidget(DevExt, Nid);
-    ULONG i;
-
-    if (!W || Depth >= HDA_MAX_PATH) return FALSE;
-    if (Depth > 0 && W->Type == HDA_WTYPE_PIN) return FALSE;   /* pin lain bukan jalur */
-
-    Path[Depth] = Nid;
-
-    if (W->Type == HDA_WTYPE_AUDIO_OUT) {
-        *PathLen = Depth + 1;
-        return TRUE;
-    }
-
-    for (i = 0; i < W->ConnCount; i++) {
-        if (HDASearchPath(DevExt, W->Conn[i], Depth + 1, Path, Sel, PathLen)) {
-            Sel[Depth] = (UCHAR)i;
-            return TRUE;
-        }
-    }
-    return FALSE;
-}
-
-VEASTATUS
-VEAPI
-HDAFindOutputPath(IN PHDA_DEVICE_EXTENSION DevExt)
-{
-    ULONG Pass, i, Conn, DefDev;
-    PHDA_WIDGET W;
-
-    /* Pass 0: pin line-out / speaker / headphone. Pass 1: pin output apa saja yang terhubung */
-    for (Pass = 0; Pass < 2; Pass++)
-    {
-        for (i = 0; i < DevExt->WidgetCount; i++)
-        {
-            W = &DevExt->Widgets[i];
-            if (W->Type != HDA_WTYPE_PIN) continue;
-            if (!(W->PinCaps & HDA_PINCAP_OUTPUT)) continue;
-
-            Conn = (W->PinConfig >> 30) & 0x3;
-            if (Conn == 1) continue;                    /* 1 = tidak ada koneksi fisik */
-
-            DefDev = (W->PinConfig >> 20) & 0x0F;       /* 0=line out, 1=speaker, 2=HP out */
-            if (Pass == 0 && DefDev > 2) continue;
-
-            if (HDASearchPath(DevExt, W->Nid, 0, DevExt->OutPath,
-                              DevExt->OutPathSel, &DevExt->OutPathLen))
-            {
-                DevExt->PinWidgetNID   = W->Nid;
-                DevExt->AudioOutputNID = DevExt->OutPath[DevExt->OutPathLen - 1];
-
-                DPRINT("HDA: Output path found: pin 0x%02X (dev=%u) -> DAC 0x%02X, %u node\n",
-                       DevExt->PinWidgetNID, DefDev, DevExt->AudioOutputNID,
-                       DevExt->OutPathLen);
-                return STATUS_SUCCESS;
-            }
-        }
-    }
-
-    DPRINT("HDA: No output path found!\n");
-    return STATUS_UNSUCCESSFUL;
-}
-
-static ULONG
-HDAGetAmpOffset(IN PHDA_DEVICE_EXTENSION DevExt, IN PHDA_WIDGET W, IN BOOLEAN Output)
-{
-    UCHAR Nid = (W->Caps & HDA_WCAP_AMP_OVERRIDE) ? W->Nid : DevExt->AfgNid;
-    ULONG Caps = HDASendVerb(DevExt, DevExt->PrimaryCodecAddress, Nid,
-                             COMMAND_HDA_VERB_GET_PARAMETER,
-                             Output ? COMMAND_HDA_PARAM_OUTPUT_AMP_CAPS
-                                    : COMMAND_HDA_PARAM_INPUT_AMP_CAPS);
-    if (Caps == 0xFFFFFFFF) return 0;
-    return Caps & 0x7F;
-}
-
-VEASTATUS
-VEAPI
-HDASetupOutputPath(IN PHDA_DEVICE_EXTENSION DevExt)
-{
-    UCHAR Cad = DevExt->PrimaryCodecAddress;
-    ULONG d, Last, Offset, PinCtl, DefDev;
-    PHDA_WIDGET W;
-
-    if (DevExt->OutPathLen == 0) return STATUS_UNSUCCESSFUL;
-    Last = DevExt->OutPathLen - 1;
-
-    for (d = 0; d <= Last; d++)
-    {
-        W = HDAGetWidget(DevExt, DevExt->OutPath[d]);
-        if (!W) continue;
-
-        /* 1. Power D0 */
-        if (W->Caps & HDA_WCAP_POWER_CTRL) {
-            HDASendVerb(DevExt, Cad, W->Nid, COMMAND_HDA_VERB_SET_POWER_STATE, 0x00);
-        }
-
-        /* 2. Node non-DAC: pilih input yang menuju DAC + unmute input amp-nya */
-        if (d < Last)
-        {
-            if (W->Type != HDA_WTYPE_MIXER && W->ConnCount > 1) {
-                HDASendVerb(DevExt, Cad, W->Nid, COMMAND_HDA_VERB_SET_CONN_SELECT,
-                            DevExt->OutPathSel[d]);
-            }
-
-            if (W->Caps & HDA_WCAP_IN_AMP) {
-                Offset = HDAGetAmpOffset(DevExt, W, FALSE);
-                HDASendCommand(DevExt, COMMAND_HDA_SET_AMP_GAIN(Cad, W->Nid,
-                    COMMAND_HDA_AMP_SET_INPUT | COMMAND_HDA_AMP_SET_LEFT |
-                    COMMAND_HDA_AMP_SET_RIGHT |
-                    COMMAND_HDA_AMP_INDEX(DevExt->OutPathSel[d]) |
-                    COMMAND_HDA_AMP_GAIN(Offset)));
-            }
-        }
-
-        /* 3. Output amp (termasuk DAC): unmute, gain 0 dB */
-        if (W->Caps & HDA_WCAP_OUT_AMP) {
-            Offset = HDAGetAmpOffset(DevExt, W, TRUE);
-            HDASendCommand(DevExt, COMMAND_HDA_SET_AMP_GAIN(Cad, W->Nid,
-                COMMAND_HDA_AMP_SET_OUTPUT | COMMAND_HDA_AMP_SET_LEFT |
-                COMMAND_HDA_AMP_SET_RIGHT | COMMAND_HDA_AMP_INDEX(0) |
-                COMMAND_HDA_AMP_GAIN(Offset)));
-        }
-
-        /* 4. Pin: aktifkan output, EAPD kalau ada */
-        if (W->Type == HDA_WTYPE_PIN)
-        {
-            DefDev = (W->PinConfig >> 20) & 0x0F;
-            PinCtl = HDA_PINCTL_OUT_EN;
-            if (DefDev == 2 && (W->PinCaps & HDA_PINCAP_HP_DRIVE)) {
-                PinCtl |= HDA_PINCTL_HP_EN;
-            }
-            HDASendVerb(DevExt, Cad, W->Nid, COMMAND_HDA_VERB_SET_PIN_CTRL, PinCtl);
-
-            if (W->PinCaps & HDA_PINCAP_EAPD) {
-                HDASendVerb(DevExt, Cad, W->Nid, COMMAND_HDA_VERB_SET_EAPD, 0x02);
-            }
-        }
-    }
-
-    DPRINT("HDA: Output path enabled (pin 0x%02X -> DAC 0x%02X)\n",
-           DevExt->PinWidgetNID, DevExt->AudioOutputNID);
-    return STATUS_SUCCESS;
-}
 
 static VEASTATUS
 HDAResetStream(IN PUCHAR Sd)
@@ -633,7 +419,7 @@ HDASetupOutputStream(IN PHDA_DEVICE_EXTENSION DevExt)
     DevExt->StreamBufferSize = HDA_STREAM_BUF_SIZE;
 
     /* Cek DAC mendukung 48 kHz / 16-bit (rates bit 6 = 48 kHz, bit 17 = 16-bit) */
-    Rates = HDASendVerb(DevExt, Cad, DevExt->AudioOutputNID,
+    Rates = HDASendVerb(DevExt, Cad, DevExt->AfgNid,
                         COMMAND_HDA_VERB_GET_PARAMETER,
                         COMMAND_HDA_PARAM_PCM_SIZE_RATE);
     DPRINT("HDA: DAC PCM size/rate = %08X (bit6 = 48kHz, bit17 = 16-bit)\n", Rates);
@@ -695,14 +481,6 @@ HDASetupOutputStream(IN PHDA_DEVICE_EXTENSION DevExt)
     WRITE_REGISTER_ULONG ((PULONG) (Sd + HDA_SD_BDPL), DevExt->BdlPhysical.LowPart);
     WRITE_REGISTER_ULONG ((PULONG) (Sd + HDA_SD_BDPU), DevExt->BdlPhysical.HighPart);
 
-    /* Sisi codec: format DAC + stream tag (channel 0) */
-    HDASendCommand(DevExt, COMMAND_HDA_SET_CONV_FORMAT(Cad, DevExt->AudioOutputNID,
-                                                       DevExt->StreamFormat));
-    HDASendCommand(DevExt, COMMAND_HDA_SET_STREAM_CHAN(Cad, DevExt->AudioOutputNID,
-                                                       DevExt->StreamTag, 0));
-
-    DPRINT("HDA: Output stream configured (tag %u, fmt 0x%04X, DAC 0x%02X)\n",
-           DevExt->StreamTag, DevExt->StreamFormat, DevExt->AudioOutputNID);
     return STATUS_SUCCESS;
 }
 
@@ -715,6 +493,14 @@ HDAStartOutputStream(IN PHDA_DEVICE_EXTENSION DevExt)
 
     WRITE_REGISTER_UCHAR(Sd + HDA_SD_CTL,
         (UCHAR)(READ_REGISTER_UCHAR(Sd + HDA_SD_CTL) | HDA_SD_CTL_RUN | HDA_SD_CTL_IOCE));
+
+    DPRINT("HDA: Stream started! SDnCTL=0x%06X SDnSTS=0x%02X SDnFMT=0x%04X LPIB=%u INTCTL=0x%08X\n",
+       READ_REGISTER_ULONG((PULONG)(Sd + HDA_SD_CTL)) & 0x00FFFFFF,
+       READ_REGISTER_UCHAR(Sd + HDA_SD_STS),
+       READ_REGISTER_USHORT((PUSHORT)(Sd + HDA_SD_FMT)),
+       READ_REGISTER_ULONG((PULONG)(Sd + HDA_SD_LPIB)),
+       READ_REGISTER_ULONG((PULONG)(DevExt->HdaMMIOBase + HDA_REG_INTCTL)));
+    
     DevExt->StreamRunning = TRUE;
     return STATUS_SUCCESS;
 }
@@ -732,54 +518,46 @@ HDAStopOutputStream(IN PHDA_DEVICE_EXTENSION DevExt)
     DevExt->StreamRunning = FALSE;
 }
 
-static const USHORT HdaNotes[8] = { 262, 294, 330, 392, 440, 523, 587, 659 };  /* pentatonik-ish */
-
-VOID
+VEASTATUS
 VEAPI
-HDAGenerateAudio(
+HDASetOutputFormat(
     IN PHDA_DEVICE_EXTENSION DevExt,
-    IN ULONG ByteOffset,
-    IN ULONG ByteLength
+    IN ULONG SampleRate,
+    IN USHORT BitsPerSample,
+    IN USHORT Channels,
+    OUT PUSHORT OutEncodedFmt OPTIONAL
 )
 {
-    short *Out = (short *)((PUCHAR)DevExt->StreamBuffer + ByteOffset);
-    ULONG Frames = ByteLength / 4;      /* 16-bit stereo = 4 byte/frame */
-    ULONG i, x;
-    short S;
+    PUCHAR Sd;
+    USHORT Fmt;
 
-    for (i = 0; i < Frames; i++)
-    {
-        /* Ganti nada acak tiap 8192 frame (~170 ms) */
-        if (DevExt->ToneFramesLeft == 0) {
-            DevExt->Rng ^= DevExt->Rng << 13;       /* xorshift32 */
-            DevExt->Rng ^= DevExt->Rng >> 17;
-            DevExt->Rng ^= DevExt->Rng << 5;
-            DevExt->ToneStep = HdaNotes[(DevExt->Rng >> 8) & 7] * 89478UL;  /* 2^32 / 48000 */
-            DevExt->ToneFramesLeft = 8192;
-        }
-        DevExt->ToneFramesLeft--;
-
-        DevExt->TonePhase += DevExt->ToneStep;      /* wrap alami di 2^32 */
-
-        /* Gelombang segitiga dari phase 32-bit */
-        x = DevExt->TonePhase >> 16;                /* 0..65535 */
-        if (x >= 32768) x = 65535 - x;              /* 0..32767 */
-        S = (short)(((long)x - 16384) / 2);         /* kira-kira +-8192 */
-
-        Out[i * 2]     = S;     /* L */
-        Out[i * 2 + 1] = S;     /* R */
+    if (!DevExt || !DevExt->HdaMMIOBase) {
+        return STATUS_INVALID_PARAMETER;
     }
+
+    if (DevExt->StreamRunning) {
+        DPRINT("[SOUNDHDA] STREAM CURRENTLY RUNNING\n");
+        return STATUS_DEVICE_BUSY;
+    }
+
+    if (!HDAEncodeStreamFormat(SampleRate, BitsPerSample, Channels, &Fmt)) {
+        DPRINT("HDA: Unsupported PCM format (%u Hz, %u-bit, %u ch)\n",
+               SampleRate, BitsPerSample, Channels);
+        return STATUS_NOT_SUPPORTED;
+    }
+
+    Sd = DevExt->HdaMMIOBase + DevExt->StreamDescriptorOffset;
+
+    WRITE_REGISTER_USHORT((PUSHORT)(Sd + HDA_SD_FMT), Fmt);
+
+    DevExt->StreamFormat = Fmt;
+    if (OutEncodedFmt) {
+        *OutEncodedFmt = Fmt;
+    }
+
+    DPRINT("HDA: Output format updated to %u Hz / %u-bit / %u ch (FMT=0x%04X)\n",
+           SampleRate, BitsPerSample, Channels, Fmt);
+    return STATUS_SUCCESS;
 }
 
-VOID
-VEAPI
-HDAFillTestTone(IN PHDA_DEVICE_EXTENSION DevExt)
-{
-    DevExt->Rng            = 0x1234ABCDUL;  /* seed xorshift, tidak boleh 0 */
-    DevExt->TonePhase      = 0;
-    DevExt->ToneStep       = 0;
-    DevExt->ToneFramesLeft = 0;
-    DevExt->FillChunk      = 0;
-
-    HDAGenerateAudio(DevExt, 0, HDA_STREAM_BUF_SIZE);   /* prefill 4 chunk */
-}
+/* EOF */

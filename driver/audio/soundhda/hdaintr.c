@@ -16,6 +16,56 @@
  * REVISION   : Creating file hdaintr.c
  * --------------------------------------------------------------------- */
 
+static
+VOID
+VEAPI
+HDAEventDpcRoutine(
+    IN PKDPC Dpc,
+    IN PVOID DeferredContext,
+    IN PVOID SystemArgument1,
+    IN PVOID SystemArgument2
+)
+{
+    PHDA_DEVICE_EXTENSION DevExt = (PHDA_DEVICE_EXTENSION)DeferredContext;
+    PKEVENT Event;
+
+    UNREFERENCED_PARAMETER(Dpc);
+    UNREFERENCED_PARAMETER(SystemArgument1);
+    UNREFERENCED_PARAMETER(SystemArgument2);
+
+    KsAcquireSpinLockAtDpcLevel(&DevExt->EventLock);
+    Event = DevExt->BufferedEvent;
+    if (Event) {
+        ObReferenceObject(Event);
+    }
+    KsReleaseSpinLockFromDpcLevel(&DevExt->EventLock);
+
+    if (Event) {
+        KsSetEvent(Event, FALSE);
+        ObDereferenceObject(Event);
+    }
+}
+
+VOID
+VEAPI
+HDASetBufferedEvent(
+    IN PHDA_DEVICE_EXTENSION DevExt,
+    IN PKEVENT Event OPTIONAL
+)
+{
+    PKEVENT PreviousEvent;
+    KIRQL OldIrql;
+
+    KsAcquireSpinLock(&DevExt->EventLock, &OldIrql);
+    PreviousEvent = DevExt->BufferedEvent;
+    DevExt->BufferedEvent = Event;
+    KsReleaseSpinLock(&DevExt->EventLock, OldIrql);
+
+    if (PreviousEvent) {
+        ObDereferenceObject(PreviousEvent);
+    }
+}
+
 BOOLEAN
 VEAPI
 HDAInterruptHandler(
@@ -52,14 +102,15 @@ HDAInterruptHandler(
 
         if (i == DevExt->NumInputStreams && (SdSts & HDA_SD_STS_BCIS)) {
             DevExt->IrqCount++;
-            
-            if (DevExt->BufferedEvent)
-            {
-                KsSetEvent(
-                    DevExt->BufferedEvent,
-                    FALSE
-                );
+
+            if (DevExt->IrqCount <= 2) {
+                DPRINT("HDA: IRQ #%u BCIS! LPIB=%u Event=%p\n",
+                    DevExt->IrqCount,
+                    READ_REGISTER_ULONG((PULONG)(Sd + HDA_SD_LPIB)),
+                    DevExt->BufferedEvent);
             }
+
+            KsInsertQueueDpc(&DevExt->EventDpc, NULL, NULL);
         }
     }
 
@@ -88,6 +139,8 @@ HDAConnectInterrupt(IN PHDA_DEVICE_EXTENSION DevExt)
         DPRINT("HDA: No interrupt vector, staying in polling mode\n");
         return STATUS_UNSUCCESSFUL;
     }
+
+    KsInitializeDpc(&DevExt->EventDpc, HDAEventDpcRoutine, DevExt);
 
     DevExt->InterruptIrql = HctConvertVectorToIrql(
         (UCHAR)HctIrqVectorToIsrVector(DevExt->InterruptVector));

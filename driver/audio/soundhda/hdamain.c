@@ -25,7 +25,11 @@ HDAOipDispatch(
 {
     POIP_STACK Stack = ObioGetCurrentOipStackLocation(Oip);
     PDEVICE_OBJECT DeviceObject = (PDEVICE_OBJECT)Object;
-    PHDA_DEVICE_EXTENSION DevExt = (PHDA_DEVICE_EXTENSION)DeviceObject;
+    PHDA_COMMON_EXTENSION CommonExt = (PHDA_COMMON_EXTENSION)DeviceObject->DeviceExtension;
+
+    if (CommonExt && CommonExt->IsChildPdo) {
+        return HDAPdoDispatch(DeviceObject, Oip, Stack);
+    }
 
     switch (Stack->MajorFunction)
     {
@@ -52,6 +56,25 @@ HDAOipDispatch(
                 Stack
             );
             break;
+        }
+
+        case OIP_MJ_CREATE:
+        {
+            return HDAOipMjCreate(
+                Object,
+                Oip,
+                Stack
+            );
+        }
+
+        case OIP_MJ_CLEANUP:
+        case OIP_MJ_CLOSE:
+        {
+            return HDAOipMjClose(
+                Object,
+                Oip,
+                Stack
+            );
         }
 
         case OIP_MJ_INTERNAL_DEVICE_CTL:
@@ -84,8 +107,7 @@ HDAOipDispatch(
         }
     }
 
-    Oip->StatusInformation.Status = STATUS_NOT_SUPPORTED;
-    return Oip->StatusInformation.Status;
+    return HDACompleteOip(Oip, STATUS_NOT_SUPPORTED, 0);
 }
 
 VEASTATUS
@@ -117,6 +139,7 @@ HDAAddDevice(
     RtlZeroMemory(DevExt, sizeof(HDA_DEVICE_EXTENSION));
 
     KsInitializeSpinlock(&DevExt->ControllerLock);
+    KsInitializeSpinlock(&DevExt->EventLock);
     DevExt->PhysicalDeviceObject = PhysicalDeviceObject;
     DevExt->LowerDeviceObject = ObioAttachObject(Fdo, PhysicalDeviceObject);
     if (!DevExt->LowerDeviceObject) {
