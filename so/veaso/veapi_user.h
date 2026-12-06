@@ -54,7 +54,7 @@ ULONG VEAPI VzGdiGetPixel(IN HDC hdc, IN INT X, IN INT Y);
 BOOLEAN VEAPI VzGdiLineTo(IN HDC hdc, IN INT X1, IN INT Y1, IN INT X2, IN INT Y2, IN ULONG ColorARGB);
 BOOLEAN VEAPI VzGdiInvertRect(IN HDC hdc, IN CONST PRECT lprc);
 BOOLEAN VEAPI VzGdiGradientFill(IN HDC hdc, IN CONST PRECT lprc, IN ULONG ColorStartARGB, IN ULONG ColorEndARGB, IN BOOLEAN Vertical);
-BOOLEAN VEAPI VzGdiBitBlt(IN HDC hdc, IN INT DstX, IN INT DstY, IN ULONG Width, IN ULONG Height, IN CONST PULONG Pixels, IN ULONG SourceWidth, IN ULONG SourceHeight, IN INT SrcX, IN INT SrcY);
+BOOLEAN VEAPI VzGdiBitBlt(IN HDC hdc, IN INT DstX, IN INT DstY, IN ULONG Width, IN ULONG Height, IN HDC hdcSrc, IN INT SrcX, IN INT SrcY);
 BOOLEAN VEAPI VzGdiTransparentBlt(IN HDC hdc, IN INT DstX, IN INT DstY, IN ULONG Width, IN ULONG Height, IN CONST PULONG Pixels, IN ULONG SourceWidth, IN ULONG SourceHeight, IN INT SrcX, IN INT SrcY, IN ULONG TransparentColorRGB);
 BOOLEAN VEAPI VzGdiAlphaBlend(IN HDC hdc, IN INT DstX, IN INT DstY, IN ULONG Width, IN ULONG Height, IN CONST PULONG Pixels, IN ULONG SourceWidth, IN ULONG SourceHeight, IN INT SrcX, IN INT SrcY, IN UCHAR Alpha);
 BOOLEAN VEAPI VzGdiDrawGlyph(IN HDC hdc, IN INT X, IN INT Y, IN CONST UCHAR GlyphBitmap[16], IN ULONG TextColorARGB, IN ULONG BkColorARGB, IN BOOLEAN TransparentBk);
@@ -126,6 +126,18 @@ BOOLEAN VEAPI VzUserRegisterShellHookWindow(IN HWND hWnd);
 BOOLEAN VEAPI VzUserDeregisterShellHookWindow(IN HWND hWnd);
 BOOLEAN VEAPI VzUserEnableWindow(IN HWND hWnd, IN BOOLEAN bEnable);
 BOOLEAN VEAPI VzUserUpdateWindow(IN HWND hWnd);
+BOOLEAN VEAPI VzUserSystemParametersInfo(IN UINT uiAction, IN UINT uiParam, IN OUT PVOID pvParam, IN UINT fWinIni);
+BOOLEAN VEAPI VzGdiStretchBlt(IN HDC hdc, IN INT DstX, IN INT DstY, IN ULONG DstWidth, IN ULONG DstHeight, IN HDC hdcSrc, IN INT SrcX, IN INT SrcY, IN ULONG SrcWidth, IN ULONG SrcHeight);
+HBITMAP VEAPI VzGdiCreateBitmap(IN INT nWidth, IN INT nHeight, IN UINT nPlanes, IN UINT nBitCount, IN CONST VOID *lpBits OPTIONAL);
+HBITMAP VEAPI VzGdiCreateCompatibleBitmap(IN HDC hdc, IN INT nWidth, IN INT nHeight);
+HDC VEAPI VzGdiCreateCompatibleDC(IN HDC hdc);
+INT VEAPI VzGdiGetObject(IN HGDIOBJ hObj, IN INT cbSize, OUT PVOID lpBuffer OPTIONAL);
+HCURSOR VEAPI VzUserCreateCursor(IN ULONG Width, IN ULONG Height, IN LONG HotX, IN LONG HotY, IN ULONG Flags, IN CONST ULONG *PixelsARGB);
+HCURSOR VEAPI VzUserSetCursor(IN HCURSOR hCursor);
+HCURSOR VEAPI VzUserGetCursor(VOID);
+BOOLEAN VEAPI VzUserDestroyCursor(IN HCURSOR hCursor);
+SHORT VEAPI VzUserGetKeyState(IN INT nVirtKey);
+HWND VEAPI VzUserGetFocus(VOID);
 #ifdef __cplusplus
 }
 #endif

@@ -216,6 +216,108 @@ LdrpParseDynamic(IN PLDR_MODULE Mod)
 
 VEASTATUS
 VEAPI
+LdrpMapKnownDll(
+    IN  PCSTR Name,
+    OUT PLDR_MODULE *OutModule
+)
+{
+    CHAR SectionPath[128];
+    ANSI_STRING SectionName;
+    OBJECT_ATTRIBUTES ObjAttr;
+    HANDLE SectionHandle = NULL;
+    PVOID Base = NULL;
+    SIZE_T ViewSize = 0;
+    PLDR_MODULE Mod;
+    VEASTATUS Status;
+    ULONG PrefixLen = sizeof("/KnownDLLs/") - 1;
+    ULONG NameLen = 0;
+
+    if (!Name || !OutModule)
+    {
+        return STATUS_INVALID_PARAMETER;
+    }
+
+    *OutModule = NULL;
+
+    /* Sesuai aturan NT: kalau pemanggil ngasih path lengkap (ada '/' atau '\'),
+     * lewati /KnownDLLs dan langsung load dari path tersebut */
+    while (Name[NameLen])
+    {
+        if (Name[NameLen] == '/' || Name[NameLen] == '\\')
+        {
+            return STATUS_OBJECT_NAME_NOT_FOUND;
+        }
+        NameLen++;
+    }
+
+    if (NameLen == 0 || PrefixLen + NameLen + 1 > sizeof(SectionPath))
+    {
+        return STATUS_NAME_TOO_LONG;
+    }
+
+    RtlCopyMemory(SectionPath, "/KnownDLLs/", PrefixLen);
+    RtlCopyMemory(SectionPath + PrefixLen, (PSTR)Name, NameLen + 1);
+
+    RtlInitAnsiString(&SectionName, SectionPath);
+    InitializeObjectAttributes(
+        &ObjAttr,
+        &SectionName,
+        OBJ_CASE_INSENSITIVE,
+        NULL,
+        NULL
+    );
+
+    Status = VzOpenSection(
+        &SectionHandle,
+        SECTION_MAP_READ | SECTION_MAP_EXECUTE,
+        &ObjAttr
+    );
+    if (!VEA_SUCCESS(Status))
+    {
+        return Status;
+    }
+
+    Status = VzMapViewOfSection(
+        SectionHandle,
+        NtCurrentProcess(),
+        &Base,
+        0,
+        0,
+        NULL,
+        &ViewSize,
+        ViewShare,
+        0,
+        PAGE_EXECUTE_WRITECOPY
+    );
+
+    VzClose(SectionHandle);
+
+    if (!VEA_SUCCESS(Status))
+    {
+        KdPrintf("[LDR/KNOWN] VzMapViewOfSection '%s' gagal: 0x%08X\n", SectionPath, Status);
+        return Status;
+    }
+
+    /* 3. Bungkus ke LDR_MODULE seperti LdrpMapModule */
+    Mod = RtlAllocateHeap(NtCurrentPeb()->ProcessHeap, HEAP_ZERO_MEMORY, sizeof(LDR_MODULE));
+    if (!Mod)
+    {
+        VzUnmapViewOfSection(NtCurrentProcess(), Base);
+        return STATUS_NO_MEMORY;
+    }
+
+    Mod->Base      = Base;
+    Mod->LoadCount = 1;
+    LdrpSetModuleName(Mod, Name);
+    LdrpInsertModule(Mod);
+
+    KdPrintf("[LDR/KNOWN] Mapped '%s' @ %p\n", SectionPath, Base);
+    *OutModule = Mod;
+    return STATUS_SUCCESS;
+}
+
+VEASTATUS
+VEAPI
 LdrpMapModule(
     IN  PCSTR Name,
     IN  PCSTR FullPath,

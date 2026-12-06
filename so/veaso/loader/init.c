@@ -15,6 +15,8 @@
  * REVISION   : Creating file init.c
  * --------------------------------------------------------------------- */
 
+/* VARIABLE ***************************************************************/
+
 #define LDRP_DLL_DIR   "/D1P1:/VeaOS/SystemReserved/"
 
 LONG LdrpProcessInitialized = 0;
@@ -22,6 +24,8 @@ PVOID VeaSoBase;
 PEB_LDR_DATA LdrpPebLdr;
 LDR_MODULE   LdrpExeModule;
 LDR_MODULE   LdrpVeaSoModule;
+
+/* PRIVATE ****************************************************************/
 
 VEASTATUS LdrpLoadDependencies(IN PLDR_MODULE Mod);
 VEASTATUS LdrpParseDynamic(IN PLDR_MODULE Mod);
@@ -39,6 +43,13 @@ VOID VEAPI LdrpRunFiniRoutines(IN PVOID Context);
 VEASTATUS
 VEAPI
 LdrDisableThreadCalloutsForDll(IN PVOID BaseAddress);
+
+VEASTATUS
+VEAPI
+LdrpMapKnownDll(
+    IN  PCSTR Name,
+    OUT PLDR_MODULE *OutModule
+);
 
 VOID
 LdrpSetModuleName(PLDR_MODULE Mod, PCSTR Name)
@@ -250,13 +261,18 @@ LdrpLoadDependency(IN PCSTR Name, OUT PLDR_MODULE *OutMod)
         return STATUS_SUCCESS;
     }
 
-    while (Name[Nl]) Nl++;
-    if (Dl + Nl + 1 > sizeof(Path)) return STATUS_NAME_TOO_LONG;
-    RtlCopyMemory(Path, LDRP_DLL_DIR, Dl);
-    RtlCopyMemory(Path + Dl, (PSTR)Name, Nl + 1);
+    Status = LdrpMapKnownDll(Name, &Mod);
 
-    Status = LdrpMapModule(Name, Path, &Mod);
-    if (!VEA_SUCCESS(Status)) return Status;
+    if (!VEA_SUCCESS(Status))
+    {
+        while (Name[Nl]) Nl++;
+        if (Dl + Nl + 1 > sizeof(Path)) return STATUS_NAME_TOO_LONG;
+        RtlCopyMemory(Path, LDRP_DLL_DIR, Dl);
+        RtlCopyMemory(Path + Dl, (PSTR)Name, Nl + 1);
+
+        Status = LdrpMapModule(Name, Path, &Mod);
+        if (!VEA_SUCCESS(Status)) return Status;
+    }
 
     Mod->Flags |= LDRP_FLAG_LOADING;
 
@@ -385,6 +401,59 @@ LdrpInit(
     VzContinue(Context, FALSE);
 
     VzTerminateProcess(NtCurrentProcess(), STATUS_APP_INIT_FAILURE);
+}
+
+VEASTATUS
+VEAPI
+LdrGetDllHandle(
+    IN PCSTR SearchPath OPTIONAL,
+    IN PULONG DllCharacteristics OPTIONAL,
+    IN PANSI_STRING DllName,
+    OUT PVOID *DllHandle
+)
+{
+    CHAR NameBuf[128];
+    PLDR_MODULE Mod;
+
+    UNREFERENCED_PARAMETER(SearchPath);
+    UNREFERENCED_PARAMETER(DllCharacteristics);
+
+    if (!DllHandle)
+    {
+        return STATUS_INVALID_PARAMETER;
+    }
+
+    *DllHandle = NULL;
+
+    /* Jika DllName kosong/NULL, kembalikan base EXE utama dari PEB */
+    if (!DllName || !DllName->Buffer || DllName->Length == 0)
+    {
+        PPEB Peb = NtCurrentPeb();
+        if (!Peb || !Peb->ImageBaseAddress)
+        {
+            return STATUS_DLL_NOT_FOUND;
+        }
+
+        *DllHandle = Peb->ImageBaseAddress;
+        return STATUS_SUCCESS;
+    }
+
+    if (DllName->Length >= sizeof(NameBuf))
+    {
+        return STATUS_NAME_TOO_LONG;
+    }
+
+    RtlCopyMemory(NameBuf, DllName->Buffer, DllName->Length);
+    NameBuf[DllName->Length] = '\0';
+
+    Mod = LdrpFindModuleByName(NameBuf);
+    if (!Mod)
+    {
+        return STATUS_DLL_NOT_FOUND;
+    }
+
+    *DllHandle = Mod->Base;
+    return STATUS_SUCCESS;
 }
 
 /* EOF */
