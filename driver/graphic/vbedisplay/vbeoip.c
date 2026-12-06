@@ -116,6 +116,21 @@ VbeHandleDeviceControl(
             break;
         }
 
+        case IOCTL_VIDEO_QUERY_DDI_FUNCTIONS:
+        {
+            PVEAGDI_DRIVER_FUNCTIONS OutFuncs = (PVEAGDI_DRIVER_FUNCTIONS)SysBuf;
+            if (!OutFuncs || OutLen < sizeof(VEAGDI_DRIVER_FUNCTIONS))
+            {
+                Status = STATUS_BUFFER_TOO_SMALL;
+                break;
+            }
+
+            VbeFillDdiFunctions(DevExt, OutFuncs);
+            Info   = sizeof(VEAGDI_DRIVER_FUNCTIONS);
+            Status = STATUS_SUCCESS;
+            break;
+        }
+
         case IOCTL_VIDEO_UNMAP_VIDEO_MEMORY:
         case IOCTL_VIDEO_RESET_DEVICE:
         {
