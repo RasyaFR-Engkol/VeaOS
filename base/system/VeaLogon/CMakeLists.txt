@@ -13,4 +13,4 @@ target_include_directories(VeaLogon PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}
 )
 
-add_importlibs(VeaLogon vea veaso userapi kernelapi securapi)
+add_importlibs(VeaLogon vea veaso veamm userapi kernelapi securapi)

@@ -8,6 +8,7 @@
  ----- Effective since 11-2026 til FOREVER ------------------------------- */
 
 #include "../VeaLogonScr/logon.h"
+#include "veamm.h"
 #include <psdk/kernelapi.h>
 #include <psdk/securapi.h>
 
@@ -20,6 +21,9 @@
 #define WM_LOGON_SHELL_EXITED   (WM_APP + 1)
 #define DEFAULT_SHELL_PATH      "D1P1:/VeaOS/explorer.elf"
 #define LOGONSCR_PATH           "D1P1:/VeaOS/SystemReserved/VeaLogonScr.elf"
+
+#define SERVICES_PATH           "D1P1:/VeaOS/services.elf"
+#define SERVICES_READY_EVENT    "/BaseNamedObjects/ServicesReady"
 
 static HDESK   ghDeskDefault       = NULL;
 static HDESK   ghDeskWinlogon      = NULL;
@@ -88,14 +92,62 @@ LogonResolveShellPath(
         RtlCopyRawStringN(RawShell, DEFAULT_SHELL_PATH, sizeof(RawShell) - 1);
     }
 
-    /* Jika registry hanya berisi nama file (mis. "explorer.elf"), gabung dengan D1P1:/VeaOS/ */
-    if (!LogonHasPathPrefix(RawShell))
+    RtlCopyRawStringN(ShellPath, RawShell, BufferSize - 1); 
+}
+
+static
+BOOL
+StartServicesManager(VOID)
+{
+    STARTUPINFOA si;
+    PROCESS_INFORMATION pi;
+
+    RtlZeroMemory(&si, sizeof(si));
+    si.cb = sizeof(si);
+    RtlZeroMemory(&pi, sizeof(pi));
+
+    KdPrintf("[VeaLogon] Starting Service Control Manager (%s)...\n", SERVICES_PATH);
+
+    if (!CreateProcessA(
+            SERVICES_PATH,
+            NULL,
+            NULL,
+            NULL,
+            FALSE,
+            0,
+            NULL,
+            NULL,
+            &si,
+            &pi))
     {
-        RtlStringCbPrintfA(ShellPath, BufferSize, "%s%s", DEFAULT_SYSTEM_DIR, RawShell);
+        KdPrintf("[VeaLogon] Failed to start services.elf\n");
+        return FALSE;
     }
-    else
+
+    if (pi.hThread != NULL)
     {
-        RtlCopyRawStringN(ShellPath, RawShell, BufferSize - 1);
+        VeaClose(pi.hThread);
+    }
+    if (pi.hProcess != NULL)
+    {
+        VeaClose(pi.hProcess);
+    }
+
+    return TRUE;
+}
+
+static
+VOID
+WaitForServices(
+    IN HANDLE hServicesEvent
+)
+{
+    if (hServicesEvent != NULL)
+    {
+        KdPrintf("[VeaLogon] Waiting for SCM auto-start services...\n");
+        VeaWaitForSingleObject(hServicesEvent, FALSE, NULL);
+        VeaClose(hServicesEvent);
+        KdPrintf("[VeaLogon] Services are ready.\n");
     }
 }
 
@@ -346,7 +398,7 @@ LogonSpawnOnDefaultDesktop(
 
     /* TODO: Ganti ke CreateProcessAsUserA(UserToken, ...) saat API-nya siap */
     Created = CreateProcessA(
-        ImagePath, NULL, NULL, NULL, FALSE, 0, NULL, NULL, &si, &pi
+        NULL, ImagePath, NULL, NULL, FALSE, 0, NULL, NULL, &si, &pi
     );
     if (!Created)
     {
@@ -596,6 +648,25 @@ WinMain(
             MSV1_0_PACKAGE_NAME,
             &gAuthPackageId
         );
+    }
+
+    /* 2b. Jalankan SCM (services.elf) & tunggu auto-start services (mis. audiosrv.elf) */
+    HANDLE hServicesEvent = NULL;
+    ANSI_STRING SvcEvtName;
+    OBJECT_ATTRIBUTES SvcEvtAttr;
+
+    RtlInitAnsiString(&SvcEvtName, SERVICES_READY_EVENT);
+    InitializeObjectAttributes(&SvcEvtAttr, &SvcEvtName, OBJ_OPENIF, NULL, NULL);
+
+    VeaCreateEvent(&hServicesEvent, EVENT_ALL_ACCESS, &SvcEvtAttr, NotificationEvent, FALSE);
+
+    if (StartServicesManager())
+    {
+        WaitForServices(hServicesEvent);
+    }
+    else if (hServicesEvent != NULL)
+    {
+        VeaClose(hServicesEvent);
     }
 
     /* 3. Bikin hidden notify window untuk menerima WM_SAS & pesan dari VeaLogonScr */
