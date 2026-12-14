@@ -8,6 +8,7 @@
  ----- Effective since 12-2026 til FOREVER ------------------------------- */
 
 #include <audiosrv.h>
+#include <advapi.h>
 
 /* Revision History ------------------------------------------------------
  * DATE       : 05-12-2026
@@ -16,6 +17,12 @@
  * --------------------------------------------------------------------- */
 
 /* VARIABLE ***************************************************************/
+
+typedef struct _AUDIO_COMM_ENTRY {
+    BOOLEAN InUse;
+    ULONG   ClientPid;
+    HANDLE  hServerComm;
+} AUDIO_COMM_ENTRY, *PAUDIO_COMM_ENTRY;
 
 typedef struct _AUDIO_CLIENT_SLOT {
     BOOLEAN          InUse;
@@ -40,6 +47,9 @@ static AUDIO_MIXER_CONTEXT gMixerContext;
 static UCHAR gAudioMixBuffer[AUDIO_RING_BYTES];
 static LONG gAudioAccumBuffer[AUDIO_RING_BYTES / sizeof(SHORT)];
 static LONG gAudioClientLock;
+static BOOLEAN gAudioHardwareRunning;
+static BOOLEAN gAudioStartPending;
+static AUDIO_COMM_ENTRY gCommEntries[AUDIO_MAX_STREAMS];
 
 static VOID
 AudioAcquireClientLock(VOID)
@@ -57,6 +67,72 @@ AudioReleaseClientLock(VOID)
 }
 
 /* PRIVATE ****************************************************************/
+
+static VOID
+AudioSaveClientCommPort(
+    IN ULONG  ClientPid,
+    IN HANDLE hServerComm
+)
+{
+    HANDLE hOldPort = NULL;
+
+    AudioAcquireClientLock();
+
+    /* Kalau PID yang sama reconnect, ganti handle lamanya */
+    for (INT i = 0; i < AUDIO_MAX_STREAMS; i++)
+    {
+        if (gCommEntries[i].InUse && gCommEntries[i].ClientPid == ClientPid)
+        {
+            hOldPort = gCommEntries[i].hServerComm;
+            gCommEntries[i].hServerComm = hServerComm;
+            AudioReleaseClientLock();
+
+            if (hOldPort != NULL)
+            {
+                VzClose(hOldPort);
+            }
+            return;
+        }
+    }
+
+    for (INT i = 0; i < AUDIO_MAX_STREAMS; i++)
+    {
+        if (!gCommEntries[i].InUse)
+        {
+            gCommEntries[i].InUse       = TRUE;
+            gCommEntries[i].ClientPid   = ClientPid;
+            gCommEntries[i].hServerComm = hServerComm;
+            AudioReleaseClientLock();
+            return;
+        }
+    }
+
+    AudioReleaseClientLock();
+
+    /* Slot penuh */
+    VzClose(hServerComm);
+}
+
+static HANDLE
+AudioLookupClientCommPort(
+    IN ULONG ClientPid
+)
+{
+    HANDLE hFound = NULL;
+
+    AudioAcquireClientLock();
+    for (INT i = 0; i < AUDIO_MAX_STREAMS; i++)
+    {
+        if (gCommEntries[i].InUse && gCommEntries[i].ClientPid == ClientPid)
+        {
+            hFound = gCommEntries[i].hServerComm;
+            break;
+        }
+    }
+    AudioReleaseClientLock();
+
+    return hFound;
+}
 
 static BOOLEAN
 AudioHwInit(VOID)
@@ -88,29 +164,10 @@ AudioHwInit(VOID)
         DeviceIoControl(hAudFile, IOCTL_KS_REGISTER_EVENT, &hChunkEvent, sizeof(HANDLE), NULL, 0, &BytesReturned, NULL);
     }
 
-    /* Pre-fill 2 chunk silence sebelum DMA start */
-    ULONG PrefillBytes = (gHwCaps.ChunkSize > 0) ? (gHwCaps.ChunkSize * 2) : 4096;
-    if (PrefillBytes > gHwCaps.BufferSize)
-    {
-        PrefillBytes = gHwCaps.BufferSize;
-    }
-
-    PUCHAR Silence = (PUCHAR)RtlAllocateHeap(RtlGetProcessHeap(), HEAP_ZERO_MEMORY, PrefillBytes);
-    if (Silence != NULL)
-    {
-        KS_STREAM_POSITION Pos;
-        RtlZeroMemory(&Pos, sizeof(Pos));
-        if (DeviceIoControl(hAudFile, IOCTL_KS_GET_POSITION, NULL, 0, &Pos, sizeof(Pos), &BytesReturned, NULL) &&
-            Pos.AvailableBytes >= PrefillBytes)
-        {
-            DeviceIoControl(hAudFile, IOCTL_KS_WRITE_PCM, Silence, PrefillBytes, NULL, 0, &BytesReturned, NULL);
-        }
-        RtlFreeHeap(RtlGetProcessHeap(), 0, Silence);
-    }
-
-    AUD_STREAM_STATE State = AUD_STATE_RUNNING;
+    AUD_STREAM_STATE State = AUD_STATE_STOPPED;
     if (!DeviceIoControl(hAudFile, IOCTL_KS_SET_STATE, &State, sizeof(State), NULL, 0, &BytesReturned, NULL))
     {
+        DPRINT("[AUDSRV] IOCTL_KS_SET_STATE(STOPPED) failed: error=0x%08lX\n", GetLastError());
         return FALSE;
     }
 
@@ -234,13 +291,46 @@ AudioCloseClientStream(
     }
 }
 
-static VOID
+static BOOLEAN
+AudioHasPendingClientData(VOID)
+{
+    BOOLEAN HasPendingData = FALSE;
+
+    AudioAcquireClientLock();
+    for (INT i = 0; i < AUDIO_MAX_STREAMS; i++)
+    {
+        if (!gClientSlots[i].InUse || !gClientSlots[i].Shm)
+        {
+            continue;
+        }
+
+        PAUDIO_STREAM_SHM Shm = gClientSlots[i].Shm;
+        ULONG WOff = Shm->WriteOffset % AUDIO_RING_BYTES;
+        ULONG ROff = Shm->ReadOffset % AUDIO_RING_BYTES;
+        ULONG AvailBytes = (WOff >= ROff)
+                           ? (WOff - ROff)
+                           : (AUDIO_RING_BYTES - ROff + WOff);
+
+        if (Shm->State == AUD_STATE_RUNNING && !Shm->Muted && AvailBytes >= sizeof(SHORT))
+        {
+            HasPendingData = TRUE;
+            break;
+        }
+    }
+    AudioReleaseClientLock();
+
+    return HasPendingData;
+}
+
+static BOOLEAN
 AudioMixClients(
     OUT PSHORT OutSamples,
     IN  ULONG  SampleCount,
     IN  PLONG  Accum
 )
 {
+    BOOLEAN HasSamples = FALSE;
+
     RtlZeroMemory(Accum, SampleCount * sizeof(LONG));
 
     AudioAcquireClientLock();
@@ -265,6 +355,10 @@ AudioMixClients(
 
         ULONG AvailSamples = AvailBytes / sizeof(SHORT);
         ULONG ToMix = (AvailSamples < SampleCount) ? AvailSamples : SampleCount;
+        if (ToMix != 0)
+        {
+            HasSamples = TRUE;
+        }
 
         for (ULONG s = 0; s < ToMix; s++)
         {
@@ -289,6 +383,8 @@ AudioMixClients(
         else if (Val < -32768) Val = -32768;
         OutSamples[s] = (SHORT)Val;
     }
+
+    return HasSamples;
 }
 
 static VOID
@@ -341,11 +437,36 @@ AudioRunKpcServerLoop(VOID)
             HANDLE hServerComm = NULL;
             Status = VeaAcceptConnectPort(
                 &hServerComm, NULL, &RecvMsg.Header, TRUE, NULL, NULL);
-            if (!VEA_SUCCESS(Status))
+            if (VEA_SUCCESS(Status) && hServerComm != NULL)
+            {
+                AudioSaveClientCommPort(
+                    (ULONG)(ULONG_PTR)RecvMsg.Header.ClientId.UniqueProcess,
+                    hServerComm
+                );
+            }
+            else
             {
                 DPRINT("[AUDSRV] VeaAcceptConnectPort failed: status=0x%08lX\n", Status);
             }
             continue;
+        }
+
+        ULONG ClientPid = (ULONG)(ULONG_PTR)RecvMsg.Header.ClientId.UniqueProcess;
+        HANDLE hClientComm = AudioLookupClientCommPort(ClientPid);
+        BOOLEAN IsImpersonating = FALSE;
+
+        if (hClientComm != NULL)
+        {
+            VEASTATUS ImpStatus = VeaImpersonateClientOfPort(hClientComm, &RecvMsg.Header);
+            if (VEA_SUCCESS(ImpStatus))
+            {
+                IsImpersonating = TRUE;
+            }
+            else
+            {
+                DPRINT("[AUDSRV] Impersonate failed for PID=%lu: 0x%08lX\n",
+                       ClientPid, ImpStatus);
+            }
         }
 
         /* Proses request dari client */
@@ -360,7 +481,7 @@ AudioRunKpcServerLoop(VOID)
             {
                 ULONG NewId = 0;
                 ReplyMsg.Payload.ResultStatus = AudioRegisterClientStream(
-                    (ULONG)(ULONG_PTR)RecvMsg.Header.ClientId.UniqueProcess,
+                    ClientPid,
                     RecvMsg.Payload.SectionHandle,
                     &NewId
                 );
@@ -405,6 +526,12 @@ AudioRunKpcServerLoop(VOID)
                 break;
         }
 
+        /* Wajib RevertToSelf sebelum balik tidur di VeaReplyWaitReceivePort */
+        if (IsImpersonating)
+        {
+            RevertToSelf();
+        }
+
         PendingReply = &ReplyMsg.Header;
     }
 }
@@ -428,24 +555,80 @@ AudioMixerThread(
 
     while (TRUE)
     {
+        if (!gAudioHardwareRunning && gAudioStartPending)
+        {
+            DWORD BytesReturned = 0;
+            AUD_STREAM_STATE State = AUD_STATE_RUNNING;
+
+            if (DeviceIoControl(hAudFile, IOCTL_KS_SET_STATE, &State, sizeof(State), NULL, 0, &BytesReturned, NULL))
+            {
+                gAudioHardwareRunning = TRUE;
+                gAudioStartPending = FALSE;
+            }
+            else
+            {
+                DPRINT("[AUDSRV] IOCTL_KS_SET_STATE(RUNNING) failed: error=0x%08lX\n", GetLastError());
+            }
+            Sleep(10);
+            continue;
+        }
+
+        BOOLEAN HasPendingData = AudioHasPendingClientData();
+        if (!gAudioHardwareRunning && !gAudioStartPending && !HasPendingData)
+        {
+            Sleep(10);
+            continue;
+        }
+
         KS_STREAM_POSITION Pos;
         DWORD BytesReturned = 0;
         RtlZeroMemory(&Pos, sizeof(Pos));
 
-        if (DeviceIoControl(hAudFile, IOCTL_KS_GET_POSITION, NULL, 0, &Pos, sizeof(Pos), &BytesReturned, NULL) &&
-            Pos.AvailableBytes >= MaxChunkBytes)
+        if (!DeviceIoControl(hAudFile, IOCTL_KS_GET_POSITION, NULL, 0, &Pos, sizeof(Pos), &BytesReturned, NULL))
         {
-            AudioMixClients((PSHORT)MixBuf, MaxChunkBytes / sizeof(SHORT), Accum);
+            DPRINT("[AUDSRV] IOCTL_KS_GET_POSITION failed: error=0x%08lX\n", GetLastError());
+        }
+        else if (gAudioHardwareRunning && !HasPendingData &&
+                 Pos.BufferSize > sizeof(LONG) &&
+                 Pos.AvailableBytes >= Pos.BufferSize - sizeof(LONG))
+        {
+            AUD_STREAM_STATE State = AUD_STATE_STOPPED;
+            if (DeviceIoControl(hAudFile, IOCTL_KS_SET_STATE, &State, sizeof(State), NULL, 0, &BytesReturned, NULL))
+            {
+                gAudioHardwareRunning = FALSE;
+                gAudioStartPending = FALSE;
+            }
+            else
+            {
+                DPRINT("[AUDSRV] IOCTL_KS_SET_STATE(STOPPED) failed: error=0x%08lX\n", GetLastError());
+            }
+        }
+        else if (HasPendingData && Pos.AvailableBytes >= MaxChunkBytes &&
+                 AudioMixClients((PSHORT)MixBuf, MaxChunkBytes / sizeof(SHORT), Accum))
+        {
             if (!DeviceIoControl(
                 hAudFile, IOCTL_KS_WRITE_PCM, MixBuf, MaxChunkBytes,
                 NULL, 0, &BytesReturned, NULL))
             {
                 DPRINT("[AUDSRV] IOCTL_KS_WRITE_PCM failed: error=0x%08lX\n", GetLastError());
             }
-            continue;
+            else if (!gAudioHardwareRunning)
+            {
+                gAudioStartPending = TRUE;
+                AUD_STREAM_STATE State = AUD_STATE_RUNNING;
+                if (DeviceIoControl(hAudFile, IOCTL_KS_SET_STATE, &State, sizeof(State), NULL, 0, &BytesReturned, NULL))
+                {
+                    gAudioHardwareRunning = TRUE;
+                    gAudioStartPending = FALSE;
+                }
+                else
+                {
+                    DPRINT("[AUDSRV] IOCTL_KS_SET_STATE(RUNNING) failed: error=0x%08lX\n", GetLastError());
+                }
+            }
         }
 
-        if (hChunkEvent != NULL)
+        if (gAudioHardwareRunning && hChunkEvent != NULL)
         {
             WaitForSingleObject(hChunkEvent, 10);
         }
