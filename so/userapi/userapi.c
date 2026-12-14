@@ -336,6 +336,21 @@ FillRect(
     return VeaGdiFillRectBrush(hDC, (PRECT)lprc, hbr) ? 1 : 0;
 }
 
+BOOL
+WINAPI
+DrawFocusRect(
+    IN HDC hdc,
+    IN CONST RECT *lprc
+)
+{
+    if (!hdc || !lprc)
+    {
+        return FALSE;
+    }
+
+    return VeaGdiDrawFocusRect(hdc, (PRECT)lprc) ? TRUE : FALSE;
+}
+
 LRESULT
 WINAPI
 DefWindowProcA(
@@ -361,6 +376,17 @@ DefWindowProcA(
         {
             CHAR Temp[64];
             return (LRESULT)VeaUserGetWindowText(hWnd, Temp, sizeof(Temp));
+        }
+
+        case WM_MOUSEWHEEL:
+        case WM_MOUSEHWHEEL:
+        {
+            HWND hParent = GetParent(hWnd);
+            if (hParent != NULL)
+            {
+                return SendMessageA(hParent, Msg, wParam, lParam);
+            }
+            return 0;
         }
 
         case WM_PAINT:
@@ -493,6 +519,50 @@ DefWindowProcA(
             {
                 UserDefTrackCaptionButton(hWnd, wParam);
             }
+            else if (wParam == HTMENU)
+            {
+                POINT ScreenPt = {
+                    (LONG)(SHORT)(lParam & 0xFFFF),
+                    (LONG)(SHORT)(((ULONG_PTR)lParam >> 16) & 0xFFFF)
+                };
+                UserHandleMenuBarClick(hWnd, ScreenPt);
+            }
+            else if (wParam == HTVSCROLL || wParam == HTHSCROLL)
+            {
+                POINT ScreenPt = {
+                    (LONG)(SHORT)(lParam & 0xFFFF),
+                    (LONG)(SHORT)(((ULONG_PTR)lParam >> 16) & 0xFFFF)
+                };
+                UserDefTrackScrollBar(hWnd, (INT)wParam, ScreenPt);
+            }
+            return 0;
+        }
+
+        case WM_NCLBUTTONDBLCLK:
+        {
+            if (wParam == HTCAPTION)
+            {
+                ULONG Style = (ULONG)GetWindowLongA(hWnd, GWL_STYLE);
+                if (Style & WS_MAXIMIZEBOX)
+                {
+                    UINT Cmd = (Style & WS_MAXIMIZE) ? SC_RESTORE : SC_MAXIMIZE;
+                    SendMessageA(hWnd, WM_SYSCOMMAND, Cmd, lParam);
+                }
+            }
+            else if (wParam == HTSYSMENU)
+            {
+                /* Double-click ikon pojok kiri atas titlebar -> Close window */
+                SendMessageA(hWnd, WM_SYSCOMMAND, SC_CLOSE, lParam);
+            }
+            else if (wParam == HTVSCROLL || wParam == HTHSCROLL)
+            {
+                /* Biar klik cepat berturut-turut di panah scrollbar tetap ngescroll */
+                POINT ScreenPt = {
+                    (LONG)(SHORT)(lParam & 0xFFFF),
+                    (LONG)(SHORT)(((ULONG_PTR)lParam >> 16) & 0xFFFF)
+                };
+                UserDefTrackScrollBar(hWnd, (INT)wParam, ScreenPt);
+            }
             return 0;
         }
 
@@ -500,6 +570,48 @@ DefWindowProcA(
         {
             ReleaseCapture();
             VeaUserSetCaptionButtonState(hWnd, CAPTION_BTN_NONE, CAPTION_BTN_NONE);
+            return 0;
+        }
+
+        case WM_NCPAINT:
+        {
+            LONG Style = GetWindowLongA(hWnd, GWL_STYLE);
+            BOOLEAN HasMenuBar = (!(Style & WS_CHILD) && GetMenu(hWnd) != NULL);
+            BOOLEAN HasScroll  = ((Style & (WS_VSCROLL | WS_HSCROLL)) != 0);
+
+            if (HasMenuBar || HasScroll)
+            {
+                HDC hdcWin = GetDCEx(hWnd, NULL, DCX_WINDOW | DCX_CACHE);
+                if (hdcWin)
+                {
+                    if (HasMenuBar)
+                    {
+                        RECT rcWin;
+                        GetWindowRect(hWnd, &rcWin);
+                        INT BorderX = GetSystemMetrics(SM_CXBORDER);
+                        INT BarTop  = GetSystemMetrics(SM_CYCAPTION);
+
+                        UserDrawMenuBar(
+                            hWnd,
+                            hdcWin,
+                            BorderX,
+                            BarTop,
+                            (rcWin.right - rcWin.left) - BorderX
+                        );
+                    }
+
+                    if (Style & WS_VSCROLL)
+                    {
+                        UserDefDrawScrollBar(hWnd, hdcWin, SB_VERT); 
+                    }
+                    if (Style & WS_HSCROLL)
+                    {
+                        UserDefDrawScrollBar(hWnd, hdcWin, SB_HORZ);
+                    }
+
+                    ReleaseDC(hWnd, hdcWin);
+                }
+            }
             return 0;
         }
 
@@ -858,8 +970,6 @@ DllMain(
 )
 {
     UNREFERENCED_PARAMETER(lpvReserved);
-
-    KdPrintf("DllMain of USERAPI\n");
 
     switch (fdwReason)
     {

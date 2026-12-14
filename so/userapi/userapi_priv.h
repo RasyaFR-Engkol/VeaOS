@@ -169,4 +169,77 @@ DefDlgProcA(
     LPARAM lParam
 );
 
+LRESULT
+CALLBACK
+MenuWndProc(
+    IN HWND   hWnd,
+    IN UINT   Msg,
+    IN WPARAM wParam,
+    IN LPARAM lParam
+);
+
+VOID
+WINAPI
+UserDrawMenuBar(
+    IN HWND hWnd,
+    IN HDC  hdcWindow,
+    IN INT  BarLeft,
+    IN INT  BarTop,
+    IN INT  BarRight
+);
+
+BOOL
+WINAPI
+UserHandleMenuBarClick(
+    IN HWND  hWnd,
+    IN POINT ScreenPt
+);
+
+/* Konstanta layout & warna klasik Windows 9x/2000 */
+#define MENU_BORDER_PAD         3
+#define MENU_ITEM_HEIGHT        20
+#define MENU_SEP_HEIGHT         8
+#define MENU_GUTTER_W           22   /* Area kiri buat checkmark / HICON */
+#define MENU_ARROW_W            18   /* Area kanan buat panah submenu '>' */
+#define MENU_MIN_WIDTH          120
+#define MENUBAR_HEIGHT      20
+#define MENUBAR_ITEM_PAD_X  8
+
+LRESULT
+CALLBACK
+ScrollBarWndProc(
+    IN HWND   hWnd,
+    IN UINT   Msg,
+    IN WPARAM wParam,
+    IN LPARAM lParam
+);
+
+VOID
+UserDefTrackScrollBar(
+    IN HWND  hWnd,
+    IN INT   HitTest,
+    IN POINT ClickPt
+);
+
+LRESULT
+CALLBACK
+ListBoxWndProc(
+    IN HWND hWnd,
+    IN UINT msg,
+    IN WPARAM wParam,
+    IN LPARAM lParam
+);
+
+VOID
+UserDefDrawScrollBar(
+    IN HWND hWnd,
+    IN HDC  hdcWin,
+    IN INT  nBar
+);
+
+#define VEA_BORDER_GRAB         4
+#define VEA_TITLE_HEIGHT        28
+#define VEA_CAP_BTN_SIZE        18
+#define VEA_CAP_BTN_GAP         2
+
 /* EOF */

@@ -291,6 +291,50 @@ DestroyCursor(
     return VeaUserDestroyCursor(hCursor) ? TRUE : FALSE;
 }
 
+HICON
+WINAPI
+CreateIcon(
+    IN HINSTANCE hInstance,
+    IN INT nWidth,
+    IN INT nHeight,
+    IN BYTE cPlanes,
+    IN BYTE cBitsPixel,
+    IN CONST BYTE *lpbANDbits,
+    IN CONST BYTE *lpbXORbits
+)
+{
+    return VeaUserCreateIcon(
+        hInstance,
+        nWidth,
+        nHeight,
+        cPlanes,
+        cBitsPixel,
+        lpbANDbits,
+        lpbXORbits
+    );
+}
+
+BOOL
+WINAPI
+DestroyIcon(
+    IN HICON hIcon
+)
+{
+    return VeaUserDestroyIcon(hIcon) ? TRUE : FALSE;
+}
+
+BOOL
+WINAPI
+DrawIcon(
+    IN HDC hdc,
+    IN INT X,
+    IN INT Y,
+    IN HICON hIcon
+)
+{
+    return VeaUserDrawIcon(hdc, X, Y, hIcon) ? TRUE : FALSE;
+}
+
 BOOL
 WINAPI
 GetCursorPos(
@@ -331,6 +375,13 @@ SetCapture(
 )
 {
     return VeaUserSetCapture(hWnd);
+}
+
+HWND
+WINAPI
+GetCapture(VOID)
+{
+    return VeaUserGetCapture();
 }
 
 BOOL

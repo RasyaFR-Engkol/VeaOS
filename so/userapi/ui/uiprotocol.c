@@ -19,11 +19,6 @@
 
 /* VARIABLE ***************************************************************/
 
-#define VEA_BORDER_GRAB         4
-#define VEA_TITLE_HEIGHT        26
-#define VEA_CAP_BTN_SIZE        18
-#define VEA_CAP_BTN_GAP         2
-
 static LIST_ENTRY gCtrlListHead;
 static BOOLEAN    gCtrlListInitialized = FALSE;
 
@@ -208,6 +203,172 @@ CtrlFreeState(
     CTRL_FREE(St);
 }
 
+VOID
+UserDefTrackScrollBar(
+    IN HWND  hWnd,
+    IN INT   HitTest,
+    IN POINT ClickPt
+)
+{
+    BOOLEAN IsVert = (HitTest == HTVSCROLL);
+    INT     fnBar  = IsVert ? SB_VERT : SB_HORZ;
+    UINT    MsgId  = IsVert ? WM_VSCROLL : WM_HSCROLL;
+
+    RECT Rc;
+    if (!GetWindowRect(hWnd, &Rc))
+    {
+        return;
+    }
+
+    LONG Style = GetWindowLongA(hWnd, GWL_STYLE);
+    BOOLEAN IsChild    = ((Style & WS_CHILD) != 0);
+    BOOLEAN Borderless = ((Style & WS_POPUP) && ((Style & WS_CAPTION) != WS_CAPTION));
+
+    LONG ClientL = Rc.left;
+    LONG ClientT = Rc.top;
+    LONG ClientR = Rc.right;
+    LONG ClientB = Rc.bottom;
+
+    if (!IsChild && !Borderless)
+    {
+        LONG TopInset = VEA_TITLE_HEIGHT + (GetMenu(hWnd) != NULL ? MENUBAR_HEIGHT : 0);
+        ClientL += VEA_BORDER_GRAB;
+        ClientT += TopInset;
+        ClientR -= VEA_BORDER_GRAB;
+        ClientB -= VEA_BORDER_GRAB;
+    }
+
+    if (Style & WS_VSCROLL) ClientR -= WND_SCROLLBAR_SIZE;
+    if (Style & WS_HSCROLL) ClientB -= WND_SCROLLBAR_SIZE;
+
+    LONG BarStart = IsVert ? ClientT : ClientL;
+    LONG BarEnd   = IsVert ? ClientB : ClientR;
+    LONG BarLen   = BarEnd - BarStart;
+    LONG ClickPos = IsVert ? ClickPt.y : ClickPt.x;
+
+    LONG BtnLen = WND_SCROLLBAR_SIZE;
+    if (BtnLen * 2 > BarLen) BtnLen = BarLen / 2;
+    if (BtnLen <= 0) return;
+
+    SCROLLINFO si;
+    RtlZeroMemory(&si, sizeof(si));
+    si.cbSize = sizeof(SCROLLINFO);
+    si.fMask  = SIF_ALL;
+    if (!GetScrollInfo(hWnd, fnBar, &si) || si.nMax <= si.nMin)
+    {
+        return;
+    }
+
+    /* 1. Klik panah atas / kiri */
+    if (ClickPos < BarStart + BtnLen)
+    {
+        SendMessageA(hWnd, MsgId, MAKEWPARAM(SB_LINEUP, 0), 0);
+        SendMessageA(hWnd, MsgId, MAKEWPARAM(SB_ENDSCROLL, 0), 0);
+        return;
+    }
+
+    /* 2. Klik panah bawah / kanan */
+    if (ClickPos >= BarEnd - BtnLen)
+    {
+        SendMessageA(hWnd, MsgId, MAKEWPARAM(SB_LINEDOWN, 0), 0);
+        SendMessageA(hWnd, MsgId, MAKEWPARAM(SB_ENDSCROLL, 0), 0);
+        return;
+    }
+
+    /* 3. Hitung geometri thumb (harus sama persis dengan WndDrawSingleScrollBar) */
+    LONG TrackStart = BarStart + BtnLen;
+    LONG TrackLen   = BarLen - (2 * BtnLen);
+    LONG Range      = si.nMax - si.nMin + 1;
+    LONG Page       = (si.nPage > 0) ? (LONG)si.nPage : 1;
+    if (Page >= Range || TrackLen < 8)
+    {
+        return;
+    }
+
+    LONG ThumbLen = (TrackLen * Page) / Range;
+    if (ThumbLen < 12) ThumbLen = 12;
+    if (ThumbLen > TrackLen) ThumbLen = TrackLen;
+
+    LONG MaxPos = (si.nMax - Page + 1 > si.nMin) ? (si.nMax - Page + 1 - si.nMin) : 1;
+    LONG CurPos = si.nPos - si.nMin;
+    if (CurPos < 0)      CurPos = 0;
+    if (CurPos > MaxPos) CurPos = MaxPos;
+
+    LONG FreeTrack = TrackLen - ThumbLen;
+    LONG ThumbPos  = TrackStart + ((FreeTrack > 0) ? ((FreeTrack * CurPos) / MaxPos) : 0);
+
+    /* 4. Klik track di atas/kiri thumb */
+    if (ClickPos < ThumbPos)
+    {
+        SendMessageA(hWnd, MsgId, MAKEWPARAM(SB_PAGEUP, 0), 0);
+        SendMessageA(hWnd, MsgId, MAKEWPARAM(SB_ENDSCROLL, 0), 0);
+        return;
+    }
+
+    /* 5. Klik track di bawah/kanan thumb */
+    if (ClickPos >= ThumbPos + ThumbLen)
+    {
+        SendMessageA(hWnd, MsgId, MAKEWPARAM(SB_PAGEDOWN, 0), 0);
+        SendMessageA(hWnd, MsgId, MAKEWPARAM(SB_ENDSCROLL, 0), 0);
+        return;
+    }
+
+    /* 6. Klik tepat di THUMB -> masuk modal drag loop */
+    LONG GrabOffset = ClickPos - ThumbPos;
+    INT  LastTrack  = si.nPos;
+
+    SetCapture(hWnd);
+
+    MSG Msg;
+    while (GetMessageA(&Msg, NULL, 0, 0) > 0)
+    {
+        if (Msg.message == WM_MOUSEMOVE)
+        {
+            /* lParam di WM_MOUSEMOVE adalah client coords -> konversi ke screen coords */
+            LONG CurScreen = IsVert
+                ? (ClientT + (LONG)(SHORT)(((ULONG_PTR)Msg.lParam >> 16) & 0xFFFF))
+                : (ClientL + (LONG)(SHORT)(Msg.lParam & 0xFFFF));
+
+            LONG NewThumbPx = (CurScreen - GrabOffset) - TrackStart;
+            if (NewThumbPx < 0) NewThumbPx = 0;
+            if (NewThumbPx > FreeTrack) NewThumbPx = FreeTrack;
+
+            INT NewTrack = si.nMin;
+            if (FreeTrack > 0)
+            {
+                NewTrack += (INT)((NewThumbPx * MaxPos) / FreeTrack);
+            }
+
+            if (NewTrack != LastTrack)
+            {
+                LastTrack = NewTrack;
+                SendMessageA(hWnd, MsgId, MAKEWPARAM(SB_THUMBTRACK, (USHORT)NewTrack), 0);
+            }
+        }
+        else if (Msg.message == WM_LBUTTONUP)
+        {
+            SendMessageA(hWnd, MsgId, MAKEWPARAM(SB_THUMBPOSITION, (USHORT)LastTrack), 0);
+            SendMessageA(hWnd, MsgId, MAKEWPARAM(SB_ENDSCROLL, 0), 0);
+            break;
+        }
+        else if (Msg.message == WM_CAPTURECHANGED || Msg.message == WM_CANCELMODE)
+        {
+            SendMessageA(hWnd, MsgId, MAKEWPARAM(SB_ENDSCROLL, 0), 0);
+            break;
+        }
+        else
+        {
+            TranslateMessage(&Msg);
+            DispatchMessageA(&Msg);
+        }
+    }
+
+    if (GetCapture() == hWnd)
+    {
+        ReleaseCapture();
+    }
+}
+
 LRESULT
 UserDefNcHitTest(
     IN HWND hWnd,
@@ -228,53 +389,106 @@ UserDefNcHitTest(
     }
 
     LONG Style = GetWindowLongA(hWnd, GWL_STYLE);
+    BOOLEAN IsChild    = ((Style & WS_CHILD) != 0);
+    BOOLEAN Borderless = ((Style & WS_POPUP) && ((Style & WS_CAPTION) != WS_CAPTION));
 
-    /* Child window dan borderless popup langsung dianggap HTCLIENT */
-    if ((Style & WS_CHILD) || ((Style & WS_POPUP) && ((Style & WS_CAPTION) != WS_CAPTION)))
+    LONG ClientL = Rc.left;
+    LONG ClientT = Rc.top;
+    LONG ClientR = Rc.right;
+    LONG ClientB = Rc.bottom;
+
+    if (!IsChild && !Borderless)
     {
-        return HTCLIENT;
-    }
+        BOOLEAN IsMaximized = ((Style & WS_MAXIMIZE) != 0);
+        BOOLEAN CanResize   = ((Style & WS_THICKFRAME) != 0) && !IsMaximized;
 
-    BOOLEAN IsMaximized = ((Style & WS_MAXIMIZE) != 0);
-    BOOLEAN CanResize   = ((Style & WS_THICKFRAME) != 0) && !IsMaximized;
-
-    /* 1. Cek 8 sisi/sudut resize border */
-    if (CanResize)
-    {
-        BOOLEAN OnLeft   = (ScreenX <  Rc.left   + VEA_BORDER_GRAB);
-        BOOLEAN OnRight  = (ScreenX >= Rc.right  - VEA_BORDER_GRAB);
-        BOOLEAN OnTop    = (ScreenY <  Rc.top    + VEA_BORDER_GRAB);
-        BOOLEAN OnBottom = (ScreenY >= Rc.bottom - VEA_BORDER_GRAB);
-
-        if (OnTop && OnLeft)     return HTTOPLEFT;
-        if (OnTop && OnRight)    return HTTOPRIGHT;
-        if (OnBottom && OnLeft)  return HTBOTTOMLEFT;
-        if (OnBottom && OnRight) return HTBOTTOMRIGHT;
-        if (OnLeft)              return HTLEFT;
-        if (OnRight)             return HTRIGHT;
-        if (OnTop)               return HTTOP;
-        if (OnBottom)            return HTBOTTOM;
-    }
-
-    /* 2. Cek area Titlebar & 3 tombol pojok kanan atas */
-    if (ScreenY >= Rc.top + VEA_BORDER_GRAB && ScreenY < Rc.top + VEA_TITLE_HEIGHT)
-    {
-        LONG BtnTop = Rc.top + (VEA_TITLE_HEIGHT - VEA_CAP_BTN_SIZE) / 2;
-        if (ScreenY >= BtnTop && ScreenY < BtnTop + VEA_CAP_BTN_SIZE)
+        /* 1. Cek 8 sisi/sudut resize border */
+        if (CanResize)
         {
-            LONG CloseLeft = Rc.right - VEA_BORDER_GRAB - 4 - VEA_CAP_BTN_SIZE;
-            LONG MaxLeft   = CloseLeft - VEA_CAP_BTN_GAP - VEA_CAP_BTN_SIZE;
-            LONG MinLeft   = MaxLeft   - VEA_CAP_BTN_GAP - VEA_CAP_BTN_SIZE;
+            BOOLEAN OnLeft   = (ScreenX <  Rc.left   + VEA_BORDER_GRAB);
+            BOOLEAN OnRight  = (ScreenX >= Rc.right  - VEA_BORDER_GRAB);
+            BOOLEAN OnTop    = (ScreenY <  Rc.top    + VEA_BORDER_GRAB);
+            BOOLEAN OnBottom = (ScreenY >= Rc.bottom - VEA_BORDER_GRAB);
 
-            if (ScreenX >= CloseLeft && ScreenX < CloseLeft + VEA_CAP_BTN_SIZE)
-                return HTCLOSE;
-            if (ScreenX >= MaxLeft && ScreenX < MaxLeft + VEA_CAP_BTN_SIZE)
-                return HTMAXBUTTON;
-            if (ScreenX >= MinLeft && ScreenX < MinLeft + VEA_CAP_BTN_SIZE)
-                return HTMINBUTTON;
+            if (OnTop && OnLeft)     return HTTOPLEFT;
+            if (OnTop && OnRight)    return HTTOPRIGHT;
+            if (OnBottom && OnLeft)  return HTBOTTOMLEFT;
+            if (OnBottom && OnRight) return HTBOTTOMRIGHT;
+            if (OnLeft)              return HTLEFT;
+            if (OnRight)             return HTRIGHT;
+            if (OnTop)               return HTTOP;
+            if (OnBottom)            return HTBOTTOM;
         }
 
-        return HTCAPTION;
+        /* 2. Cek area Titlebar & 3 tombol pojok kanan atas */
+        if (ScreenY >= Rc.top + VEA_BORDER_GRAB && ScreenY < Rc.top + VEA_TITLE_HEIGHT)
+        {
+            LONG BtnTop = Rc.top + (VEA_TITLE_HEIGHT - VEA_CAP_BTN_SIZE) / 2;
+            if (ScreenY >= BtnTop && ScreenY < BtnTop + VEA_CAP_BTN_SIZE)
+            {
+                LONG CloseLeft = Rc.right - VEA_BORDER_GRAB - 4 - VEA_CAP_BTN_SIZE;
+                LONG MaxLeft   = CloseLeft - VEA_CAP_BTN_GAP - VEA_CAP_BTN_SIZE;
+                LONG MinLeft   = MaxLeft   - VEA_CAP_BTN_GAP - VEA_CAP_BTN_SIZE;
+
+                if (ScreenX >= CloseLeft && ScreenX < CloseLeft + VEA_CAP_BTN_SIZE)
+                    return HTCLOSE;
+                if (ScreenX >= MaxLeft && ScreenX < MaxLeft + VEA_CAP_BTN_SIZE)
+                    return HTMAXBUTTON;
+                if (ScreenX >= MinLeft && ScreenX < MinLeft + VEA_CAP_BTN_SIZE)
+                    return HTMINBUTTON;
+            }
+
+            return HTCAPTION;
+        }
+
+        /* 3. Cek Menu Bar */
+        LONG TopInset = VEA_TITLE_HEIGHT;
+        if (GetMenu(hWnd) != NULL)
+        {
+            LONG MenuLeft   = Rc.left + VEA_BORDER_GRAB;
+            LONG MenuRight  = Rc.right - VEA_BORDER_GRAB;
+            LONG MenuTop    = Rc.top + VEA_TITLE_HEIGHT;
+            LONG MenuBottom = MenuTop + MENUBAR_HEIGHT;
+
+            if (ScreenX >= MenuLeft && ScreenX < MenuRight &&
+                ScreenY >= MenuTop  && ScreenY < MenuBottom)
+            {
+                return HTMENU;
+            }
+            TopInset += MENUBAR_HEIGHT;
+        }
+
+        ClientL += VEA_BORDER_GRAB;
+        ClientT += TopInset;
+        ClientR -= VEA_BORDER_GRAB;
+        ClientB -= VEA_BORDER_GRAB;
+    }
+
+    /* 4. Potong batas dalam dengan scrollbar aktif, lalu hit-test HTVSCROLL / HTHSCROLL */
+    LONG SbRight  = (Style & WS_VSCROLL) ? WND_SCROLLBAR_SIZE : 0;
+    LONG SbBottom = (Style & WS_HSCROLL) ? WND_SCROLLBAR_SIZE : 0;
+    ClientR -= SbRight;
+    ClientB -= SbBottom;
+
+    if (SbRight > 0 &&
+        ScreenX >= ClientR && ScreenX < (ClientR + SbRight) &&
+        ScreenY >= ClientT && ScreenY < ClientB)
+    {
+        return HTVSCROLL;
+    }
+
+    if (SbBottom > 0 &&
+        ScreenX >= ClientL && ScreenX < ClientR &&
+        ScreenY >= ClientB && ScreenY < (ClientB + SbBottom))
+    {
+        return HTHSCROLL;
+    }
+
+    if (SbRight > 0 && SbBottom > 0 &&
+        ScreenX >= ClientR && ScreenX < (ClientR + SbRight) &&
+        ScreenY >= ClientB && ScreenY < (ClientB + SbBottom))
+    {
+        return HTBORDER;
     }
 
     return HTCLIENT;
@@ -333,6 +547,22 @@ UserDefTrackCaptionButton(
     }
 }
 
+static BOOLEAN
+UserDefToggleMoveOutline(
+    IN CONST RECT *Rect
+)
+{
+    HDC hdc = GetDC(NULL);
+    if (!hdc)
+    {
+        return FALSE;
+    }
+
+    BOOL Drawn = DrawFocusRect(hdc, Rect);
+    INT Released = ReleaseDC(NULL, hdc);
+    return Drawn && Released != 0;
+}
+
 VOID
 UserDefDoSizeMoveLoop(
     IN HWND   hWnd,
@@ -360,6 +590,11 @@ UserDefDoSizeMoveLoop(
         (SHORT)((lParam >> 16) & 0xFFFF)
     };
 
+    BOOLEAN IsMove = (Cmd == SC_MOVE);
+    BOOLEAN CommitMove = FALSE;
+    BOOLEAN OutlineVisible = FALSE;
+    RECT MoveRect = StartRect;
+
     SetCapture(hWnd);
     SendMessageA(hWnd, WM_ENTERSIZEMOVE, 0, 0);
 
@@ -368,19 +603,34 @@ UserDefDoSizeMoveLoop(
     {
         if (Msg.message == WM_LBUTTONUP)
         {
+            CommitMove = IsMove;
+            break;
+        }
+
+        if (Msg.message == WM_CANCELMODE)
+        {
             break;
         }
 
         if (Msg.message == WM_KEYDOWN && Msg.wParam == VK_ESCAPE)
         {
-            MoveWindow(hWnd, StartRect.left, StartRect.top,
-                       StartRect.right - StartRect.left,
-                       StartRect.bottom - StartRect.top, TRUE);
+            if (!IsMove)
+            {
+                MoveWindow(hWnd, StartRect.left, StartRect.top,
+                           StartRect.right - StartRect.left,
+                           StartRect.bottom - StartRect.top, TRUE);
+            }
             break;
         }
 
         if (Msg.message == WM_MOUSEMOVE)
         {
+            if (OutlineVisible)
+            {
+                UserDefToggleMoveOutline(&MoveRect);
+                OutlineVisible = FALSE;
+            }
+
             POINT CurPt = {
                 (SHORT)(Msg.lParam & 0xFFFF),
                 (SHORT)((Msg.lParam >> 16) & 0xFFFF)
@@ -406,6 +656,8 @@ UserDefDoSizeMoveLoop(
                 }
 
                 SendMessageA(hWnd, WM_MOVING, 0, (LPARAM)&NewRect);
+                MoveRect = NewRect;
+                OutlineVisible = UserDefToggleMoveOutline(&MoveRect);
             }
             else if (Cmd == SC_SIZE)
             {
@@ -435,20 +687,46 @@ UserDefDoSizeMoveLoop(
                 }
 
                 SendMessageA(hWnd, WM_SIZING, HitEdge, (LPARAM)&NewRect);
+                MoveRect = NewRect;
+                MoveWindow(hWnd, NewRect.left, NewRect.top,
+                           NewRect.right - NewRect.left,
+                           NewRect.bottom - NewRect.top, TRUE);
             }
-
-            MoveWindow(hWnd, NewRect.left, NewRect.top,
-                       NewRect.right - NewRect.left,
-                       NewRect.bottom - NewRect.top, TRUE);
         }
         else
         {
+            if (OutlineVisible)
+            {
+                UserDefToggleMoveOutline(&MoveRect);
+                OutlineVisible = FALSE;
+            }
             TranslateMessage(&Msg);
             DispatchMessageA(&Msg);
+            if (IsMove && (MoveRect.left != StartRect.left ||
+                           MoveRect.top != StartRect.top ||
+                           MoveRect.right != StartRect.right ||
+                           MoveRect.bottom != StartRect.bottom) &&
+                UserDefToggleMoveOutline(&MoveRect))
+            {
+                OutlineVisible = TRUE;
+            }
         }
     }
 
+    if (OutlineVisible)
+    {
+        UserDefToggleMoveOutline(&MoveRect);
+    }
+
     ReleaseCapture();
+    if (CommitMove &&
+        (MoveRect.left != StartRect.left || MoveRect.top != StartRect.top ||
+         MoveRect.right != StartRect.right || MoveRect.bottom != StartRect.bottom))
+    {
+        MoveWindow(hWnd, MoveRect.left, MoveRect.top,
+                   MoveRect.right - MoveRect.left,
+                   MoveRect.bottom - MoveRect.top, TRUE);
+    }
     SendMessageA(hWnd, WM_EXITSIZEMOVE, 0, 0);
 }
 

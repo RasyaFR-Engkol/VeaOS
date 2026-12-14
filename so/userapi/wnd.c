@@ -461,4 +461,24 @@ IsChild(
     return FALSE;
 }
 
+HWND
+WINAPI
+GetParent(
+    IN HWND hWnd
+)
+{
+    if (!hWnd)
+    {
+        return NULL;
+    }
+
+    LONG Style = GetWindowLongA(hWnd, GWL_STYLE);
+    if (!(Style & (WS_CHILD | WS_POPUP)))
+    {
+        return NULL;
+    }
+
+    return (HWND)(ULONG_PTR)GetWindowLongA(hWnd, GWL_HWNDPARENT);
+}
+
 /* EOF */

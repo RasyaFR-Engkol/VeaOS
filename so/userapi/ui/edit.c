@@ -8,6 +8,7 @@
  ----- Effective since 12-2026 til FOREVER ------------------------------- */
 
 #include <userapi_priv.h>
+#include <kernelapi.h>
 
 /* Revision History ------------------------------------------------------
  * DATE       : 05-12-2026
@@ -222,6 +223,61 @@ EditDeleteSelection(
     return TRUE;
 }
 
+static BOOLEAN
+EditCopySelectionToClipboard(
+    IN HWND        hWnd,
+    IN PCTRL_STATE St
+)
+{
+    if (!St || !St->Text || !EditHasSelection(St))
+    {
+        return FALSE;
+    }
+
+    /* Standar Win32: melarang copy/cut dari kotak password (ES_PASSWORD) */
+    if (GetWindowLongA(hWnd, GWL_STYLE) & ES_PASSWORD)
+    {
+        return FALSE;
+    }
+
+    ULONG S = 0, E = 0;
+    EditGetSelectionRange(St, &S, &E);
+    if (E <= S || E > St->TextLen)
+    {
+        return FALSE;
+    }
+
+    SIZE_T CopyLen = (SIZE_T)(E - S);
+    if (!OpenClipboard(hWnd))
+    {
+        return FALSE;
+    }
+
+    EmptyClipboard();
+
+    HGLOBAL hMem = GlobalAlloc(GMEM_MOVEABLE | GMEM_ZEROINIT, CopyLen + 1);
+    if (!hMem)
+    {
+        CloseClipboard();
+        return FALSE;
+    }
+
+    PSTR pDst = (PSTR)GlobalLock(hMem);
+    if (pDst)
+    {
+        RtlCopyMemory(pDst, &St->Text[S], CopyLen);
+        pDst[CopyLen] = '\0';
+        GlobalUnlock(hMem);
+        SetClipboardData(CF_TEXT, hMem);
+    }
+    else
+    {
+        GlobalFree(hMem);
+    }
+
+    CloseClipboard();
+    return TRUE;
+}
 
 /* PUBLIC *****************************************************************/
 
@@ -426,6 +482,30 @@ EditWndProc(
                 return 0;
             }
 
+            /* Ctrl+C atau Ctrl+Insert -> Copy */
+            if ((CtrlDown && (wParam == 'C' || wParam == 'c')) ||
+                (CtrlDown && wParam == VK_INSERT))
+            {
+                SendMessageA(hWnd, WM_COPY, 0, 0);
+                return 0;
+            }
+
+            /* Ctrl+X atau Shift+Delete -> Cut */
+            if ((CtrlDown && (wParam == 'X' || wParam == 'x')) ||
+                (ShiftDown && wParam == VK_DELETE))
+            {
+                SendMessageA(hWnd, WM_CUT, 0, 0);
+                return 0;
+            }
+
+            /* Ctrl+V atau Shift+Insert -> Paste */
+            if ((CtrlDown && (wParam == 'V' || wParam == 'v')) ||
+                (ShiftDown && wParam == VK_INSERT))
+            {
+                SendMessageA(hWnd, WM_PASTE, 0, 0);
+                return 0;
+            }
+
             switch (wParam)
             {
                 case VK_LEFT:
@@ -517,6 +597,117 @@ EditWndProc(
             {
                 SendMessageA(St->hParent, WM_COMMAND, MAKEWPARAM(St->CtrlId, EN_CHANGE), (LPARAM)hWnd);
             }
+            return 0;
+        }
+
+        case WM_COPY:
+            EditCopySelectionToClipboard(hWnd, St);
+            return 0;
+
+        case WM_CUT:
+            if (EditCopySelectionToClipboard(hWnd, St))
+            {
+                SendMessageA(hWnd, WM_CLEAR, 0, 0);
+            }
+            return 0;
+
+        case WM_CLEAR:
+            if (St && !(GetWindowLongA(hWnd, GWL_STYLE) & ES_READONLY) && EditHasSelection(St))
+            {
+                EditDeleteSelection(St);
+                St->CaretVisible = TRUE;
+                EditEnsureCaretVisible(hWnd, St);
+                SetTimer(hWnd, EDIT_CARET_TIMER_ID, EDIT_CARET_BLINK_MS, NULL);
+                InvalidateRect(hWnd, NULL, FALSE);
+
+                if (St->hParent)
+                {
+                    SendMessageA(St->hParent, WM_COMMAND, MAKEWPARAM(St->CtrlId, EN_CHANGE), (LPARAM)hWnd);
+                }
+            }
+            return 0;
+
+        case WM_PASTE:
+        {
+            if (!St || (GetWindowLongA(hWnd, GWL_STYLE) & ES_READONLY))
+            {
+                return 0;
+            }
+
+            if (!IsClipboardFormatAvailable(CF_TEXT) || !OpenClipboard(hWnd))
+            {
+                return 0;
+            }
+
+            HANDLE hData = GetClipboardData(CF_TEXT);
+            if (hData)
+            {
+                PCSTR pSrc = (PCSTR)GlobalLock(hData);
+                if (pSrc)
+                {
+                    /* Hitung karakter printable yang valid untuk single-line EDIT */
+                    ULONG InsertLen = 0;
+                    for (ULONG i = 0; pSrc[i] != '\0'; i++)
+                    {
+                        UCHAR Ch = (UCHAR)pSrc[i];
+                        if (Ch >= 32 && Ch <= 126)
+                        {
+                            InsertLen++;
+                        }
+                    }
+
+                    if (InsertLen > 0)
+                    {
+                        if (EditHasSelection(St))
+                        {
+                            EditDeleteSelection(St);
+                        }
+
+                        if (St->CaretPos > St->TextLen)
+                        {
+                            St->CaretPos = St->TextLen;
+                        }
+
+                        if (CtrlEnsureCapacity(St, St->TextLen + InsertLen + 1))
+                        {
+                            /* Geser teks di kanan kursor sejauh InsertLen */
+                            for (LONG i = (LONG)St->TextLen; i >= (LONG)St->CaretPos; i--)
+                            {
+                                St->Text[i + (LONG)InsertLen] = St->Text[i];
+                            }
+
+                            /* Salin karakter valid dari clipboard ke posisi kursor */
+                            ULONG WritePos = St->CaretPos;
+                            for (ULONG i = 0; pSrc[i] != '\0'; i++)
+                            {
+                                UCHAR Ch = (UCHAR)pSrc[i];
+                                if (Ch >= 32 && Ch <= 126)
+                                {
+                                    St->Text[WritePos++] = (CHAR)Ch;
+                                }
+                            }
+
+                            St->CaretPos += InsertLen;
+                            St->TextLen  += InsertLen;
+                            St->SelAnchor = St->CaretPos;
+
+                            St->CaretVisible = TRUE;
+                            EditEnsureCaretVisible(hWnd, St);
+                            SetTimer(hWnd, EDIT_CARET_TIMER_ID, EDIT_CARET_BLINK_MS, NULL);
+                            InvalidateRect(hWnd, NULL, FALSE);
+
+                            if (St->hParent)
+                            {
+                                SendMessageA(St->hParent, WM_COMMAND, MAKEWPARAM(St->CtrlId, EN_CHANGE), (LPARAM)hWnd);
+                            }
+                        }
+                    }
+
+                    GlobalUnlock(hData);
+                }
+            }
+
+            CloseClipboard();
             return 0;
         }
 

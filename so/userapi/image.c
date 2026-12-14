@@ -55,8 +55,6 @@ LoadImageA(
         name = NormPath;
     }
 
-    DPRINT("[USERAPI/IMG] LoadImageA opening '%s'\n", name);
-
     HANDLE hFile = CreateFileA(
         name,
         VEA_GENERIC_READ,
@@ -73,7 +71,6 @@ LoadImageA(
     }
 
     ULONG FileSize = GetFileSize(hFile, NULL);
-    DPRINT("[USERAPI/IMG] LoadImageA hFile=%p FileSize=%lu\n", hFile, FileSize);
 
     if (FileSize == INVALID_FILE_SIZE ||
         FileSize < sizeof(VEA_BMP_FILE_HEADER) + sizeof(VEA_BMP_INFO_HEADER) ||
@@ -97,9 +94,6 @@ LoadImageA(
     BOOL ReadOk = ReadFile(hFile, FileBuf, FileSize, &BytesRead, NULL);
     CloseHandle(hFile);
 
-    DPRINT("[USERAPI/IMG] LoadImageA ReadFile ok=%d BytesRead=%lu/%lu\n",
-           ReadOk, BytesRead, FileSize);
-
     if (!ReadOk || BytesRead < FileSize)
     {
         RtlFreeHeap(Heap, 0, FileBuf);
@@ -108,10 +102,6 @@ LoadImageA(
 
     PVEA_BMP_FILE_HEADER Bmf = (PVEA_BMP_FILE_HEADER)FileBuf;
     PVEA_BMP_INFO_HEADER Bmi = (PVEA_BMP_INFO_HEADER)(FileBuf + sizeof(VEA_BMP_FILE_HEADER));
-
-    DPRINT("[USERAPI/IMG] BMP Magic=0x%04X OffBits=%lu W=%ld H=%ld Bpp=%u Comp=%lu\n",
-           Bmf->bfType, Bmf->bfOffBits, Bmi->biWidth, Bmi->biHeight,
-           Bmi->biBitCount, Bmi->biCompression);
 
     /* Validasi magic 'BM', uncompressed (BI_RGB = 0), serta kedalaman 24-bit / 32-bit */
     if (Bmf->bfType != 0x4D42 || Bmi->biCompression != 0 ||
@@ -177,9 +167,6 @@ LoadImageA(
 
     HBITMAP hBmp = CreateBitmap(Width, Height, 1, 32, ArgbPixels);
     RtlFreeHeap(Heap, 0, ArgbPixels);
-
-    DPRINT("[USERAPI/IMG] LoadImageA CreateBitmap -> hBmp=%p (%ldx%ld)\n",
-           hBmp, Width, Height);
 
     return (HANDLE)hBmp;
 }

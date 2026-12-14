@@ -121,6 +121,31 @@ UserapiRegisterSystemControls(VOID)
     wc.hbrBackground = (HBRUSH)GetStockObject(LTGRAY_BRUSH);
     wc.lpszClassName = WC_DIALOG;
     RegisterClassA(&wc);
+
+    /* 5. Popup Menu ("#32768") */
+    RtlZeroMemory(&wc, sizeof(wc));
+    wc.style         = CS_GLOBALCLASS | CS_DBLCLKS;
+    wc.lpfnWndProc   = MenuWndProc;
+    wc.hbrBackground = (HBRUSH)GetStockObject(LTGRAY_BRUSH);
+    wc.lpszClassName = WC_MENU;
+    RegisterClassA(&wc);
+
+    /* 6. ScrollBar ("SCROLLBAR") */
+    RtlZeroMemory(&wc, sizeof(wc));
+    wc.style         = CS_GLOBALCLASS | CS_DBLCLKS | CS_HREDRAW | CS_VREDRAW;
+    wc.lpfnWndProc   = ScrollBarWndProc;
+    wc.lpszClassName = "SCROLLBAR";
+    RegisterClassA(&wc);
+
+    /* 7. ListBox ("LISTBOX") */
+    RtlZeroMemory(&wc, sizeof(wc));
+    wc.style         = CS_GLOBALCLASS | CS_DBLCLKS;
+    wc.lpfnWndProc   = ListBoxWndProc;
+    wc.cbWndExtra    = sizeof(PVOID);
+    wc.hCursor       = LoadCursorA(NULL, IDC_ARROW);
+    wc.hbrBackground = (HBRUSH)(COLOR_WINDOW + 1);
+    wc.lpszClassName = WC_LISTBOXA;
+    RegisterClassA(&wc);
 }
 
 DWORD

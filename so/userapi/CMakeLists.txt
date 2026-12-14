@@ -12,6 +12,10 @@ add_library(userapi SHARED
     ui/uiprotocol.c
     ui/edit.c
     ui/dialog.c
+    ui/menu.c
+    ui/scrollbar.c
+    ui/listbox.c
+    clpbord.c
 )
 
 set_source_files_properties(resources/icon.asm PROPERTIES
