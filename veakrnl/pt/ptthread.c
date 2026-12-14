@@ -1775,6 +1775,16 @@ VeaSetInformationThread(
                     break;
                 }
 
+                Status = SfValidateImpersonationToken(
+                    NewImpToken,
+                    (PETHREAD)PtGetCurrentThread()
+                );
+                if (!VEA_SUCCESS(Status))
+                {
+                    ObDereferenceObject(NewImpToken);
+                    break;
+                }
+
                 if (Thread->ActiveImpersonationInfo && Thread->ImpersonationToken != NULL)
                 {
                     ObDereferenceObject(Thread->ImpersonationToken);
