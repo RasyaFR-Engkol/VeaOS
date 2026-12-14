@@ -357,4 +357,17 @@ VkpNormalizeRegistryPathSlashes(
     }
 }
 
+VEASTATUS
+VEAPI
+VeaLoadKey(
+    IN POBJECT_ATTRIBUTES TargetKey,
+    IN POBJECT_ATTRIBUTES SourceFile
+);
+
+VEASTATUS
+VEAPI
+VeaUnloadKey(
+    IN POBJECT_ATTRIBUTES TargetKey
+);
+
 /* EOF */

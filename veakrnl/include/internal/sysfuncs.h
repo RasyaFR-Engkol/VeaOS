@@ -81,3 +81,5 @@ SVC_(OpenProcessToken, 3)              /* SSN 79 */
 SVC_(OpenThreadToken, 4)               /* SSN 80 */
 SVC_(QueryInformationToken, 5)         /* SSN 81 */
 SVC_(DuplicateToken, 6)                /* SSN 82 */
+SVC_(LoadKey, 2)                       /* SSN 83 */
+SVC_(UnloadKey, 1)                     /* SSN 84 */
