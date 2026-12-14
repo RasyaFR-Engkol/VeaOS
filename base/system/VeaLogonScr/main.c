@@ -8,6 +8,7 @@
  ----- Effective since 11-2026 til FOREVER ------------------------------- */
 
 #include "logon.h"
+#include "vz_wrappers.h"
 #include <ptfunc.h>
 #include <rtl.h>
 #include <kernelapi.h>
@@ -18,13 +19,6 @@
 - REVISION   : Split pure UI logic from VeaLogon session manager
 - --------------------------------------------------------------------- */
 
-#define ID_LBL_SAS_TITLE        201
-#define ID_BTN_SAS_LOCK         202
-#define ID_BTN_SAS_LOGOFF       203
-#define ID_BTN_SAS_TASKMGR      204
-#define ID_BTN_SAS_SHUTDOWN     205
-#define ID_BTN_SAS_CANCEL       206
-
 static HWND ghLogonWnd  = NULL;
 static HWND ghSasWnd    = NULL;
 static HWND ghEditUser  = NULL;
@@ -33,40 +27,117 @@ static HWND ghBtnLogin  = NULL;
 static HWND ghLblStatus = NULL;
 
 static
+PCSTR
+UiFindArg(
+    IN PCSTR CmdLine,
+    IN PCSTR Flag
+)
+{
+    if (!CmdLine || !Flag) return NULL;
+
+    for (ULONG i = 0; CmdLine[i] != '\0'; i++)
+    {
+        ULONG j = 0;
+        while (Flag[j] != '\0' && CmdLine[i + j] == Flag[j])
+        {
+            j++;
+        }
+        if (Flag[j] == '\0')
+        {
+            return &CmdLine[i + j];
+        }
+    }
+    return NULL;
+}
+
+static
+VEASTATUS
+UiSendKpcRequest(
+    IN OUT PLGN_UI_KPC_MSG Msg
+)
+{
+    HANDLE hPort = NULL;
+    ANSI_STRING PortName;
+    SECURITY_QUALITY_OF_SERVICE Sqos;
+    ULONG MaxMsgLen = sizeof(LGN_UI_KPC_MSG);
+    VEASTATUS Status;
+
+    RtlInitAnsiString(&PortName, VEALOGON_UI_PORT_NAME);
+    RtlZeroMemory(&Sqos, sizeof(Sqos));
+    Sqos.Length = sizeof(Sqos);
+    Sqos.ImpersonationLevel = SecurityIdentification;
+
+    Status = VzConnectPort(&hPort, &PortName, &Sqos, NULL, NULL, KPC_MODE_MESSAGE, NULL, NULL);
+    if (!VEA_SUCCESS(Status) || hPort == NULL)
+    {
+        return Status;
+    }
+
+    Msg->Header.MessageType = KPC_REQUEST;
+    Msg->Header.DataLength  = sizeof(LGN_UI_KPC_MSG) - sizeof(KPC_MESSAGE_HEADER);
+    Msg->Header.TotalLength = sizeof(LGN_UI_KPC_MSG);
+
+    Status = VzRequestWaitReplyPort(hPort, &Msg->Header, &Msg->Header);
+    VeaClose(hPort);
+
+    if (!VEA_SUCCESS(Status))
+    {
+        return Status;
+    }
+
+    return Msg->ReplyStatus;
+}
+
+static
 VOID
 UiSendCredentialsToLogonManager(VOID)
 {
-    LGN_CREDENTIAL_PACKET Pkt;
-    COPYDATASTRUCT Cds;
-    HWND hNotify = FindWindowA(VEALOGON_NOTIFY_CLASS, NULL);
+    LGN_UI_KPC_MSG Msg;
+    VEASTATUS AuthStatus;
 
-    RtlZeroMemory(&Pkt, sizeof(Pkt));
-    GetWindowTextA(ghEditUser, Pkt.UserName, sizeof(Pkt.UserName));
-    GetWindowTextA(ghEditPass, Pkt.Password, sizeof(Pkt.Password));
+    RtlZeroMemory(&Msg, sizeof(Msg));
+    Msg.Command = LGN_KPC_SUBMIT_CREDS;
+    GetWindowTextA(ghEditUser, Msg.Data.Creds.UserName, sizeof(Msg.Data.Creds.UserName));
+    GetWindowTextA(ghEditPass, Msg.Data.Creds.Password, sizeof(Msg.Data.Creds.Password));
 
-    if (Pkt.UserName[0] == '\0')
+    if (Msg.Data.Creds.UserName[0] == '\0')
     {
         SetWindowTextA(ghLblStatus, "Null username is not allowed");
         SetFocus(ghEditUser);
         return;
     }
 
-    if (hNotify == NULL)
+    SetWindowTextA(ghLblStatus, "Verifying...");
+
+    AuthStatus = UiSendKpcRequest(&Msg);
+    RtlZeroMemory(&Msg, sizeof(Msg));
+    SetWindowTextA(ghEditPass, "");
+
+    if (VEA_SUCCESS(AuthStatus))
     {
-        SetWindowTextA(ghLblStatus, "VeaLogon service not responding...");
+        /* Login / Unlock sukses -> VeaLogonScr selesai tugasnya dan exit */
+        PostQuitMessage(0);
         return;
     }
 
-    SetWindowTextA(ghLblStatus, "Verifying...");
-
-    Cds.dwData = LGN_CMD_SUBMIT_CREDS;
-    Cds.cbData = sizeof(Pkt);
-    Cds.lpData = &Pkt;
-
-    SendMessageA(hNotify, WM_COPYDATA, (WPARAM)ghLogonWnd, (LPARAM)&Cds);
-
-    RtlZeroMemory(&Pkt, sizeof(Pkt));
-    SetWindowTextA(ghEditPass, "");
+    if (AuthStatus == STATUS_ACCOUNT_RESTRICTION)
+    {
+        SetWindowTextA(ghLblStatus, "This account is restricted");
+        SetFocus(ghEditUser);
+    }
+    else if (AuthStatus == STATUS_ACCOUNT_DISABLED)
+    {
+        SetWindowTextA(ghLblStatus, "This account is disabled. Contact your Admin");
+    }
+    else if (AuthStatus == STATUS_ACCOUNT_LOCKED_OUT)
+    {
+        SetWindowTextA(ghLblStatus, "This account can't be referenced for now.\n Use another account");
+    }
+    else
+    {
+        SetWindowTextA(ghLblStatus, "Username or Password wrong");
+        SetFocus(ghEditPass);
+    }
 }
 
 static
@@ -75,11 +146,14 @@ UiForwardSasCommand(
     IN WORD CtrlId
 )
 {
-    HWND hNotify = FindWindowA(VEALOGON_NOTIFY_CLASS, NULL);
-    if (hNotify != NULL)
-    {
-        PostMessageA(hNotify, WM_LGN_SAS_ACTION, (WPARAM)CtrlId, 0);
-    }
+    LGN_UI_KPC_MSG Msg;
+
+    RtlZeroMemory(&Msg, sizeof(Msg));
+    Msg.Command         = LGN_KPC_SAS_ACTION;
+    Msg.Data.Sas.CtrlId = CtrlId;
+
+    UiSendKpcRequest(&Msg);
+    PostQuitMessage(0);
 }
 
 LRESULT
@@ -142,17 +216,12 @@ SasWndProc(
 
         case WM_COMMAND:
         {
-            WORD CtrlId = LOWORD(wParam);
-            ShowWindow(ghSasWnd, SW_HIDE);
-            ShowWindow(ghLogonWnd, SW_SHOW);
-            UiForwardSasCommand(CtrlId);
+            UiForwardSasCommand(LOWORD(wParam));
             return 0;
         }
 
         case WM_CLOSE:
         {
-            ShowWindow(ghSasWnd, SW_HIDE);
-            ShowWindow(ghLogonWnd, SW_SHOW);
             UiForwardSasCommand(ID_BTN_SAS_CANCEL);
             return 0;
         }
@@ -247,65 +316,6 @@ LgnWndProc(
             break;
         }
 
-        case WM_UISCR_SHOW_LOGIN:
-        {
-            BOOLEAN PreserveUser = (wParam != 0) ? TRUE : FALSE;
-
-            ShowWindow(ghSasWnd, SW_HIDE);
-            if (!PreserveUser)
-            {
-                SetWindowTextA(ghEditUser, "");
-                SetWindowTextA(ghLblStatus, "Please enter your account");
-            }
-            else
-            {
-                SetWindowTextA(ghLblStatus, "Session locked. Enter your password");
-            }
-
-            SetWindowTextA(ghEditPass, "");
-            ShowWindow(ghLogonWnd, SW_SHOW);
-            SetFocus(PreserveUser ? ghEditPass : ghEditUser);
-            return 0;
-        }
-
-        case WM_UISCR_SHOW_SAS:
-        {
-            ShowWindow(ghLogonWnd, SW_HIDE);
-            ShowWindow(ghSasWnd, SW_SHOW);
-            return 0;
-        }
-
-        case WM_UISCR_SET_STATUS:
-        {
-            VEASTATUS ErrorStatus = (VEASTATUS)lParam;
-
-            if (ErrorStatus == STATUS_ACCOUNT_RESTRICTION)
-            {
-                SetWindowTextA(ghLblStatus, "This account is restricted");
-                SetFocus(ghEditUser);
-            }
-            else if (ErrorStatus == STATUS_SHUTDOWN_IN_PROGRESS)
-            {
-                SetWindowTextA(ghLblStatus, "Shutdowning VeaOS");
-            }
-            else if (ErrorStatus == STATUS_ACCOUNT_DISABLED)
-            {   
-                SetWindowTextA(ghLblStatus, "This account is disabled. Contact your Admin");
-            }
-            else if (ErrorStatus == STATUS_ACCOUNT_LOCKED_OUT)
-            {
-                SetWindowTextA(ghLblStatus, "This account can't be referenced for now.\n Use another account");
-            }
-            else
-            {
-                SetWindowTextA(ghLblStatus, "Username or Password wrong");
-                SetFocus(ghEditPass);
-            }
-
-            SetWindowTextA(ghEditPass, "");
-            return 0;
-        }
-
         case WM_CLOSE:
             return 0;
     }
@@ -329,6 +339,10 @@ WinMain(
     INT SasW = 360;
     INT SasH = 275;
     MSG Msg;
+    PCSTR LockUser;
+
+    DPRINT("[VeaLogonScr] lpCmdLine='%s\n",
+       lpCmdLine ? lpCmdLine : "(null)");
 
     UNREFERENCED_PARAMETER(hPrevInstance);
     UNREFERENCED_PARAMETER(lpCmdLine);
@@ -383,7 +397,26 @@ WinMain(
         return 1;
     }
 
-    ShowWindow(ghLogonWnd, nCmdShow);
+    LockUser = UiFindArg(lpCmdLine, "/lock:");
+    if (UiFindArg(lpCmdLine, "/sas") != NULL)
+    {
+        ShowWindow(ghLogonWnd, SW_HIDE);
+        ShowWindow(ghSasWnd, SW_SHOW);
+    }
+    else if (LockUser != NULL)
+    {
+        if (LockUser[0] != '\0')
+        {
+            SetWindowTextA(ghEditUser, LockUser);
+        }
+        SetWindowTextA(ghLblStatus, "Session locked. Enter your password");
+        ShowWindow(ghLogonWnd, nCmdShow);
+        SetFocus(ghEditPass);
+    }
+    else
+    {
+        ShowWindow(ghLogonWnd, nCmdShow);
+    }
 
     while (GetMessageA(&Msg, NULL, 0, 0) > 0)
     {
