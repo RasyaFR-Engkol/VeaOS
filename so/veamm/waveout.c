@@ -104,7 +104,7 @@ WopEnsurePortConnected(
             NULL,
             KPC_MODE_MESSAGE,
             NULL,
-            &MaxMsgLen
+            NULL
         );
         if (!VEA_SUCCESS(Status))
         {
@@ -417,6 +417,7 @@ waveOutOpen(
     /* 2. Daftarkan stream ke audiosrv lewat KPC */
     AUDIO_KPC_MESSAGE Msg;
     RtlZeroMemory(&Msg, sizeof(Msg));
+    Msg.Header.MessageType = KPC_REQUEST;
     Msg.Header.DataLength  = sizeof(AUDIO_KPC_PAYLOAD);
     Msg.Header.TotalLength = sizeof(AUDIO_KPC_MESSAGE);
     Msg.Payload.Command          = AUDIO_CMD_OPEN_STREAM;
@@ -650,6 +651,7 @@ waveOutSetVolume(
 
     AUDIO_KPC_MESSAGE Msg;
     RtlZeroMemory(&Msg, sizeof(Msg));
+    Msg.Header.MessageType = KPC_REQUEST;
     Msg.Header.DataLength  = sizeof(AUDIO_KPC_PAYLOAD);
     Msg.Header.TotalLength = sizeof(AUDIO_KPC_MESSAGE);
     Msg.Payload.Command          = AUDIO_CMD_SET_VOLUME;
@@ -714,6 +716,7 @@ waveOutClose(
 
     AUDIO_KPC_MESSAGE Msg;
     RtlZeroMemory(&Msg, sizeof(Msg));
+    Msg.Header.MessageType = KPC_REQUEST;
     Msg.Header.DataLength  = sizeof(AUDIO_KPC_PAYLOAD);
     Msg.Header.TotalLength = sizeof(AUDIO_KPC_MESSAGE);
     Msg.Payload.Command          = AUDIO_CMD_CLOSE_STREAM;

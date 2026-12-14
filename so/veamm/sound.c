@@ -201,7 +201,7 @@ SndWaitForTimer(
             1,
             (LPTIMECALLBACK)TimerEvent,
             (DWORD_PTR)TimerEvent,
-            TIME_ONESHOT | TIME_CALLBACK_EVENT_SET
+            TIME_ONESHOT | TIME_CALLBACK_EVENT_SET | TIME_KILL_SYNCHRONOUS
         );
         if (TimerId == 0)
         {
@@ -407,10 +407,14 @@ SndLoadFile(
         return FALSE;
     }
 
-    if (FileName[0] != '/')
+    BOOLEAN HasDrive = (FileName[0] != '\0' && FileName[1] != '\0' &&
+                    (FileName[2] == ':' || FileName[3] == ':' || FileName[4] == ':'));
+
+    if (FileName[0] != '/' && !HasDrive)
     {
         Path[Index++] = '/';
     }
+
     while (Index < MAX_PATH - 1 && *FileName)
     {
         Path[Index++] = *FileName++;
