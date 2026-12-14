@@ -105,7 +105,28 @@ ULONG_PTR VeapiSSDT[] = {
     SVC_ENTRY(VeaUserDestroyCursor, 1)          /* Syscall ID: 0x1064 */
     SVC_ENTRY(VeaUserGetKeyState, 1)            /* Syscall ID: 0x1065 */
     SVC_ENTRY(VeaUserGetFocus, 0)               /* Syscall ID: 0x1066 */
-    
+    SVC_ENTRY(VeaGdiDrawFocusRect, 2)            /* Syscall ID: 0x1067 */
+    SVC_ENTRY(VeaUserCreateIcon, 7)              /* Syscall ID: 0x1068 */
+    SVC_ENTRY(VeaUserDestroyIcon, 1)              /* Syscall ID: 0x1069 */
+    SVC_ENTRY(VeaUserDrawIcon, 4)               /* Syscall ID: 0x106A */
+    SVC_ENTRY(VeaUserCreateMenu, 1)             /* Syscall ID: 0x106B */
+    SVC_ENTRY(VeaUserDestroyMenu, 1)            /* Syscall ID: 0x106C */
+    SVC_ENTRY(VeaUserInsertMenuItemA, 7)        /* Syscall ID: 0x106D */
+    SVC_ENTRY(VeaUserModifyMenuFlags, 5)        /* Syscall ID: 0x106E */
+    SVC_ENTRY(VeaUserGetMenuItemCount, 1)       /* Syscall ID: 0x106F */
+    SVC_ENTRY(VeaUserGetMenuItemData, 3)        /* Syscall ID: 0x1070 */
+    SVC_ENTRY(VeaUserSetMenu, 2)                /* Syscall ID: 0x1071 */
+    SVC_ENTRY(VeaUserSetScrollInfo, 4)                /* Syscall ID: 0x1072 */
+    SVC_ENTRY(VeaUserGetScrollInfo, 3)                /* Syscall ID: 0x1073 */
+    SVC_ENTRY(VeaUserShowScrollBar, 3)                /* Syscall ID: 0x1074 */
+    SVC_ENTRY(VeaUserEnableScrollBar, 3)                /* Syscall ID: 0x1075 */
+    SVC_ENTRY(VeaUserGetCapture, 0)                  /* Syscall ID: 0x1076 */
+    SVC_ENTRY(VeaUserOpenClipboard, 1)              /* Syscall ID: 0x1077 */
+    SVC_ENTRY(VeaUserCloseClipboard, 0)             /* Syscall ID: 0x1078 */
+    SVC_ENTRY(VeaUserEmptyClipboard, 0)             /* Syscall ID: 0x1079 */
+    SVC_ENTRY(VeaUserSetClipboardData, 3)           /* Syscall ID: 0x107A */
+    SVC_ENTRY(VeaUserGetClipboardData, 4)           /* Syscall ID: 0x107B */
+    SVC_ENTRY(VeaUserIsClipboardFormatAvailable, 1) /* Syscall ID: 0x107C */
 };
 #undef SVC_ENTRY
 
@@ -214,6 +235,28 @@ UCHAR VeapiSSPT[] = {
     SVC_ENTRY(VeaUserDestroyCursor, 1)         
     SVC_ENTRY(VeaUserGetKeyState, 1)
     SVC_ENTRY(VeaUserGetFocus, 0)
+    SVC_ENTRY(VeaGdiDrawFocusRect, 2)
+    SVC_ENTRY(VeaUserCreateIcon, 7)
+    SVC_ENTRY(VeaUserDestroyIcon, 1)
+    SVC_ENTRY(VeaUserDrawIcon, 4)
+    SVC_ENTRY(VeaUserCreateMenu, 1)
+    SVC_ENTRY(VeaUserDestroyMenu, 1)
+    SVC_ENTRY(VeaUserInsertMenuItemA, 7)
+    SVC_ENTRY(VeaUserModifyMenuFlags, 5)
+    SVC_ENTRY(VeaUserGetMenuItemCount, 1)
+    SVC_ENTRY(VeaUserGetMenuItemData, 3)
+    SVC_ENTRY(VeaUserSetMenu, 2)
+    SVC_ENTRY(VeaUserSetScrollInfo, 4)               
+    SVC_ENTRY(VeaUserGetScrollInfo, 3)           
+    SVC_ENTRY(VeaUserShowScrollBar, 3)  
+    SVC_ENTRY(VeaUserEnableScrollBar, 3)             
+    SVC_ENTRY(VeaUserGetCapture, 0)
+    SVC_ENTRY(VeaUserOpenClipboard, 1)              
+    SVC_ENTRY(VeaUserCloseClipboard, 0)             
+    SVC_ENTRY(VeaUserEmptyClipboard, 0)             
+    SVC_ENTRY(VeaUserSetClipboardData, 3)           
+    SVC_ENTRY(VeaUserGetClipboardData, 4)           
+    SVC_ENTRY(VeaUserIsClipboardFormatAvailable, 1) 
 };
 #undef SVC_ENTRY
 
