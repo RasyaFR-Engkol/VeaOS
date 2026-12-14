@@ -767,4 +767,94 @@ HeapSize(
     return Sz;
 }
 
+HGLOBAL
+WINAPI
+GlobalAlloc(
+    IN UINT   uFlags,
+    IN SIZE_T dwBytes
+)
+{
+    ULONG HeapFlags = (uFlags & GMEM_ZEROINIT) ? HEAP_ZERO_MEMORY : 0;
+    PVEA_GMEM_HEADER Hdr = (PVEA_GMEM_HEADER)HeapAlloc(
+        GetProcessHeap(),
+        HeapFlags,
+        sizeof(VEA_GMEM_HEADER) + dwBytes
+    );
+    if (!Hdr)
+    {
+        return NULL;
+    }
+
+    Hdr->Magic    = VEA_GMEM_MAGIC;
+    Hdr->Flags    = uFlags;
+    Hdr->Size     = dwBytes;
+    Hdr->Reserved = 0;
+
+    return (HGLOBAL)(Hdr + 1);
+}
+
+PVOID
+WINAPI
+GlobalLock(
+    IN HGLOBAL hMem
+)
+{
+    if (!hMem)
+    {
+        return NULL;
+    }
+    return (PVOID)hMem;
+}
+
+BOOL
+WINAPI
+GlobalUnlock(
+    IN HGLOBAL hMem
+)
+{
+    UNREFERENCED_PARAMETER(hMem);
+    return TRUE;
+}
+
+SIZE_T
+WINAPI
+GlobalSize(
+    IN HGLOBAL hMem
+)
+{
+    if (!hMem)
+    {
+        return 0;
+    }
+
+    PVEA_GMEM_HEADER Hdr = ((PVEA_GMEM_HEADER)hMem) - 1;
+    if (Hdr->Magic != VEA_GMEM_MAGIC)
+    {
+        return 0;
+    }
+
+    return Hdr->Size;
+}
+
+HGLOBAL
+WINAPI
+GlobalFree(
+    IN HGLOBAL hMem
+)
+{
+    if (!hMem)
+    {
+        return NULL;
+    }
+
+    PVEA_GMEM_HEADER Hdr = ((PVEA_GMEM_HEADER)hMem) - 1;
+    if (Hdr->Magic == VEA_GMEM_MAGIC)
+    {
+        Hdr->Magic = 0;
+        HeapFree(GetProcessHeap(), 0, Hdr);
+    }
+
+    return NULL;
+}
+
 /* EOF */
