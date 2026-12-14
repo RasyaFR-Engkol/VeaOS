@@ -225,16 +225,18 @@ ObioPerformSychronusRequest(IN PDEVICE_OBJECT DeviceObject,
     PVOID NormalContext = NULL;
     KIRQL OldIrql;
 
+    UNREFERENCED_PARAMETER(Deferred);
+    UNREFERENCED_PARAMETER(PreviousMode);
+    UNREFERENCED_PARAMETER(TransferType);
+
     Status = ObioCallObject(DeviceObject, Oip);
 
     if (Deferred)
     {
         if (Status != STATUS_PENDING)
         {
-            NormalContext = NULL;
-            NormalRoutine = NULL;
             OldIrql = KeRaiseIrql(APC_LEVEL);
-            ObioCompleteRequest(Oip); // Todo: More ObioCompleteRequest2
+            ObioCompleteRequest(Oip);
             KeLowerIrql(OldIrql);
         }
     }
@@ -473,7 +475,7 @@ ObioReadWriteScatterGather(
     Oip->RequestorMode = PreviousMode;
     Oip->MdlAddress = NULL;
     Oip->AssociatedOip.SystemBuffer = NULL;
-    Oip->Flags = OIP_NOCACHE | OIP_DEFER_IO_COMPLETION;
+    Oip->Flags = OIP_NOCACHE | OIP_DEFER_IO_COMPLETION | OIP_DEALLOCATE_ON_COMPLETION;
 
     /* Bangun Master MDL dan "jahit" PFN tiap segmen halaman */
     MasterMdl = ObioAllocateMdl(SegmentList[0], BufferLength, FALSE, FALSE, Oip);
@@ -697,7 +699,8 @@ ObioDeviceFsIoControl(
     Oip->RequestorMode = PreviousMode;
     Oip->MdlAddress = NULL;
     Oip->AssociatedOip.SystemBuffer = NULL;
-    Oip->Flags = 0;
+    Oip->Flags = OIP_DEALLOCATE_ON_COMPLETION;
+    Oip->SystemTag = TAG_OBIO;
 
     StackLocation = ObioGetNextOipStackLocation(Oip);
     StackLocation->FileObject = FileObject;
@@ -737,7 +740,7 @@ ObioDeviceFsIoControl(
                         RtlCopyMemory(Oip->AssociatedOip.SystemBuffer, InputBuffer, InputBufferLength);
                     }
 
-                    Oip->Flags = OIP_BUFFERED_IO | OIP_DEALLOCATE_BUFFER;
+                    Oip->Flags |= OIP_BUFFERED_IO | OIP_DEALLOCATE_BUFFER;
                     if (OutputBuffer) Oip->Flags |= OIP_INPUT_OPERATION;
 
                     Oip->UserBuffer = OutputBuffer;
@@ -778,7 +781,7 @@ ObioDeviceFsIoControl(
 
                     RtlCopyMemory(Oip->AssociatedOip.SystemBuffer, InputBuffer, InputBufferLength);
 
-                    Oip->Flags = OIP_BUFFERED_IO | OIP_DEALLOCATE_BUFFER;
+                    Oip->Flags |= OIP_BUFFERED_IO | OIP_DEALLOCATE_BUFFER;
                 }
 
                 if (OutputBufferLength)
@@ -829,7 +832,7 @@ ObioDeviceFsIoControl(
         ObReferenceObject(Oip->RequestorThread);
     }
 
-    return ObioPerformSychronusRequest(
+    Status = ObioPerformSychronusRequest(
         DeviceObject,
         Oip,
         FileObject,
@@ -838,6 +841,14 @@ ObioDeviceFsIoControl(
         LockedForSynch,
         IopOtherTransfer
     );
+
+    if (IoEvent)
+    {
+        ObDereferenceObject(IoEvent);
+    }
+
+    ObDereferenceObject(FileObject);
+    return Status;
 }
 
 VEASTATUS
@@ -919,10 +930,47 @@ ObioReadFileWithMode(
     POIP_STACK StackPtr = NULL;
     VEASTATUS Status;
     LARGE_INTEGER LocalByteOffset;
+    ULONG LocalKey = 0;
 
-    if (!IoStatusBlock || !Buffer)
+    if (!IoStatusBlock || (!Buffer && Length != 0))
     {
         return STATUS_INVALID_PARAMETER;
+    }
+
+    if (AccessMode != KernelMode)
+    {
+        _VEA_TRY
+        {
+            ProbeForWrite(IoStatusBlock, sizeof(OIP_INFORMATION), sizeof(ULONG));
+            if (Length != 0)
+            {
+                ProbeForWrite(Buffer, Length, sizeof(CHAR));
+            }
+            if (ByteOffset)
+            {
+                LocalByteOffset = ProbeForReadLargeInteger(ByteOffset);
+            }
+            if (Key)
+            {
+                LocalKey = ProbeForReadUlong(Key);
+            }
+        }
+        _VEA_EXCEPT(VEA_EXCEPTION_EXECUTE_HANDLER)
+        {
+            _VEA_YIELD(return GetExceptionCode());
+        }
+        _VEA_END;
+    }
+    else
+    {
+        if (ByteOffset)
+        {
+            LocalByteOffset = *ByteOffset;
+        }
+        if (Key)
+        {
+            LocalKey = *Key;
+        }
     }
 
     Status = ObReferenceObjectByHandle(
@@ -960,11 +1008,7 @@ ObioReadFileWithMode(
     CompletionEvent = EventObject ? EventObject : &FileObject->Event;
     KsClearEvent(CompletionEvent);
 
-    if (ByteOffset)
-    {
-        LocalByteOffset = *ByteOffset;
-    }
-    else
+    if (!ByteOffset)
     {
         // Jika ByteOffset NULL, gunakan offset posisi file saat ini (Synchronous)
         LocalByteOffset = FileObject->CurrentByteOffset;
@@ -997,7 +1041,7 @@ ObioReadFileWithMode(
     
     StackPtr = ObioGetNextOipStackLocation(Oip);
     StackPtr->FileObject = FileObject;
-    if (Key) StackPtr->Parameters.ReadWrite.Key = *Key;
+    if (Key) StackPtr->Parameters.ReadWrite.Key = LocalKey;
 
     Status = ObioCallObject(DeviceObject, Oip);
 
@@ -1430,7 +1474,7 @@ VeaFlushBuffersFile(
     Oip->RequestorMode = PreviousMode;
     Oip->MdlAddress = NULL;
     Oip->AssociatedOip.SystemBuffer = NULL;
-    Oip->Flags = OIP_DEFER_IO_COMPLETION;
+    Oip->Flags = OIP_DEFER_IO_COMPLETION | OIP_DEALLOCATE_ON_COMPLETION;
 
     StackLocation = ObioGetNextOipStackLocation(Oip);
     StackLocation->MajorFunction = OIP_MJ_FLUSH_BUFFERS;
@@ -1552,6 +1596,11 @@ ObioQueryInformationFileWithMode(
     }
 
     Oip->RequestorThread = (PETHREAD)PtGetCurrentThread();
+    if (Oip->RequestorThread)
+    {
+        ObReferenceObject(Oip->RequestorThread);
+    }
+    
     Oip->UserInfoBlock = IoStatusBlock;
     Oip->UserEvent = NULL;
     Oip->UserBuffer = FileInformation;
@@ -1559,10 +1608,12 @@ ObioQueryInformationFileWithMode(
     Oip->CancelRoutine = NULL;
     Oip->RequestorMode = PreviousMode;
     Oip->MdlAddress = NULL;
+    Oip->SystemTag = TAG_OBIO;
     Oip->Flags = OIP_BUFFERED_IO |
                  OIP_DEALLOCATE_BUFFER |
                  OIP_INPUT_OPERATION |
-                 OIP_DEFER_IO_COMPLETION;
+                 OIP_DEFER_IO_COMPLETION | 
+                 OIP_DEALLOCATE_ON_COMPLETION;
 
     StackLocation = ObioGetNextOipStackLocation(Oip);
     StackLocation->MajorFunction = OIP_MJ_QUERY_INFORMATION;
@@ -1754,7 +1805,9 @@ VeaSetInformationFile(
     Oip->MdlAddress = NULL;
     Oip->Flags = OIP_BUFFERED_IO |
                  OIP_DEALLOCATE_BUFFER |
-                 OIP_DEFER_IO_COMPLETION;
+                 OIP_DEFER_IO_COMPLETION | 
+                 OIP_DEALLOCATE_ON_COMPLETION;
+    Oip->SystemTag = TAG_OBIO;
 
     StackLocation = ObioGetNextOipStackLocation(Oip);
     StackLocation->MajorFunction = OIP_MJ_SET_INFORMATION;
@@ -1851,6 +1904,12 @@ VeaQueryVolumeInformationFile(
         return STATUS_INSUFFICIENT_RESOURCES;
     }
 
+    Oip->RequestorThread = (PETHREAD)PtGetCurrentThread();
+    if (Oip->RequestorThread)
+    {
+        ObReferenceObject(Oip->RequestorThread);
+    }
+
     Oip->UserInfoBlock = IoStatusBlock;
     Oip->UserEvent = NULL;
     Oip->UserBuffer = FsInformation;
@@ -1858,10 +1917,12 @@ VeaQueryVolumeInformationFile(
     Oip->CancelRoutine = NULL;
     Oip->RequestorMode = PreviousMode;
     Oip->MdlAddress = NULL;
+    Oip->SystemTag = TAG_OBIO;
     Oip->Flags = OIP_BUFFERED_IO |
                  OIP_DEALLOCATE_BUFFER |
                  OIP_INPUT_OPERATION |
-                 OIP_DEFER_IO_COMPLETION;
+                 OIP_DEFER_IO_COMPLETION |
+                 OIP_DEALLOCATE_ON_COMPLETION;
 
     StackLocation = ObioGetNextOipStackLocation(Oip);
     StackLocation->MajorFunction = OIP_MJ_QUERY_VOLUME_INFORMATION;
@@ -2007,12 +2068,14 @@ VeaQueryDirectoryFile(
             PreviousMode,
             (PVOID*)&IoEvent
         );
+
         if (!VEA_SUCCESS(Status))
         {
             if (KernelFileName) UlFreePoolWithTag(KernelFileName, TAG_OBIO);
             ObDereferenceObject(FileObject);
             return Status;
         }
+
         KsClearEvent(IoEvent);
     }
     else
@@ -2046,6 +2109,12 @@ VeaQueryDirectoryFile(
         return STATUS_INSUFFICIENT_RESOURCES;
     }
 
+    Oip->RequestorThread = (PETHREAD)PtGetCurrentThread();
+    if (Oip->RequestorThread)
+    {
+        ObReferenceObject(Oip->RequestorThread);
+    }
+
     Oip->UserInfoBlock = IoStatusBlock;
     Oip->UserEvent = IoEvent;
     Oip->UserBuffer = FileInformation;
@@ -2056,7 +2125,9 @@ VeaQueryDirectoryFile(
     Oip->Flags = OIP_BUFFERED_IO |
                  OIP_DEALLOCATE_BUFFER |
                  OIP_INPUT_OPERATION |
-                 OIP_DEFER_IO_COMPLETION;
+                 OIP_DEFER_IO_COMPLETION | 
+                 OIP_DEALLOCATE_ON_COMPLETION;
+    Oip->SystemTag = TAG_OBIO;
 
     StackLocation = ObioGetNextOipStackLocation(Oip);
     StackLocation->MajorFunction = OIP_MJ_DIRECTORY_CONTROL;

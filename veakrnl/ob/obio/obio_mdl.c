@@ -11,35 +11,6 @@
 
 #define OBIO_MDL_TAG ' LDV'
 
-static BOOLEAN
-ObioGetPageFrame(
-    IN ULONG VirtualAddress,
-    OUT PFN_NUMBER *PageFrame
-)
-{
-    PMMPDE Pde = MiAddressToPde(VirtualAddress);
- 
-    if (!Pde->Hard.Valid) {
-        return FALSE;
-    }
- 
-    /* Halaman 4MB: frame ada di PDE */
-    if (Pde->Hard.LargePage) {
-        *PageFrame = ((Pde->Long & 0xFFC00000) |
-                      (VirtualAddress & 0x003FF000)) >> PAGE_SHIFT;
-        return TRUE;
-    }
- 
-    PMMPTE Pte = MiAddressToPte(VirtualAddress);
-    if (!Pte->Hard.Valid) {
-        return FALSE;
-    }
- 
-    *PageFrame = Pte->Hard.PageFrameNumber;
-    return TRUE;
-}
-
-
 PMDL
 VEAPI
 ObioAllocateMdl(
@@ -84,24 +55,6 @@ ObioAllocateMdl(
     Mdl->ByteOffset = (ULONG)(Address & (PAGE_SIZE - 1));
     Mdl->ByteCount = Length;
     Mdl->StartVa = PAGE_ALIGN(VirtualAddress);
-
-    ULONG PageAddress = (ULONG)(ULONG_PTR)Mdl->StartVa;
-    for (ULONG Index = 0; Index < PageCount; Index++) {
-        if (!ObioGetPageFrame(PageAddress, &Mdl->PfnArray[Index])) {
-            /* Jika halaman user-space belum resident (demand-paged), sentuh dulu agar #PF memetakannya */
-            if (PageAddress < 0x80000000UL) {
-                volatile UCHAR *Touch = (volatile UCHAR *)(ULONG_PTR)PageAddress;
-                (VOID)*Touch;
-            }
-
-            if (!ObioGetPageFrame(PageAddress, &Mdl->PfnArray[Index])) {
-                UlFreePoolWithTag(Mdl, OBIO_MDL_TAG);
-                return NULL;
-            }
-        }
-
-        PageAddress += PAGE_SIZE;
-    }
 
     if (Oip != NULL) {
         Oip->MdlAddress = Mdl;

@@ -69,6 +69,8 @@ ObiopCompleteRequestApc(
     PETHREAD Thread = Oip->RequestorThread;
     BOOLEAN DeallocateOip = (Oip->Flags & OIP_DEALLOCATE_ON_COMPLETION) != 0;
 
+    Oip->RequestorThread = NULL;
+
     if ((Oip->Flags & OIP_INPUT_OPERATION) &&
         (Oip->Flags & OIP_BUFFERED_IO) &&
         Oip->UserBuffer != NULL &&
@@ -136,6 +138,8 @@ ObiopRundownRequestApc(
     POIP Oip = CONTAINING_RECORD(Apc, OIP, Apc);
     PETHREAD Thread = Oip->RequestorThread;
     BOOLEAN DeallocateOip = (Oip->Flags & OIP_DEALLOCATE_ON_COMPLETION) != 0;
+
+    Oip->RequestorThread = NULL;
 
     // 1. JANGAN copy-back ke UserBuffer & JANGAN tulis UserInfoBlock!
     //    Address space user-mode thread ini sudah tidak aman/sedang di-teardown.
@@ -451,9 +455,34 @@ ObioBuildAsynchronousFsdRequest(
                     return NULL;
                 }
 
-                if (MajorFunction == OIP_MJ_READ) {
-                    Oip->MdlAddress->MdlFlags |= MDL_WRITE_OPERATION;
+                VEASTATUS ProbeStatus = STATUS_SUCCESS;
+                KPROCESSOR_MODE BufferAccessMode =
+                    MI_IS_USER_ADDRESS(Buffer) ? KeGetPreviousMode() : KernelMode;
+                _VEA_TRY
+                {
+                    MmProbeAndLockPages(
+                        Oip->MdlAddress,
+                        BufferAccessMode,
+                        (MajorFunction == OIP_MJ_READ) ?
+                        IoWriteAccess : IoReadAccess
+                    );
                 }
+                _VEA_EXCEPT(VEA_EXCEPTION_EXECUTE_HANDLER)
+                {
+                    ProbeStatus = GetExceptionCode();
+                }
+                _VEA_END;
+
+                if (!VEA_SUCCESS(ProbeStatus))
+                {
+                    DPRINT("[OIP] Direct-I/O buffer probe/lock failed: 0x%08X\n",
+                           ProbeStatus);
+                    ObioFreeOip(Oip);
+                    return NULL;
+                }
+
+                if (MajorFunction == OIP_MJ_READ)
+                    Oip->MdlAddress->MdlFlags |= MDL_WRITE_OPERATION;
             }
         }
         else {
