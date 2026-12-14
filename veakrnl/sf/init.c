@@ -70,6 +70,7 @@ SfInitSystem(ULONG BootPhase)
         if (PtSystemProcess && !PtSystemProcess->Token)
         {
             PtSystemProcess->Token = SfSystemToken;
+            ObReferenceObject(SfSystemToken);
         }
     }
 

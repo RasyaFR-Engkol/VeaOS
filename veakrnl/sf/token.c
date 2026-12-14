@@ -10,6 +10,79 @@ static GENERIC_MAPPING SfpTokenMapping =
 
 POBJECT_TYPE SfTokenObjectType = NULL;
 
+static
+VEASTATUS
+SfpCopyTokenBody(
+    IN OUT PVEA_TOKEN Destination,
+    IN PVEA_TOKEN Source,
+    IN BOOLEAN EffectiveOnly
+)
+{
+    SIZE_T GroupArraySize;
+    SIZE_T GroupSidSize;
+    PUCHAR GroupBlock;
+    PVEA_SID SidStorage;
+
+    if (!Destination || !Source)
+    {
+        return STATUS_INVALID_PARAMETER;
+    }
+
+    RtlCopyMemory(Destination, Source, sizeof(VEA_TOKEN));
+    Destination->SupplementaryGroups = NULL;
+    Destination->TokenId = SfpAllocateLocallyUniqueId();
+
+    if (Source->GroupCount > 0)
+    {
+        if (!Source->SupplementaryGroups ||
+            (SIZE_T)Source->GroupCount >
+                ((SIZE_T)-1) / (sizeof(PVEA_SID) + sizeof(VEA_SID)))
+        {
+            return STATUS_INVALID_PARAMETER;
+        }
+
+        GroupArraySize = Source->GroupCount * sizeof(PVEA_SID);
+        GroupSidSize = Source->GroupCount * sizeof(VEA_SID);
+        GroupBlock = (PUCHAR)UlAllocatePoolZero(
+            NonPagedPool,
+            GroupArraySize + GroupSidSize,
+            'PSID'
+        );
+        if (!GroupBlock)
+        {
+            return STATUS_INSUFFICIENT_RESOURCES;
+        }
+
+        Destination->SupplementaryGroups = (PVEA_SID*)GroupBlock;
+        SidStorage = (PVEA_SID)(GroupBlock + GroupArraySize);
+        for (ULONG i = 0; i < Source->GroupCount; i++)
+        {
+            if (!Source->SupplementaryGroups[i])
+            {
+                UlFreePoolWithTag(GroupBlock, 'PSID');
+                Destination->SupplementaryGroups = NULL;
+                Destination->GroupCount = 0;
+                return STATUS_INVALID_PARAMETER;
+            }
+
+            SidStorage[i] = *Source->SupplementaryGroups[i];
+            Destination->SupplementaryGroups[i] = &SidStorage[i];
+        }
+    }
+    else
+    {
+        Destination->GroupCount = 0;
+    }
+
+    if (EffectiveOnly)
+    {
+        Destination->PrivilegesPresent &= Destination->PrivilegesEnabled;
+        Destination->PrivilegesEnabled = Destination->PrivilegesPresent;
+    }
+
+    return STATUS_SUCCESS;
+}
+
 PVEA_TOKEN
 VEAPI
 SfCreateSystemGenericToken(VOID)
@@ -44,30 +117,48 @@ SfDuplicateToken(
     IN PVEA_TOKEN SourceToken
 )
 {
-    PVEA_TOKEN NewToken;
+    PVEA_TOKEN NewToken = NULL;
+    VEASTATUS Status;
 
     if (!SourceToken) return NULL;
 
-    NewToken = (PVEA_TOKEN)UlAllocatePoolZero(NonPagedPool, sizeof(VEA_TOKEN), 'Tkn ');
-    if (!NewToken) return NULL;
+    Status = ObCreateObject(
+        KernelMode,
+        SfTokenObjectType,
+        NULL,
+        KernelMode,
+        NULL,
+        sizeof(VEA_TOKEN),
+        0,
+        0,
+        (PVOID*)&NewToken
+    );
+    if (!VEA_SUCCESS(Status) || !NewToken) return NULL;
 
-    RtlCopyMemory(NewToken, SourceToken, sizeof(VEA_TOKEN));
-
-    if (SourceToken->GroupCount > 0 && SourceToken->SupplementaryGroups)
+    Status = SfpCopyTokenBody(NewToken, SourceToken, FALSE);
+    if (!VEA_SUCCESS(Status))
     {
-        ULONG GroupsSize = SourceToken->GroupCount * sizeof(PVEA_SID);
-        NewToken->SupplementaryGroups = (PVEA_SID*)UlAllocatePoolZero(NonPagedPool, GroupsSize, 'PSID');
-        if (NewToken->SupplementaryGroups)
-        {
-            RtlCopyMemory(NewToken->SupplementaryGroups, SourceToken->SupplementaryGroups, GroupsSize);
-        }
-        else
-        {
-            NewToken->GroupCount = 0;
-        }
+        ObDereferenceObject(NewToken);
+        return NULL;
     }
 
     return NewToken;
+}
+
+VOID
+VEAPI
+SfpDeleteToken(
+    IN PVOID Object
+)
+{
+    PVEA_TOKEN Token = (PVEA_TOKEN)Object;
+    if (!Token) return;
+
+    if (Token->SupplementaryGroups)
+    {
+        UlFreePoolWithTag(Token->SupplementaryGroups, 'PSID');
+        Token->SupplementaryGroups = NULL;
+    }
 }
 
 VOID
@@ -83,6 +174,7 @@ SfpCreateTokenObjectType(VOID)
     Initializer.GenericMapping = SfpTokenMapping;
     Initializer.ValidAccessMask = TOKEN_ALL_ACCESS;
     Initializer.AllowAttachByDefault = FALSE;
+    Initializer.DeleteRoutine = SfpDeleteToken;
     
     ObCreateObjectType("Token", &Initializer, &SfTokenObjectType);
 }
@@ -333,6 +425,1254 @@ VeaCreateToken(
         FALSE,
         NULL
     );
+}
+
+PVEA_TOKEN
+VEAPI
+SfGetEffectiveToken(
+    IN  PETHREAD                      Thread,
+    OUT PSECURITY_IMPERSONATION_LEVEL OutLevel OPTIONAL,
+    OUT PBOOLEAN                      OutIsImpersonation OPTIONAL
+)
+{
+    if (!Thread)
+    {
+        Thread = (PETHREAD)PtGetCurrentThread();
+    }
+
+    if (OutLevel)           *OutLevel = SecurityImpersonation;
+    if (OutIsImpersonation) *OutIsImpersonation = FALSE;
+
+    if (Thread->ActiveImpersonationInfo && Thread->ImpersonationToken != NULL)
+    {
+        if (OutLevel)           *OutLevel = Thread->ImpersonationLevel;
+        if (OutIsImpersonation) *OutIsImpersonation = TRUE;
+        return Thread->ImpersonationToken;
+    }
+
+    PEPROCESS Proc = (PEPROCESS)Thread->Tcb.ApcState.Process;
+    return Proc ? Proc->Token : NULL;
+}
+
+VEASTATUS
+VEAPI
+SfCreateClientSecurity(
+    IN  PETHREAD                     ClientThread,
+    IN  PSECURITY_QUALITY_OF_SERVICE SecurityQos,
+    IN  BOOLEAN                      RemoteSession,
+    OUT PSECURITY_CLIENT_CONTEXT     ClientContext
+)
+{
+    SECURITY_QUALITY_OF_SERVICE LocalQos;
+    SECURITY_IMPERSONATION_LEVEL CurrentLevel = SecurityImpersonation;
+    BOOLEAN IsImp = FALSE;
+    PVEA_TOKEN EffectiveToken;
+
+    UNREFERENCED_PARAMETER(RemoteSession);
+
+    if (!ClientThread || !ClientContext)
+    {
+        return STATUS_INVALID_PARAMETER;
+    }
+
+    RtlZeroMemory(ClientContext, sizeof(SECURITY_CLIENT_CONTEXT));
+
+    if (SecurityQos != NULL)
+    {
+        LocalQos = *SecurityQos;
+    }
+    else
+    {
+        LocalQos.Length              = sizeof(SECURITY_QUALITY_OF_SERVICE);
+        LocalQos.ImpersonationLevel  = SecurityImpersonation;
+        LocalQos.ContextTrackingMode = SECURITY_STATIC_TRACKING;
+        LocalQos.EffectiveOnly       = FALSE;
+    }
+
+    if (LocalQos.ImpersonationLevel > SecurityDelegation)
+    {
+        return STATUS_BAD_IMPERSONATION_LEVEL;
+    }
+
+    EffectiveToken = SfGetEffectiveToken(ClientThread, &CurrentLevel, &IsImp);
+    if (!EffectiveToken)
+    {
+        return STATUS_NO_TOKEN;
+    }
+
+    /* Tidak boleh naikkan level impersonation melebihi token yang sedang aktif */
+    if (IsImp && LocalQos.ImpersonationLevel > CurrentLevel)
+    {
+        return STATUS_BAD_IMPERSONATION_LEVEL;
+    }
+
+    ClientContext->SecurityQos = LocalQos;
+    ClientContext->DirectAccessEffectiveOnly = LocalQos.EffectiveOnly;
+
+    if (LocalQos.ContextTrackingMode == SECURITY_DYNAMIC_TRACKING)
+    {
+        /* Dynamic: simpan referensi thread/process client untuk di-resolve saat request datang */
+        ClientContext->DirectlyAccessClientToken = TRUE;
+        ClientContext->ClientToken = EffectiveToken;
+        ObReferenceObject(EffectiveToken);
+    }
+    else
+    {
+        /* Static: snapshot token client saat koneksi dibuat */
+        ClientContext->DirectlyAccessClientToken = FALSE;
+        ClientContext->ClientToken = EffectiveToken;
+        ObReferenceObject(EffectiveToken);
+        /* Catatan: kalau sudah ada SfpDuplicateToken, bisa duplicate jadi TokenImpersonation di sini */
+    }
+
+    return STATUS_SUCCESS;
+}
+
+VEASTATUS
+VEAPI
+SfImpersonateClient(
+    IN PSECURITY_CLIENT_CONTEXT ClientContext,
+    IN PETHREAD ServerThread OPTIONAL
+)
+{
+    PVEA_TOKEN TokenToUse = NULL;
+
+    if (!ClientContext)
+    {
+        return STATUS_INVALID_PARAMETER;
+    }
+
+    if (!ServerThread)
+    {
+        ServerThread = (PETHREAD)PtGetCurrentThread();
+    }
+
+    if (ClientContext->SecurityQos.ImpersonationLevel == SecurityAnonymous)
+    {
+        return STATUS_BAD_IMPERSONATION_LEVEL;
+    }
+
+    TokenToUse = ClientContext->ClientToken;
+    if (!TokenToUse)
+    {
+        return STATUS_NO_TOKEN;
+    }
+
+    ObReferenceObject(TokenToUse);
+
+    /* Lepas impersonation lama jika thread ini sebelumnya sudah meng-impersonate client lain */
+    if (ServerThread->ActiveImpersonationInfo && ServerThread->ImpersonationToken != NULL)
+    {
+        ObDereferenceObject(ServerThread->ImpersonationToken);
+    }
+
+    ServerThread->ImpersonationToken      = TokenToUse;
+    ServerThread->ImpersonationLevel      = ClientContext->SecurityQos.ImpersonationLevel;
+    ServerThread->ActiveImpersonationInfo = TRUE;
+
+    return STATUS_SUCCESS;
+}
+
+VOID
+VEAPI
+SfRevertToSelf(
+    IN PETHREAD Thread OPTIONAL
+)
+{
+    if (!Thread)
+    {
+        Thread = (PETHREAD)PtGetCurrentThread();
+    }
+
+    if (Thread->ActiveImpersonationInfo)
+    {
+        PVEA_TOKEN OldToken = Thread->ImpersonationToken;
+        Thread->ImpersonationToken      = NULL;
+        Thread->ActiveImpersonationInfo = FALSE;
+
+        if (OldToken != NULL)
+        {
+            ObDereferenceObject(OldToken);
+        }
+    }
+}
+
+VOID
+VEAPI
+SfDeleteClientSecurity(
+    IN PSECURITY_CLIENT_CONTEXT ClientContext
+)
+{
+    if (!ClientContext)
+    {
+        return;
+    }
+
+    if (ClientContext->ClientToken != NULL)
+    {
+        ObDereferenceObject(ClientContext->ClientToken);
+        ClientContext->ClientToken = NULL;
+    }
+}
+
+static
+BOOLEAN
+SfpIsUserBuffer(
+    IN PVOID Buffer,
+    IN SIZE_T Length
+)
+{
+    ULONG_PTR Address = (ULONG_PTR)Buffer;
+    ULONG_PTR HighestAddress = (ULONG_PTR)MM_HIGHEST_USER_ADDRESS;
+
+    if (!Buffer)
+    {
+        return (Length == 0);
+    }
+
+    if (Address > HighestAddress)
+    {
+        return FALSE;
+    }
+
+    return (Length == 0 || Length - 1 <= HighestAddress - Address);
+}
+
+static
+VEASTATUS
+SfpProbeAndClearTokenHandle(
+    OUT PHANDLE TokenHandle,
+    IN KPROCESSOR_MODE PreviousMode
+)
+{
+    if (!TokenHandle)
+    {
+        return STATUS_INVALID_PARAMETER;
+    }
+
+    if (PreviousMode == UserMode && !SfpIsUserBuffer(TokenHandle, sizeof(*TokenHandle)))
+    {
+        return STATUS_ACCESS_VIOLATION;
+    }
+
+    if (PreviousMode == UserMode)
+    {
+        _VEA_TRY
+        {
+            *TokenHandle = NULL;
+        }
+        _VEA_EXCEPT(VEA_EXCEPTION_EXECUTE_HANDLER)
+        {
+            return STATUS_ACCESS_VIOLATION;
+        }
+        _VEA_END;
+    }
+    else
+    {
+        *TokenHandle = NULL;
+    }
+
+    return STATUS_SUCCESS;
+}
+
+static
+VEASTATUS
+SfpStoreTokenHandle(
+    OUT PHANDLE TokenHandle,
+    IN HANDLE LocalHandle,
+    IN KPROCESSOR_MODE PreviousMode
+)
+{
+    if (PreviousMode == UserMode)
+    {
+        _VEA_TRY
+        {
+            *TokenHandle = LocalHandle;
+        }
+        _VEA_EXCEPT(VEA_EXCEPTION_EXECUTE_HANDLER)
+        {
+            ObCloseHandle(LocalHandle, PreviousMode);
+            return STATUS_ACCESS_VIOLATION;
+        }
+        _VEA_END;
+    }
+    else
+    {
+        *TokenHandle = LocalHandle;
+    }
+
+    return STATUS_SUCCESS;
+}
+
+static
+VEASTATUS
+SfpOpenTokenObject(
+    IN PVEA_TOKEN Token,
+    IN ACCESS_MASK DesiredAccess,
+    IN PVEA_TOKEN AccessToken,
+    IN KPROCESSOR_MODE PreviousMode,
+    OUT PHANDLE TokenHandle
+)
+{
+    ACCESS_STATE AccessState;
+
+    if (PreviousMode == UserMode && !AccessToken)
+    {
+        return STATUS_NO_TOKEN;
+    }
+
+    RtlZeroMemory(&AccessState, sizeof(AccessState));
+    AccessState.Token = AccessToken;
+
+    return ObOpenObjectByPointer(
+        Token,
+        0,
+        &AccessState,
+        DesiredAccess,
+        SfTokenObjectType,
+        PreviousMode,
+        TokenHandle
+    );
+}
+
+VEASTATUS
+VEAPI
+VeaOpenProcessToken(
+    IN HANDLE ProcessHandle,
+    IN ACCESS_MASK DesiredAccess,
+    OUT PHANDLE TokenHandle
+)
+{
+    KPROCESSOR_MODE PreviousMode = KeGetPreviousMode();
+    PEPROCESS Process = NULL;
+    PVEA_TOKEN Token;
+    PVEA_TOKEN AccessToken;
+    HANDLE LocalTokenHandle = NULL;
+    VEASTATUS Status;
+
+    Status = SfpProbeAndClearTokenHandle(TokenHandle, PreviousMode);
+    if (!VEA_SUCCESS(Status))
+    {
+        return Status;
+    }
+
+    if (ProcessHandle == NtCurrentProcess())
+    {
+        Process = (PEPROCESS)PtGetCurrentProcess();
+        ObReferenceObject(Process);
+    }
+    else
+    {
+        Status = ObReferenceObjectByHandle(
+            ProcessHandle,
+            PROCESS_QUERY_INFORMATION,
+            PtEprocessType,
+            PreviousMode,
+            (PVOID*)&Process
+        );
+        if (!VEA_SUCCESS(Status))
+        {
+            return Status;
+        }
+    }
+
+    Token = Process->Token;
+    if (!Token)
+    {
+        ObDereferenceObject(Process);
+        return STATUS_NO_TOKEN;
+    }
+    ObReferenceObject(Token);
+    AccessToken = SfGetEffectiveToken((PETHREAD)PtGetCurrentThread(), NULL, NULL);
+
+    Status = SfpOpenTokenObject(
+        Token,
+        DesiredAccess,
+        AccessToken,
+        PreviousMode,
+        &LocalTokenHandle
+    );
+    ObDereferenceObject(Token);
+    ObDereferenceObject(Process);
+    if (!VEA_SUCCESS(Status))
+    {
+        return Status;
+    }
+
+    return SfpStoreTokenHandle(TokenHandle, LocalTokenHandle, PreviousMode);
+}
+
+VEASTATUS
+VEAPI
+VeaOpenThreadToken(
+    IN HANDLE ThreadHandle,
+    IN ACCESS_MASK DesiredAccess,
+    IN BOOLEAN OpenAsSelf,
+    OUT PHANDLE TokenHandle
+)
+{
+    KPROCESSOR_MODE PreviousMode = KeGetPreviousMode();
+    PETHREAD Thread = NULL;
+    PVEA_TOKEN Token;
+    PVEA_TOKEN AccessToken;
+    HANDLE LocalTokenHandle = NULL;
+    VEASTATUS Status;
+
+    Status = SfpProbeAndClearTokenHandle(TokenHandle, PreviousMode);
+    if (!VEA_SUCCESS(Status))
+    {
+        return Status;
+    }
+
+    if (ThreadHandle == NtCurrentThread())
+    {
+        Thread = CONTAINING_RECORD(PtGetCurrentThread(), ETHREAD, Tcb);
+        ObReferenceObject(Thread);
+    }
+    else
+    {
+        Status = ObReferenceObjectByHandle(
+            ThreadHandle,
+            THREAD_QUERY_INFORMATION,
+            PtEthreadType,
+            PreviousMode,
+            (PVOID*)&Thread
+        );
+        if (!VEA_SUCCESS(Status))
+        {
+            return Status;
+        }
+    }
+
+    if (!Thread->ActiveImpersonationInfo || !Thread->ImpersonationToken)
+    {
+        ObDereferenceObject(Thread);
+        return STATUS_NO_TOKEN;
+    }
+
+    if (Thread->ImpersonationLevel == SecurityAnonymous)
+    {
+        ObDereferenceObject(Thread);
+        return STATUS_CANT_OPEN_ANONYMOUS;
+    }
+
+    Token = Thread->ImpersonationToken;
+    ObReferenceObject(Token);
+
+    if (OpenAsSelf)
+    {
+        PEPROCESS CurrentProcess = (PEPROCESS)PtGetCurrentProcess();
+        AccessToken = CurrentProcess ? CurrentProcess->Token : NULL;
+    }
+    else
+    {
+        AccessToken = SfGetEffectiveToken((PETHREAD)PtGetCurrentThread(), NULL, NULL);
+    }
+
+    Status = SfpOpenTokenObject(
+        Token,
+        DesiredAccess,
+        AccessToken,
+        PreviousMode,
+        &LocalTokenHandle
+    );
+    ObDereferenceObject(Token);
+    ObDereferenceObject(Thread);
+    if (!VEA_SUCCESS(Status))
+    {
+        return Status;
+    }
+
+    return SfpStoreTokenHandle(TokenHandle, LocalTokenHandle, PreviousMode);
+}
+
+static
+ULONG
+SfpCountTokenPrivileges(
+    IN PVEA_TOKEN Token
+)
+{
+    ULONG Count = 0;
+
+    for (ULONG Privilege = SF_MIN_WELL_KNOWN_PRIVILEGE;
+         Privilege <= SF_MAXIMUM_PRIVILEGE_LIMIT;
+         Privilege++)
+    {
+        if (Token->PrivilegesPresent & SF_PRIVILEGE_BIT(Privilege))
+        {
+            Count++;
+        }
+    }
+
+    return Count;
+}
+
+static
+VEASTATUS
+SfpGetTokenInformationLength(
+    IN PVEA_TOKEN Token,
+    IN TOKEN_INFORMATION_CLASS InformationClass,
+    OUT PULONG RequiredLength
+)
+{
+    SIZE_T Length;
+    ULONG PrivilegeCount;
+
+    *RequiredLength = 0;
+
+    switch (InformationClass)
+    {
+        case TokenUser:
+            Length = sizeof(TOKEN_USER) + sizeof(VEA_SID);
+            break;
+
+        case TokenGroups:
+            if (Token->GroupCount && !Token->SupplementaryGroups)
+            {
+                return STATUS_INVALID_PARAMETER;
+            }
+            Length = FIELD_OFFSET(TOKEN_GROUPS, Groups);
+            if (Token->GroupCount > (0xFFFFFFFFUL - Length) / sizeof(SID_AND_ATTRIBUTES))
+            {
+                return STATUS_INTEGER_OVERFLOW;
+            }
+            Length += (SIZE_T)Token->GroupCount * sizeof(SID_AND_ATTRIBUTES);
+            if (Token->GroupCount > (0xFFFFFFFFUL - Length) / sizeof(VEA_SID))
+            {
+                return STATUS_INTEGER_OVERFLOW;
+            }
+            Length += (SIZE_T)Token->GroupCount * sizeof(VEA_SID);
+            break;
+
+        case TokenPrivileges:
+            PrivilegeCount = SfpCountTokenPrivileges(Token);
+            Length = FIELD_OFFSET(TOKEN_PRIVILEGES, Privileges);
+            Length += (SIZE_T)PrivilegeCount * sizeof(LUID_AND_ATTRIBUTES);
+            break;
+
+        case TokenOwner:
+            Length = sizeof(TOKEN_OWNER) + sizeof(VEA_SID);
+            break;
+
+        case TokenPrimaryGroup:
+            Length = sizeof(TOKEN_PRIMARY_GROUP) + sizeof(VEA_SID);
+            break;
+
+        case TokenDefaultDacl:
+            Length = sizeof(TOKEN_DEFAULT_DACL);
+            if (Token->DefaultDacl)
+            {
+                if (!RtlValidAcl(Token->DefaultDacl))
+                {
+                    return STATUS_INVALID_ACL;
+                }
+                Length += Token->DefaultDacl->AclSize;
+            }
+            break;
+
+        case TokenSource:
+            Length = sizeof(TOKEN_SOURCE);
+            break;
+
+        case TokenType:
+            Length = sizeof(TOKEN_TYPE);
+            break;
+
+        case TokenImpersonationLevel:
+            if (Token->TokenType != TokenImpersonation)
+            {
+                return STATUS_BAD_TOKEN_TYPE;
+            }
+            Length = sizeof(SECURITY_IMPERSONATION_LEVEL);
+            break;
+
+        case TokenStatistics:
+            Length = sizeof(TOKEN_STATISTICS);
+            break;
+
+        case TokenOrigin:
+            Length = sizeof(TOKEN_ORIGIN);
+            break;
+
+        default:
+            if (InformationClass > TokenUser && InformationClass < MaxTokenInfoClass)
+            {
+                return STATUS_NOT_SUPPORTED;
+            }
+            return STATUS_INVALID_INFO_CLASS;
+    }
+
+    if (Length > 0xFFFFFFFFUL)
+    {
+        return STATUS_INTEGER_OVERFLOW;
+    }
+
+    *RequiredLength = (ULONG)Length;
+    return STATUS_SUCCESS;
+}
+
+static
+VEASTATUS
+SfpWriteReturnLength(
+    OUT PULONG ReturnLength OPTIONAL,
+    IN ULONG Length,
+    IN KPROCESSOR_MODE PreviousMode
+)
+{
+    if (!ReturnLength)
+    {
+        return STATUS_SUCCESS;
+    }
+
+    if (PreviousMode == UserMode && !SfpIsUserBuffer(ReturnLength, sizeof(*ReturnLength)))
+    {
+        return STATUS_ACCESS_VIOLATION;
+    }
+
+    if (PreviousMode == UserMode)
+    {
+        _VEA_TRY
+        {
+            *ReturnLength = Length;
+        }
+        _VEA_EXCEPT(VEA_EXCEPTION_EXECUTE_HANDLER)
+        {
+            return STATUS_ACCESS_VIOLATION;
+        }
+        _VEA_END;
+    }
+    else
+    {
+        *ReturnLength = Length;
+    }
+
+    return STATUS_SUCCESS;
+}
+
+static
+VEASTATUS
+SfpBuildTokenInformation(
+    IN PVEA_TOKEN Token,
+    IN TOKEN_INFORMATION_CLASS InformationClass,
+    IN PVOID OutputBuffer,
+    IN PVOID CallerBuffer
+)
+{
+    switch (InformationClass)
+    {
+        case TokenUser:
+        {
+            PTOKEN_USER User = (PTOKEN_USER)OutputBuffer;
+            PVEA_SID Sid = (PVEA_SID)((PUCHAR)CallerBuffer + sizeof(TOKEN_USER));
+
+            User->User.Sid = Sid;
+            User->User.Attributes = SF_GROUP_ENABLED;
+            RtlCopyMemory((PUCHAR)OutputBuffer + sizeof(TOKEN_USER), &Token->UserSid, sizeof(VEA_SID));
+            break;
+        }
+
+        case TokenGroups:
+        {
+            PTOKEN_GROUPS Groups = (PTOKEN_GROUPS)OutputBuffer;
+            ULONG SidOffset = FIELD_OFFSET(TOKEN_GROUPS, Groups) +
+                              Token->GroupCount * sizeof(SID_AND_ATTRIBUTES);
+
+            Groups->GroupCount = Token->GroupCount;
+            for (ULONG i = 0; i < Token->GroupCount; i++)
+            {
+                if (!Token->SupplementaryGroups[i])
+                {
+                    return STATUS_INVALID_PARAMETER;
+                }
+
+                Groups->Groups[i].Sid = (PVEA_SID)((PUCHAR)CallerBuffer + SidOffset);
+                Groups->Groups[i].Attributes = SF_GROUP_ENABLED;
+                RtlCopyMemory(
+                    (PUCHAR)OutputBuffer + SidOffset,
+                    Token->SupplementaryGroups[i],
+                    sizeof(VEA_SID)
+                );
+                SidOffset += sizeof(VEA_SID);
+            }
+            break;
+        }
+
+        case TokenPrivileges:
+        {
+            PTOKEN_PRIVILEGES Privileges = (PTOKEN_PRIVILEGES)OutputBuffer;
+            ULONG Index = 0;
+
+            Privileges->PrivilegeCount = SfpCountTokenPrivileges(Token);
+            for (ULONG Privilege = SF_MIN_WELL_KNOWN_PRIVILEGE;
+                 Privilege <= SF_MAXIMUM_PRIVILEGE_LIMIT;
+                 Privilege++)
+            {
+                ULONGLONG Bit = SF_PRIVILEGE_BIT(Privilege);
+                if (!(Token->PrivilegesPresent & Bit))
+                {
+                    continue;
+                }
+
+                Privileges->Privileges[Index].Luid.LowPart = Privilege;
+                Privileges->Privileges[Index].Luid.HighPart = 0;
+                Privileges->Privileges[Index].Attributes =
+                    (Token->PrivilegesEnabled & Bit)
+                        ? SE_PRIVILEGE_ENABLED
+                        : 0;
+                Index++;
+            }
+            break;
+        }
+
+        case TokenOwner:
+        {
+            PTOKEN_OWNER Owner = (PTOKEN_OWNER)OutputBuffer;
+            Owner->Owner = (PVEA_SID)((PUCHAR)CallerBuffer + sizeof(TOKEN_OWNER));
+            RtlCopyMemory((PUCHAR)OutputBuffer + sizeof(TOKEN_OWNER), &Token->OwnerSid, sizeof(VEA_SID));
+            break;
+        }
+
+        case TokenPrimaryGroup:
+        {
+            PTOKEN_PRIMARY_GROUP PrimaryGroup = (PTOKEN_PRIMARY_GROUP)OutputBuffer;
+            PrimaryGroup->PrimaryGroup =
+                (PVEA_SID)((PUCHAR)CallerBuffer + sizeof(TOKEN_PRIMARY_GROUP));
+            RtlCopyMemory(
+                (PUCHAR)OutputBuffer + sizeof(TOKEN_PRIMARY_GROUP),
+                &Token->PrimaryGroup,
+                sizeof(VEA_SID)
+            );
+            break;
+        }
+
+        case TokenDefaultDacl:
+        {
+            PTOKEN_DEFAULT_DACL DefaultDacl = (PTOKEN_DEFAULT_DACL)OutputBuffer;
+            if (Token->DefaultDacl)
+            {
+                DefaultDacl->DefaultDacl =
+                    (PVEA_ACL)((PUCHAR)CallerBuffer + sizeof(TOKEN_DEFAULT_DACL));
+                RtlCopyMemory(
+                    (PUCHAR)OutputBuffer + sizeof(TOKEN_DEFAULT_DACL),
+                    Token->DefaultDacl,
+                    Token->DefaultDacl->AclSize
+                );
+            }
+            else
+            {
+                DefaultDacl->DefaultDacl = NULL;
+            }
+            break;
+        }
+
+        case TokenSource:
+            *(PTOKEN_SOURCE)OutputBuffer = Token->TokenSource;
+            break;
+
+        case TokenType:
+            *(PTOKEN_TYPE)OutputBuffer = Token->TokenType;
+            break;
+
+        case TokenImpersonationLevel:
+            *(PSECURITY_IMPERSONATION_LEVEL)OutputBuffer = Token->ImpersonationLevel;
+            break;
+
+        case TokenStatistics:
+        {
+            PTOKEN_STATISTICS Statistics = (PTOKEN_STATISTICS)OutputBuffer;
+
+            Statistics->TokenId = Token->TokenId;
+            Statistics->AuthenticationId = Token->AuthenticationId;
+            Statistics->ExpirationTime = Token->ExpirationTime;
+            Statistics->TokenType = Token->TokenType;
+            Statistics->ImpersonationLevel = Token->ImpersonationLevel;
+            Statistics->DynamicCharged = 0;
+            Statistics->DynamicAvailable = 0;
+            Statistics->GroupCount = Token->GroupCount;
+            Statistics->PrivilegeCount = SfpCountTokenPrivileges(Token);
+            Statistics->ModifiedId = Token->TokenId;
+            break;
+        }
+
+        case TokenOrigin:
+        {
+            PTOKEN_ORIGIN Origin = (PTOKEN_ORIGIN)OutputBuffer;
+            Origin->OriginatingLogonSession = Token->AuthenticationId;
+            break;
+        }
+
+        default:
+            return STATUS_INVALID_INFO_CLASS;
+    }
+
+    return STATUS_SUCCESS;
+}
+
+VEASTATUS
+VEAPI
+VeaQueryInformationToken(
+    IN HANDLE TokenHandle,
+    IN TOKEN_INFORMATION_CLASS TokenInformationClass,
+    OUT PVOID TokenInformation,
+    IN ULONG TokenInformationLength,
+    OUT PULONG ReturnLength OPTIONAL
+)
+{
+    KPROCESSOR_MODE PreviousMode = KeGetPreviousMode();
+    PVEA_TOKEN Token = NULL;
+    PVOID LocalInformation = NULL;
+    ULONG RequiredLength = 0;
+    VEASTATUS Status;
+
+    if (!TokenInformation && TokenInformationLength > 0)
+    {
+        return STATUS_INVALID_PARAMETER;
+    }
+
+    if (PreviousMode == UserMode)
+    {
+        if (TokenInformationLength &&
+            !SfpIsUserBuffer(TokenInformation, TokenInformationLength))
+        {
+            return STATUS_ACCESS_VIOLATION;
+        }
+        if (ReturnLength && !SfpIsUserBuffer(ReturnLength, sizeof(*ReturnLength)))
+        {
+            return STATUS_ACCESS_VIOLATION;
+        }
+        if (TokenInformationLength)
+        {
+            _VEA_TRY
+            {
+                UCHAR Probe = *(volatile UCHAR*)TokenInformation;
+                *(volatile UCHAR*)TokenInformation = Probe;
+            }
+            _VEA_EXCEPT(VEA_EXCEPTION_EXECUTE_HANDLER)
+            {
+                return STATUS_ACCESS_VIOLATION;
+            }
+            _VEA_END;
+        }
+    }
+
+    Status = SfpWriteReturnLength(ReturnLength, 0, PreviousMode);
+    if (!VEA_SUCCESS(Status))
+    {
+        return Status;
+    }
+
+    Status = ObReferenceObjectByHandle(
+        TokenHandle,
+        TOKEN_QUERY,
+        SfTokenObjectType,
+        PreviousMode,
+        (PVOID*)&Token
+    );
+    if (!VEA_SUCCESS(Status))
+    {
+        return Status;
+    }
+
+    Status = SfpGetTokenInformationLength(Token, TokenInformationClass, &RequiredLength);
+    if (!VEA_SUCCESS(Status))
+    {
+        ObDereferenceObject(Token);
+        return Status;
+    }
+
+    Status = SfpWriteReturnLength(ReturnLength, RequiredLength, PreviousMode);
+    if (!VEA_SUCCESS(Status))
+    {
+        ObDereferenceObject(Token);
+        return Status;
+    }
+
+    if (TokenInformationLength < RequiredLength)
+    {
+        ObDereferenceObject(Token);
+        return STATUS_BUFFER_TOO_SMALL;
+    }
+
+    LocalInformation = UlAllocatePoolZero(NonPagedPool, RequiredLength, 'TInf');
+    if (!LocalInformation)
+    {
+        ObDereferenceObject(Token);
+        return STATUS_INSUFFICIENT_RESOURCES;
+    }
+
+    Status = SfpBuildTokenInformation(
+        Token,
+        TokenInformationClass,
+        LocalInformation,
+        TokenInformation
+    );
+    if (VEA_SUCCESS(Status))
+    {
+        if (PreviousMode == UserMode)
+        {
+            _VEA_TRY
+            {
+                RtlCopyMemory(TokenInformation, LocalInformation, RequiredLength);
+            }
+            _VEA_EXCEPT(VEA_EXCEPTION_EXECUTE_HANDLER)
+            {
+                Status = STATUS_ACCESS_VIOLATION;
+            }
+            _VEA_END;
+        }
+        else
+        {
+            RtlCopyMemory(TokenInformation, LocalInformation, RequiredLength);
+        }
+    }
+
+    UlFreePoolWithTag(LocalInformation, 'TInf');
+    ObDereferenceObject(Token);
+    return Status;
+}
+
+static
+VEASTATUS
+SfpCaptureDuplicateObjectAttributes(
+    IN POBJECT_ATTRIBUTES ObjectAttributes OPTIONAL,
+    IN KPROCESSOR_MODE PreviousMode,
+    OUT POBJECT_ATTRIBUTES LocalAttributes,
+    OUT POBJECT_ATTRIBUTES *CapturedAttributes,
+    OUT PANSI_STRING LocalObjectName,
+    OUT PSECURITY_QUALITY_OF_SERVICE LocalQos,
+    OUT PCHAR *ObjectNameBuffer
+)
+{
+    ANSI_STRING SourceName;
+    VEASTATUS Status = STATUS_SUCCESS;
+
+    RtlZeroMemory(LocalAttributes, sizeof(*LocalAttributes));
+    RtlZeroMemory(LocalObjectName, sizeof(*LocalObjectName));
+    RtlZeroMemory(LocalQos, sizeof(*LocalQos));
+    *CapturedAttributes = NULL;
+    *ObjectNameBuffer = NULL;
+
+    if (!ObjectAttributes)
+    {
+        return STATUS_SUCCESS;
+    }
+
+    if (PreviousMode == UserMode && !SfpIsUserBuffer(ObjectAttributes, sizeof(*ObjectAttributes)))
+    {
+        return STATUS_ACCESS_VIOLATION;
+    }
+
+    if (PreviousMode == UserMode)
+    {
+        _VEA_TRY
+        {
+            *LocalAttributes = *ObjectAttributes;
+        }
+        _VEA_EXCEPT(VEA_EXCEPTION_EXECUTE_HANDLER)
+        {
+            return STATUS_ACCESS_VIOLATION;
+        }
+        _VEA_END;
+    }
+    else
+    {
+        *LocalAttributes = *ObjectAttributes;
+    }
+
+    if (LocalAttributes->Length != sizeof(OBJECT_ATTRIBUTES))
+    {
+        return STATUS_INVALID_PARAMETER;
+    }
+
+    if (LocalAttributes->SecurityDescriptor)
+    {
+        return STATUS_NOT_SUPPORTED;
+    }
+
+    if (LocalAttributes->ObjectName)
+    {
+        if (PreviousMode == UserMode &&
+            !SfpIsUserBuffer(LocalAttributes->ObjectName, sizeof(ANSI_STRING)))
+        {
+            return STATUS_ACCESS_VIOLATION;
+        }
+
+        if (PreviousMode == UserMode)
+        {
+            _VEA_TRY
+            {
+                SourceName = *LocalAttributes->ObjectName;
+            }
+            _VEA_EXCEPT(VEA_EXCEPTION_EXECUTE_HANDLER)
+            {
+                return STATUS_ACCESS_VIOLATION;
+            }
+            _VEA_END;
+        }
+        else
+        {
+            SourceName = *LocalAttributes->ObjectName;
+        }
+
+        if (SourceName.Length == 0xFFFF ||
+            SourceName.Length > SourceName.MaximumLength ||
+            (SourceName.Length > 0 && !SourceName.Buffer))
+        {
+            return STATUS_INVALID_PARAMETER;
+        }
+
+        if (SourceName.Length > 0)
+        {
+            if (PreviousMode == UserMode &&
+                !SfpIsUserBuffer(SourceName.Buffer, SourceName.Length))
+            {
+                return STATUS_ACCESS_VIOLATION;
+            }
+
+            *ObjectNameBuffer = (PCHAR)UlAllocatePoolWithTag(
+                NonPagedPool,
+                SourceName.Length + 1,
+                'TkNm'
+            );
+            if (!*ObjectNameBuffer)
+            {
+                return STATUS_INSUFFICIENT_RESOURCES;
+            }
+
+            if (PreviousMode == UserMode)
+            {
+                _VEA_TRY
+                {
+                    RtlCopyMemory(*ObjectNameBuffer, SourceName.Buffer, SourceName.Length);
+                }
+                _VEA_EXCEPT(VEA_EXCEPTION_EXECUTE_HANDLER)
+                {
+                    UlFreePoolWithTag(*ObjectNameBuffer, 'TkNm');
+                    *ObjectNameBuffer = NULL;
+                    return STATUS_ACCESS_VIOLATION;
+                }
+                _VEA_END;
+            }
+            else
+            {
+                RtlCopyMemory(*ObjectNameBuffer, SourceName.Buffer, SourceName.Length);
+            }
+
+            (*ObjectNameBuffer)[SourceName.Length] = '\0';
+            LocalObjectName->Buffer = *ObjectNameBuffer;
+            LocalObjectName->Length = SourceName.Length;
+            LocalObjectName->MaximumLength = SourceName.Length + 1;
+            LocalAttributes->ObjectName = LocalObjectName;
+        }
+        else
+        {
+            LocalAttributes->ObjectName = NULL;
+        }
+    }
+
+    if (LocalAttributes->SecurityQualityOfServiceLife)
+    {
+        PSECURITY_QUALITY_OF_SERVICE SourceQos =
+            (PSECURITY_QUALITY_OF_SERVICE)LocalAttributes->SecurityQualityOfServiceLife;
+
+        if (PreviousMode == UserMode && !SfpIsUserBuffer(SourceQos, sizeof(*LocalQos)))
+        {
+            Status = STATUS_ACCESS_VIOLATION;
+            goto Failure;
+        }
+
+        if (PreviousMode == UserMode)
+        {
+            _VEA_TRY
+            {
+                *LocalQos = *SourceQos;
+            }
+            _VEA_EXCEPT(VEA_EXCEPTION_EXECUTE_HANDLER)
+            {
+                Status = STATUS_ACCESS_VIOLATION;
+                goto Failure;
+            }
+            _VEA_END;
+        }
+        else
+        {
+            *LocalQos = *SourceQos;
+        }
+
+        if (LocalQos->Length != sizeof(*LocalQos))
+        {
+            Status = STATUS_INVALID_PARAMETER;
+            goto Failure;
+        }
+    }
+    else
+    {
+        LocalQos->Length = sizeof(*LocalQos);
+        LocalQos->ImpersonationLevel = SecurityImpersonation;
+    }
+
+    LocalAttributes->SecurityQualityOfServiceLife = NULL;
+    *CapturedAttributes = LocalAttributes;
+    return STATUS_SUCCESS;
+
+Failure:
+    if (*ObjectNameBuffer)
+    {
+        UlFreePoolWithTag(*ObjectNameBuffer, 'TkNm');
+        *ObjectNameBuffer = NULL;
+    }
+    return Status;
+}
+
+VEASTATUS
+VEAPI
+VeaDuplicateToken(
+    IN HANDLE ExistingTokenHandle,
+    IN ACCESS_MASK DesiredAccess,
+    IN POBJECT_ATTRIBUTES ObjectAttributes OPTIONAL,
+    IN BOOLEAN EffectiveOnly,
+    IN TOKEN_TYPE TokenType,
+    OUT PHANDLE NewTokenHandle
+)
+{
+    KPROCESSOR_MODE PreviousMode = KeGetPreviousMode();
+    OBJECT_ATTRIBUTES LocalAttributes;
+    POBJECT_ATTRIBUTES CapturedAttributes;
+    ANSI_STRING LocalObjectName;
+    SECURITY_QUALITY_OF_SERVICE LocalQos;
+    PCHAR ObjectNameBuffer = NULL;
+    PVEA_TOKEN SourceToken = NULL;
+    PVEA_TOKEN NewToken = NULL;
+    PVEA_TOKEN AccessToken;
+    ACCESS_STATE AccessState;
+    HANDLE LocalTokenHandle = NULL;
+    SECURITY_IMPERSONATION_LEVEL ImpersonationLevel;
+    VEASTATUS Status;
+
+    Status = SfpProbeAndClearTokenHandle(NewTokenHandle, PreviousMode);
+    if (!VEA_SUCCESS(Status))
+    {
+        return Status;
+    }
+
+    if (TokenType != TokenPrimary && TokenType != TokenImpersonation)
+    {
+        return STATUS_BAD_TOKEN_TYPE;
+    }
+
+    Status = SfpCaptureDuplicateObjectAttributes(
+        ObjectAttributes,
+        PreviousMode,
+        &LocalAttributes,
+        &CapturedAttributes,
+        &LocalObjectName,
+        &LocalQos,
+        &ObjectNameBuffer
+    );
+    if (!VEA_SUCCESS(Status))
+    {
+        return Status;
+    }
+
+    ImpersonationLevel = (TokenType == TokenImpersonation)
+                             ? LocalQos.ImpersonationLevel
+                             : SecurityAnonymous;
+    if (TokenType == TokenImpersonation &&
+        (ImpersonationLevel < SecurityAnonymous || ImpersonationLevel > SecurityDelegation))
+    {
+        Status = STATUS_BAD_IMPERSONATION_LEVEL;
+        goto Exit;
+    }
+
+    Status = ObReferenceObjectByHandle(
+        ExistingTokenHandle,
+        TOKEN_DUPLICATE,
+        SfTokenObjectType,
+        PreviousMode,
+        (PVOID*)&SourceToken
+    );
+    if (!VEA_SUCCESS(Status))
+    {
+        goto Exit;
+    }
+
+    if (TokenType == TokenImpersonation &&
+        SourceToken->TokenType == TokenImpersonation &&
+        ImpersonationLevel > SourceToken->ImpersonationLevel)
+    {
+        Status = STATUS_BAD_IMPERSONATION_LEVEL;
+        goto Exit;
+    }
+
+    Status = ObCreateObject(
+        PreviousMode,
+        SfTokenObjectType,
+        CapturedAttributes,
+        PreviousMode,
+        NULL,
+        sizeof(VEA_TOKEN),
+        0,
+        0,
+        (PVOID*)&NewToken
+    );
+    if (!VEA_SUCCESS(Status))
+    {
+        goto Exit;
+    }
+
+    RtlZeroMemory(NewToken, sizeof(*NewToken));
+    Status = SfpCopyTokenBody(NewToken, SourceToken, EffectiveOnly);
+    if (!VEA_SUCCESS(Status))
+    {
+        ObDereferenceObject(NewToken);
+        NewToken = NULL;
+        goto Exit;
+    }
+
+    NewToken->TokenType = TokenType;
+    NewToken->ImpersonationLevel = ImpersonationLevel;
+
+    AccessToken = SfGetEffectiveToken((PETHREAD)PtGetCurrentThread(), NULL, NULL);
+    if (PreviousMode == UserMode && !AccessToken)
+    {
+        ObDereferenceObject(NewToken);
+        NewToken = NULL;
+        Status = STATUS_NO_TOKEN;
+        goto Exit;
+    }
+
+    RtlZeroMemory(&AccessState, sizeof(AccessState));
+    AccessState.Token = AccessToken;
+    Status = ObInsertObject(
+        NewToken,
+        &AccessState,
+        DesiredAccess,
+        0,
+        NULL,
+        &LocalTokenHandle
+    );
+    NewToken = NULL;
+    if (!VEA_SUCCESS(Status))
+    {
+        goto Exit;
+    }
+
+    Status = SfpStoreTokenHandle(NewTokenHandle, LocalTokenHandle, PreviousMode);
+
+Exit:
+    if (NewToken)
+    {
+        ObDereferenceObject(NewToken);
+    }
+    if (SourceToken)
+    {
+        ObDereferenceObject(SourceToken);
+    }
+    if (ObjectNameBuffer)
+    {
+        UlFreePoolWithTag(ObjectNameBuffer, 'TkNm');
+    }
+    return Status;
 }
 
 /* EOF */

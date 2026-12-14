@@ -75,7 +75,7 @@ SfSinglePrivilegeCheck(
     }
 
     CurrentProcess = (PEPROCESS)PtGetCurrentProcess();
-    Token = CurrentProcess ? CurrentProcess->Token : NULL;
+    Token = SfGetEffectiveToken((PETHREAD)PtGetCurrentThread(), NULL, NULL);
     if (!Token)
     {
         return FALSE;
