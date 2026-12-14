@@ -84,8 +84,17 @@ UlpWorkerEntryPoint(PVOID Context)
             );
         }
 
-        /* TODO: Check if the Thread back while impersonating 
-           (We dont have impersonating so not to worry) */
+        /* Worker must not return while impersonating a client */
+        if (Ethread->ActiveImpersonationInfo)
+        {
+            KsBugCheckEx(
+                IMPERSONATING_WORKER_THREAD,
+                (ULONG_PTR)WorkItem->WorkerRoutine,
+                (ULONG_PTR)WorkItem->Parameter,
+                (ULONG_PTR)WorkItem,
+                (ULONG_PTR)Ethread
+            );
+        }
     }
 
     /* If we're going here, then it means Dynamic Worker Thread */

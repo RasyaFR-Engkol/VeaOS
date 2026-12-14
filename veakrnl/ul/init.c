@@ -316,11 +316,6 @@ UlpLoadInitialProcess(
         KsBugCheckEx(SESSION3_INITIALIZATION_FAILED, Status, 0, 0, 0);
     }
 
-    DPRINT("[UL/INIT] SMSS Created! PID=%p, TID=%p, EntryPoint=%p\n",
-           InitBuffer->ProcessInfo.ClientId.UniqueProcess,
-           InitBuffer->ProcessInfo.ClientId.UniqueThread,
-           InitBuffer->ProcessInfo.ImageInformation.TransferAddress);
-
     /* Serahkan kepemilikan buffer ke pemanggil (Phase 1 Init) */
     *ProcessParameters  = ProcessParams;
     *ProcessEnvironment = EnvironmentPtr;
