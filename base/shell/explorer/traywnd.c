@@ -262,6 +262,7 @@ ExpTrayWndProc(
 
             ExpTaskInit(gTrayState.hWnd);
             ExpTrayNotyInit(gTrayState.hWnd);
+            ExpStartMenuInit(GetModuleHandleA(NULL), gTrayState.hWnd);
             return 0;
         }
 
@@ -271,9 +272,6 @@ ExpTrayWndProc(
 
         case WM_SHELLHOOKMESSAGE:
         {
-            DPRINT("ExpTrayWndProc: WM_SHELLHOOKMESSAGE wParam=%u lParam=%p\n",
-                   (UINT)wParam, (PVOID)lParam);
-
             ExpTaskOnShellHook(wParam, (HWND)lParam);
             
             return 0;
@@ -303,7 +301,7 @@ ExpTrayWndProc(
         {
             if (LOWORD(wParam) == EXP_IDC_START_BUTTON)
             {
-                /* TODO: ExpStartMenuToggle(hWnd); */
+                ExpStartMenuToggle(hWnd);
             }
             return 0;
         }
@@ -328,6 +326,7 @@ ExpTrayWndProc(
             ExpTaskCleanup();
             ExpTrayNotyCleanup();
             ExpTrayCleanupGdi(&gTrayState);
+            ExpStartMenuCleanup();
             PostQuitMessage(0);
             return 0;
     }
@@ -345,6 +344,7 @@ ExpCreateTrayWindow(
 {
     if (FindWindowExA(NULL, NULL, "Shell_TrayWnd", NULL) != NULL)
     {
+        DPRINT("Existing Shell_TrayWnd found!");
         return NULL;
     }
 

@@ -63,6 +63,46 @@ HWND
 VEAPI
 ExpInitProgman(VOID);
 
+VOID
+ExpStartMenuHide(
+    VOID
+);
+
+BOOL
+ExpStartMenuInit(
+    IN HINSTANCE hInstance,
+    IN HWND      hTrayWnd
+);
+
+VOID
+ExpStartMenuToggle(
+    IN HWND hTrayWnd
+);
+
+VOID
+ExpStartMenuCleanup(
+    VOID
+);
+
 #define PROGMAN_CLASS_NAME "Progman"
 
 #define EXP_TRAY_NOTIFY_DATA    1
+
+#define EXP_MAX_START_ITEMS     16
+#define EXP_START_ITEM_HEIGHT   28
+
+typedef struct _EXP_START_ITEM {
+    CHAR DisplayName[64];
+    CHAR TargetPath[MAX_PATH];
+    CHAR WorkingDir[MAX_PATH];
+    CHAR Arguments[192];
+} EXP_START_ITEM, *PEXP_START_ITEM;
+
+HWND
+VEAPI
+ExpCreateBrowserWindow(
+    IN HINSTANCE hInstance,
+    IN PCSTR     pszInitialPath
+);
+
+/* EOF */

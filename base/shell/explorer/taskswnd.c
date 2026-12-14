@@ -134,10 +134,11 @@ ExpTaskAddOrUpdate(
         gTaskState.Items[Idx].hWnd = hWnd;
     }
 
-    GetWindowTextA(hWnd, gTaskState.Items[Idx].Title, sizeof(gTaskState.Items[Idx].Title));
-    if (gTaskState.Items[Idx].Title[0] == '\0')
+    RtlZeroMemory(gTaskState.Items[Idx].Title, sizeof(gTaskState.Items[Idx].Title));
+    if (GetWindowTextA(hWnd, gTaskState.Items[Idx].Title,
+                       sizeof(gTaskState.Items[Idx].Title)) == 0)
     {
-        RtlCopyMemory(gTaskState.Items[Idx].Title, "Application", 12);
+        RtlCopyMemory(gTaskState.Items[Idx].Title, "Application", sizeof("Application"));
     }
 
     ExpTaskInvalidateArea();
@@ -282,6 +283,11 @@ ExpTaskOnShellHook(
             if (hTargetWnd != NULL && hTargetWnd != gTaskState.hTrayWnd)
             {
                 gTaskState.hActiveWnd = hTargetWnd;
+                if (ExpTaskFindIndex(hTargetWnd) >= 0)
+                {
+                    /* Activation follows window setup; refresh its cached caption. */
+                    ExpTaskAddOrUpdate(hTargetWnd);
+                }
             }
             else if (gTaskState.hActiveWnd != NULL &&
                      (GetWindowLongA(gTaskState.hActiveWnd, GWL_STYLE) & WS_MINIMIZE))

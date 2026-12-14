@@ -13,4 +13,4 @@ target_include_directories(explorer PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/Include
 )
 
-add_importlibs(explorer vea veaso userapi gdiapi kernelapi)
+add_importlibs(explorer vea veaso userapi gdiapi advapi kernelapi)
