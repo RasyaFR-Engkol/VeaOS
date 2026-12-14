@@ -742,6 +742,51 @@ MmDeleteProcessAddressSpace(
         MmDeletePeb(Process, Process->Peb);
     }
 
+    PageDirPhys = (ULONG)Process->Pcb.DirectoryTableBase;
+
+    if (PageDirPhys != 0 && (PEPROCESS)PtGetCurrentProcess() != Process)
+    {
+        PtAttachProcess((PKPROCESS)Process);
+        IsAttached = TRUE;
+    }
+
+    /* 1. Unmap semua Section VAD terlebih dahulu agar ControlArea, Segment,
+     *    ImageSectionObject, FileObject, dan refcount PIP ikut terlepas */
+    while (Process->VadRoot.Root != NULL)
+    {
+        PMM_VAD FoundSectionVad = NULL;
+        PRTL_BALANCED_NODE Node = Process->VadRoot.Root;
+        while (Node->Left != NULL)
+        {
+            Node = Node->Left;
+        }
+
+        while (Node != NULL)
+        {
+            PMM_VAD Vad = (PMM_VAD)Node;
+            if (Vad->ControlArea != NULL)
+            {
+                FoundSectionVad = Vad;
+                break;
+            }
+            Node = RtlGetNextNodeRb(Node);
+        }
+
+        if (!FoundSectionVad)
+        {
+            break;
+        }
+
+        PVOID ViewBase = (PVOID)((ULONG_PTR)FoundSectionVad->StartingVpn << PAGE_SHIFT);
+        VEASTATUS UnmapStatus = MmUnmapViewOfSection(Process, ViewBase);
+        if (!VEA_SUCCESS(UnmapStatus))
+        {
+            RtlDeleteElementAvl(&Process->VadRoot, (PRTL_BALANCED_NODE)FoundSectionVad);
+            MmpFreeVadNode(FoundSectionVad);
+        }
+    }
+
+    /* 2. Bersihkan sisa node VAD private */
     if (Process->VadRoot.Root)
     {
         MmpCleanupVadNodes(Process->VadRoot.Root);
@@ -749,17 +794,10 @@ MmDeleteProcessAddressSpace(
         Process->VadRoot.Leftmost = NULL;
     }
 
-    PageDirPhys = (ULONG)Process->Pcb.DirectoryTableBase;
     if (PageDirPhys == 0)
     {
         Process->AddressSpaceInitialized = FALSE;
         return;
-    }
-
-    if ((PEPROCESS)PtGetCurrentProcess() != Process)
-    {
-        PtAttachProcess((PKPROCESS)Process);
-        IsAttached = TRUE;
     }
 
     MmUnmapUserSharedData(Process);
@@ -806,7 +844,7 @@ MmDeleteProcessAddressSpace(
     Process->Pcb.DirectoryTableBase = 0;
     Process->AddressSpaceInitialized = FALSE;
 
-    /* 6. Bebaskan frame fisik Page Directory proses */
+    /* 3. Bebaskan frame fisik Page Directory proses */
     MmFreePhysicalPage(PageDirPhys);
 
     DPRINT("[MM/SPACE] MmDeleteProcessAddressSpace SUCCESS for '%s'\n",

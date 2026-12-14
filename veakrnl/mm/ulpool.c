@@ -866,4 +866,17 @@ UlDumpPoolTracker(VOID)
                   TagStr, NPAllocs, NPFrees, NPBytes, PAllocs, PFrees, PBytes);
     }
     KdPrintf("=======================================================================\n\r");
+
+    KdPrintf("-----------------------------------------------------------------------\n\r");
+    KdPrintf(" NP: Pages=%lu BigPages=%lu Mapped=%lu Alloc=%lu\n\r",
+             UlPoolVector[NonPagedPool].TotalPages,
+             UlPoolVector[NonPagedPool].TotalBigPages,
+             UlPoolVector[NonPagedPool].TotalBytesMapped,
+             UlPoolVector[NonPagedPool].TotalBytesAllocated);
+    KdPrintf(" P : Pages=%lu BigPages=%lu Mapped=%lu Alloc=%lu\n\r",
+             UlPoolVector[PagedPool].TotalPages,
+             UlPoolVector[PagedPool].TotalBigPages,
+             UlPoolVector[PagedPool].TotalBytesMapped,
+             UlPoolVector[PagedPool].TotalBytesAllocated);
+    KdPrintf("=======================================================================\n\r");
 }

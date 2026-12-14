@@ -1013,7 +1013,13 @@ VeaFreeVirtualMemory(
             goto Exit;
         }
 
-        /* Unmap physical RAM pages & clear PTEs */
+        if (RtlRawStringEqual((PCHAR)Process->ImageFileName, "VeaLogon.elf") &&
+            ((EndingAddress - StartingAddress) + 1) == 0x10000)
+        {
+            DPRINT("[TRAP/64K-FREE] Base=0x%08X\n", StartingAddress);
+            __asm__ volatile("int3");
+        }
+
         MmpUnmapAndFreePageRange(StartingAddress, EndingAddress);
 
         PRegionSize = (EndingAddress - StartingAddress) + 1;
@@ -1028,11 +1034,45 @@ VeaFreeVirtualMemory(
     // =========================================================================
     if (FreeType & MEM_RELEASE)
     {
+        PMM_VAD VadToFree = NULL;
+
+        if (PRegionSize != 0)
+        {
+            EndingAddress = PAGE_ROUND_UP((ULONG_PTR)PBaseAddress + PRegionSize) - 1;
+            EndVpn = EndingAddress >> PAGE_SHIFT;
+        }
+
+        /* Pre-alokasi NewVad di luar spinlock kalau kemungkinan butuh middle split */
+        PMM_VAD SpareVad = NULL;
+        if (PRegionSize != 0)
+        {
+            SpareVad = MmpAllocateVadNode();
+        }
+
+        KsAcquireSpinLock(&Process->VadLock, &OldIrql);
+
+        Vad = MmpFindVadByVpn(Process->VadRoot.Root, StartVpn);
+        if (!Vad)
+        {
+            KsReleaseSpinLock(&Process->VadLock, OldIrql);
+            if (SpareVad) MmpFreeVadNode(SpareVad);
+            Status = STATUS_MEMORY_NOT_ALLOCATED;
+            goto Exit;
+        }
+
+        if (!Vad->u.VadFlags.PrivateMemory || Vad->u.VadFlags.NoChange)
+        {
+            KsReleaseSpinLock(&Process->VadLock, OldIrql);
+            if (SpareVad) MmpFreeVadNode(SpareVad);
+            Status = STATUS_UNABLE_TO_DELETE_SECTION;
+            goto Exit;
+        }
+
         if (PRegionSize == 0)
         {
-            /* Jika RegionSize == 0, seluruh VAD harus dihapus */
             if (StartVpn != Vad->StartingVpn)
             {
+                KsReleaseSpinLock(&Process->VadLock, OldIrql);
                 Status = STATUS_FREE_VM_NOT_AT_BASE;
                 goto Exit;
             }
@@ -1040,83 +1080,63 @@ VeaFreeVirtualMemory(
             StartingAddress = Vad->StartingVpn << PAGE_SHIFT;
             EndingAddress = (Vad->EndingVpn << PAGE_SHIFT) | (PAGE_SIZE - 1);
 
-            /* 1. Unmap seluruh fisik RAM */
-            MmpUnmapAndFreePageRange(StartingAddress, EndingAddress);
-
-            /* 2. Cabut Node VAD dari AVL Tree */
-            KsAcquireSpinLock(&Process->VadLock, &OldIrql);
             RtlDeleteElementAvl(&Process->VadRoot, (PRTL_BALANCED_NODE)Vad);
-            KsReleaseSpinLock(&Process->VadLock, OldIrql);
-
-            /* 3. Kembalikan struct VAD ke pool */
-            MmpFreeVadNode(Vad);
+            VadToFree = Vad;
         }
         else
         {
-            EndingAddress = PAGE_ROUND_UP((ULONG_PTR)PBaseAddress + PRegionSize) - 1;
-            EndVpn = EndingAddress >> PAGE_SHIFT;
-
             if (EndVpn > Vad->EndingVpn)
             {
+                KsReleaseSpinLock(&Process->VadLock, OldIrql);
+                if (SpareVad) MmpFreeVadNode(SpareVad);
                 Status = STATUS_UNABLE_TO_FREE_VM;
                 goto Exit;
             }
 
-            /* --- SKENARIO 1: FULL VAD RELEASE (CASE D) --- */
             if (StartVpn == Vad->StartingVpn && EndVpn == Vad->EndingVpn)
             {
-                MmpUnmapAndFreePageRange(StartingAddress, EndingAddress);
-
-                KsAcquireSpinLock(&Process->VadLock, &OldIrql);
                 RtlDeleteElementAvl(&Process->VadRoot, (PRTL_BALANCED_NODE)Vad);
-                KsReleaseSpinLock(&Process->VadLock, OldIrql);
-
-                MmpFreeVadNode(Vad);
+                VadToFree = Vad;
             }
-            /* --- SKENARIO 2: HEAD TRIM (CASE A: Potong Bagian Depan VAD) --- */
             else if (StartVpn == Vad->StartingVpn)
             {
-                MmpUnmapAndFreePageRange(StartingAddress, EndingAddress);
-
-                KsAcquireSpinLock(&Process->VadLock, &OldIrql);
                 Vad->StartingVpn = EndVpn + 1;
-                KsReleaseSpinLock(&Process->VadLock, OldIrql);
             }
-            /* --- SKENARIO 3: TAIL TRIM (CASE C: Potong Bagian Belakang VAD) --- */
             else if (EndVpn == Vad->EndingVpn)
             {
-                MmpUnmapAndFreePageRange(StartingAddress, EndingAddress);
-
-                KsAcquireSpinLock(&Process->VadLock, &OldIrql);
                 Vad->EndingVpn = StartVpn - 1;
-                KsReleaseSpinLock(&Process->VadLock, OldIrql);
             }
-            /* --- SKENARIO 4: MIDDLE SPLIT (CASE B: Potong Tengah & Pecah Jadi 2 VAD) --- */
             else
             {
-                NewVad = MmpAllocateVadNode();
-                if (!NewVad)
+                if (!SpareVad)
                 {
+                    KsReleaseSpinLock(&Process->VadLock, OldIrql);
                     Status = STATUS_INSUFFICIENT_RESOURCES;
                     goto Exit;
                 }
 
-                /* Setup VAD baru untuk bagian pecahan belakang */
-                NewVad->StartingVpn = EndVpn + 1;
-                NewVad->EndingVpn   = Vad->EndingVpn;
-                NewVad->u.LongFlags = Vad->u.LongFlags;
-                NewVad->u2.LongFlags2 = Vad->u2.LongFlags2;
-                NewVad->ControlArea = NULL;
+                SpareVad->StartingVpn   = EndVpn + 1;
+                SpareVad->EndingVpn     = Vad->EndingVpn;
+                SpareVad->u.LongFlags   = Vad->u.LongFlags;
+                SpareVad->u2.LongFlags2 = Vad->u2.LongFlags2;
+                SpareVad->ControlArea   = NULL;
 
-                /* Unmap RAM fisik bagian tengah */
-                MmpUnmapAndFreePageRange(StartingAddress, EndingAddress);
-
-                /* Potong bagian belakang VAD lama, lalu insert VAD baru */
-                KsAcquireSpinLock(&Process->VadLock, &OldIrql);
                 Vad->EndingVpn = StartVpn - 1;
-                RtlInsertElementAvl(&Process->VadRoot, (PRTL_BALANCED_NODE)NewVad);
-                KsReleaseSpinLock(&Process->VadLock, OldIrql);
+                RtlInsertElementAvl(&Process->VadRoot, (PRTL_BALANCED_NODE)SpareVad);
+                SpareVad = NULL; /* Sudah masuk tree */
             }
+        }
+
+        KsReleaseSpinLock(&Process->VadLock, OldIrql);
+
+        if (SpareVad) MmpFreeVadNode(SpareVad);
+
+        /* Sekarang region VA sudah resmi lepas dari VadRoot; baru unmap halaman fisiknya */
+        MmpUnmapAndFreePageRange(StartingAddress, EndingAddress);
+
+        if (VadToFree)
+        {
+            MmpFreeVadNode(VadToFree);
         }
 
         PRegionSize = (EndingAddress - StartingAddress) + 1;

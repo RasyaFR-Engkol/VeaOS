@@ -308,9 +308,10 @@ MmProbeAndLockPages(
     for (i = 0; i < PageCount; i++)
     {
         /* Cegah user-mode menyentuh ruang alamat kernel */
-        if (AccessMode != KernelMode && CurrentVa >= 0x80000000UL)
+        if (AccessMode != KernelMode && !MI_IS_USER_ADDRESS(CurrentVa))
         {
-            KsBugCheckEx(MEMORY_MANAGEMENT_ERROR, 0x1112, CurrentVa, 0, 0);
+            UlRaiseStatus(STATUS_ACCESS_VIOLATION);
+            return;
         }
 
         volatile UCHAR *TouchVa = (volatile UCHAR *)CurrentVa;

@@ -108,7 +108,9 @@ MmpInsertFreePageHead(IN ULONG Index)
 
 VOID
 VEAPI
-MmReferencePhysicalPage(ULONG PhysicalAddress)
+MmReferencePhysicalPage(
+    IN ULONG PhysicalAddress
+)
 {
     ULONG Index = PhysicalAddress / PAGE_SIZE;
     KIRQL OldIrql;
@@ -116,7 +118,18 @@ MmReferencePhysicalPage(ULONG PhysicalAddress)
     if (Index >= MmTotalPages) return;
 
     KsAcquireSpinLock(&MmPipFreeListLock, &OldIrql);
+    if (MmPipDatabase[Index].State != PIP_STATE_ACTIVE ||
+        MmPipDatabase[Index].ReferenceCount == 0)
+    {
+        ULONG State = MmPipDatabase[Index].State;
+        USHORT Ref = MmPipDatabase[Index].ReferenceCount;
+        KsReleaseSpinLock(&MmPipFreeListLock, OldIrql);
+        KsBugCheckEx(MEMORY_MANAGEMENT_ERROR, 17, PhysicalAddress, State, Ref);
+        return;
+    }
+
     MmPipDatabase[Index].ReferenceCount++;
+    MmPipDatabase[Index].ShareCount++;
     KsReleaseSpinLock(&MmPipFreeListLock, OldIrql);
 }
 
@@ -549,7 +562,6 @@ MmZeroPageThreadRoutine(PVOID Context)
             // Free list kosong, tidur dulu (nanti dibangunin kalau ada memori di-free)
             KsReleaseSpinLock(&MmPipFreeListLock, OldIrql);
 
-            DPRINT("ZeroPageThread: Sleeping...\n");
             KsWaitForSingleObject(&MmFreePageEvent);
             continue;
         }

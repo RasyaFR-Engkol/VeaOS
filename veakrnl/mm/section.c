@@ -469,25 +469,6 @@ MmpDeleteSection(IN PVOID ObjectBody)
     Segment = Section->Segment;
     if (!Segment) return;
 
-    // B. Jika ini SEC_IMAGE, bebaskan metadata ELF dengan CONTAINING_RECORD
-    if (Section->Flags.Image && Segment->u2.ImageInformation)
-    {
-        PMM_IMAGE_SECTION_OBJECT ImageSecObj = CONTAINING_RECORD(
-            Segment->u2.ImageInformation, 
-            MM_IMAGE_SECTION_OBJECT, 
-            ImageInformation
-        );
-
-        if (ImageSecObj)
-        {
-            if (ImageSecObj->Segments)
-            {
-                UlFreePool(ImageSecObj->Segments);
-            }
-            UlFreePool(ImageSecObj);
-        }
-    }
-
     // C. Cleanup Hierarchy: Turunkan RefCount dan serahkan ke MiCheckControlArea
     ControlArea = Segment->ControlArea;
     if (ControlArea)
@@ -503,6 +484,23 @@ MmpDeleteSection(IN PVOID ObjectBody)
     }
     else
     {
+        if (Section->Flags.Image && Segment->u2.ImageInformation)
+        {
+            PMM_IMAGE_SECTION_OBJECT ImageSecObj = CONTAINING_RECORD(
+                Segment->u2.ImageInformation,
+                MM_IMAGE_SECTION_OBJECT,
+                ImageInformation
+            );
+
+            Segment->u2.ImageInformation = NULL;
+            if (ImageSecObj->Segments)
+            {
+                UlFreePool(ImageSecObj->Segments);
+                ImageSecObj->Segments = NULL;
+            }
+            UlFreePool(ImageSecObj);
+        }
+
         UlFreePool(Segment);
     }
 }
@@ -544,10 +542,9 @@ MmpCloseSection(
                 }
 
                 // Kalo udah ga ada user reference & section reference, tandai siap di-purge
-                if (ControlArea->NumberOfUserReferences == 0 && 
-                    ControlArea->NumberOfSectionReferences == 0)
+                if (ControlArea->NumberOfUserReferences > 0)
                 {
-                    ControlArea->u.Flags.BeingDeleted = 1;
+                    ControlArea->NumberOfUserReferences--;
                 }
             }
         }
@@ -726,9 +723,11 @@ MiCheckControlArea(
      * 3. Tidak ada referensi dari sistem PFN (NumberOfPfnReferences == 0, opsional tergantung desain PFN lu)
      */
     if (ControlArea->NumberOfSectionReferences == 0 &&
-        ControlArea->NumberOfUserReferences == 0)
+        ControlArea->NumberOfUserReferences == 0 &&
+        ControlArea->NumberOfMappedViews == 0 &&
+        !ControlArea->u.Flags.BeingDeleted)
     {
-        /* Tandai sedang dihapus agar thread lain tidak mencoba me-reference */
+        /* Tandai sedang dihapus agar thread lain tidak ikut menghapus */
         ControlArea->u.Flags.BeingDeleted = 1;
         DeleteSection = TRUE;
     }
@@ -767,6 +766,23 @@ MiCheckControlArea(
         /* 2. Bersihkan Segment */
         if (Segment)
         {
+            if (ControlArea->u.Flags.Image && Segment->u2.ImageInformation)
+            {
+                PMM_IMAGE_SECTION_OBJECT ImageSecObj = CONTAINING_RECORD(
+                    Segment->u2.ImageInformation,
+                    MM_IMAGE_SECTION_OBJECT,
+                    ImageInformation
+                );
+
+                Segment->u2.ImageInformation = NULL;
+                if (ImageSecObj->Segments)
+                {
+                    UlFreePool(ImageSecObj->Segments);
+                    ImageSecObj->Segments = NULL;
+                }
+                UlFreePool(ImageSecObj);
+            }
+            
             if (!ControlArea->FilePointer &&
                 !ControlArea->u.Flags.Image &&
                 !ControlArea->u.Flags.PhysicalMemory)
@@ -1856,9 +1872,6 @@ MmMapViewOfSection(
         goto Exit;
     }
 
-    DPRINT("[MM] DATA_SECTION Path: ViewSize=%u, ViewOffset=%I64u, RequestedBase=%p\n",
-           *ViewSize, ViewOffset, *BaseAddress);
-
     /* Delegasikan alokasi VAD dan mapping data segment */
     Status = MmMapViewOfSegment(
         Process,
@@ -1869,12 +1882,7 @@ MmMapViewOfSection(
         ViewOffset
     );
 
-    if (VEA_SUCCESS(Status))
-    {
-        DPRINT("[MM] Data Section 0x%p Mapped into Process '%s' at VA 0x%08X (Size: %u bytes)\n",
-               Section, Process->ImageFileName, *BaseAddress, *ViewSize);
-    }
-    else
+    if (!VEA_SUCCESS(Status))
     {
         DPRINT("[MM] ERROR: MmMapViewOfSegment FAILED for DATA_SECTION with Status=0x%08X\n", Status);
     }
@@ -2012,21 +2020,15 @@ MmUnmapViewOfSection(
             {
                 ShouldFreeFrame = TRUE;
             }
-            else if (ControlArea->u.Flags.Image)
+            else if (ControlArea->u.Flags.PhysicalMemory)
             {
-                if (Pte->Hard.Write)
-                {
-                    ShouldFreeFrame = TRUE;
-                }
+                ShouldFreeFrame = FALSE;
             }
-            else if (!ControlArea->FilePointer &&
-                     !ControlArea->u.Flags.PhysicalMemory)
+            else if (!ControlArea->FilePointer)
             {
                 ShouldDereferenceFrame = TRUE;
             }
-            else if ((VadProtection == MM_WRITECOPY ||
-                      VadProtection == MM_EXECUTE_WRITECOPY) &&
-                     Pte->Hard.Write)
+            else
             {
                 ShouldFreeFrame = TRUE;
             }
