@@ -1183,51 +1183,14 @@ VEASTATUS
 VEAPI
 VeaInitializeKey(IN ULONG Flags)
 {
-    VEASTATUS Status;
-
     if (Flags == VK_INIT_BOOT_SM)
     {
-        //
-        // 1. Mount SAM hive jika belum ter-load
-        //
-        if (VkSamHive == NULL)
-        {
-            Status = VkpLoadAndMountHiveFromFile(
-                VK_SAM_HIVE_PATH,
-                VK_SAM_MOUNT_PATH,
-                &VkSamHive
-            );
-            if (!VEA_SUCCESS(Status))
-            {
-                DPRINT("[Vk] VeaInitializeKey: SAM load returned 0x%X (Hive=%p)\n",
-                     Status, VkSamHive);
-                return Status;
-            }
-        }
-
-        //
-        // 2. Mount SOFTWARE hive jika belum ter-load
-        //
-        if (VkSoftwareHive == NULL)
-        {
-            Status = VkpLoadAndMountHiveFromFile(
-                VK_SOFTWARE_HIVE_PATH,
-                VK_SOFTWARE_MOUNT_PATH,
-                &VkSoftwareHive
-            );
-            if (!VEA_SUCCESS(Status))
-            {
-                DPRINT("[Vk] VeaInitializeKey: SOFTWARE load returned 0x%X (Hive=%p)\n",
-                     Status, VkSoftwareHive);
-                return Status;
-            }
-        }
-
-        return STATUS_SUCCESS;
+        return VkpLoadHivesFromHiveList();
     }
 
     if (Flags >= VK_INIT_BOOT_ACCEPTED)
     {
+        // TODO:
         // Placeholder kalau nanti mau bikin backup LastKnownGood
         return STATUS_SUCCESS;
     }
@@ -1265,6 +1228,89 @@ VeaFlushKey(
     Status = VkpFlushHive(KeyObject->HiveBase);
 
     ObDereferenceObject(KeyObject);
+    return Status;
+}
+
+VEASTATUS
+VEAPI
+VeaLoadKey(
+    IN POBJECT_ATTRIBUTES TargetKey,
+    IN POBJECT_ATTRIBUTES SourceFile
+)
+{
+    KPROCESSOR_MODE PreviousMode = KeGetPreviousMode();
+    CHAR MountPath[256];
+    CHAR FilePath[260];
+    PVK_HIVE LoadedHive = NULL;
+    VEASTATUS Status;
+
+    /* 1. Wajib memegang SeRestorePrivilege (seperti NT asli) */
+    if (PreviousMode == UserMode &&
+        !SfSinglePrivilegeCheck(SfRestorePrivilege, PreviousMode))
+    {
+        return STATUS_PRIVILEGE_NOT_HELD;
+    }
+
+    /* 2. Capture & validasi TargetKey (contoh: "/REGISTRY/USER/S-1-5-21-...-1000") */
+    Status = VkpCaptureObjectPath(TargetKey, PreviousMode, MountPath, sizeof(MountPath));
+    if (!VEA_SUCCESS(Status))
+    {
+        return Status;
+    }
+    VkpNormalizeRegistryPathSlashes(MountPath);
+
+    /* 3. Capture & validasi SourceFile (contoh: "D1P1:/User/Rasya/NTUSER.VKEY") */
+    Status = VkpCaptureObjectPath(SourceFile, PreviousMode, FilePath, sizeof(FilePath));
+    if (!VEA_SUCCESS(Status))
+    {
+        return Status;
+    }
+
+    /* 4. Load hive dari file & mount ke Object Manager */
+    Status = VkpLoadAndMountHiveFromFile(FilePath, MountPath, &LoadedHive);
+    if (!VEA_SUCCESS(Status))
+    {
+        DPRINT("[Vk] VeaLoadKey failed ('%s' -> '%s'): 0x%08X\n",
+               FilePath, MountPath, Status);
+        return Status;
+    }
+
+    DPRINT("[Vk] VeaLoadKey mounted '%s' -> '%s'\n", FilePath, MountPath);
+    return STATUS_SUCCESS;
+}
+
+VEASTATUS
+VEAPI
+VeaUnloadKey(
+    IN POBJECT_ATTRIBUTES TargetKey
+)
+{
+    KPROCESSOR_MODE PreviousMode = KeGetPreviousMode();
+    CHAR MountPath[256];
+    VEASTATUS Status;
+
+    /* 1. Wajib memegang SeRestorePrivilege */
+    if (PreviousMode == UserMode &&
+        !SfSinglePrivilegeCheck(SfRestorePrivilege, PreviousMode))
+    {
+        return STATUS_PRIVILEGE_NOT_HELD;
+    }
+
+    /* 2. Capture path mount point yang mau dilepas */
+    Status = VkpCaptureObjectPath(TargetKey, PreviousMode, MountPath, sizeof(MountPath));
+    if (!VEA_SUCCESS(Status))
+    {
+        return Status;
+    }
+    VkpNormalizeRegistryPathSlashes(MountPath);
+
+    /* 3. Flush & unmount hive */
+    Status = VkpUnloadHive(MountPath);
+    if (!VEA_SUCCESS(Status))
+    {
+        DPRINT("[Vk] VeaUnloadKey failed for '%s': 0x%08X\n", MountPath, Status);
+    }
+
     return Status;
 }
 

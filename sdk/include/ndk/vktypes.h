@@ -163,6 +163,7 @@ typedef struct _VK_HIVE {
     BOOLEAN             IsReadOnly;                         // Flag status Hive Read-Only
     BOOLEAN             IsDirty;                            // Flag penanda apakah ada data yang belum di-save ke disk
     ANSI_STRING         HiveFilePath;                       // Disk Path tempat Hive disimpan
+    ANSI_STRING         MountPath;
     VK_STABLE_BIN       StableBins[MAX_STABLE_BINS];
     ULONG               StableBinCount;
     PVOID               VolatileBins[MAX_VOLATILE_BINS];    // Volatile Bins
@@ -252,5 +253,9 @@ extern PVK_HIVE VkSoftwareHive;
 
 #define VK_INIT_BOOT_SM         0x0000
 #define VK_INIT_BOOT_ACCEPTED   0x0100
+
+#define VK_HIVELIST_PATH_CCS    "/REGISTRY/MACHINE/SYSTEM/CurrentControlSet/Control/HiveList"
+#define VK_HIVELIST_PATH_CS001  "/REGISTRY/MACHINE/SYSTEM/ControlSet001/Control/HiveList"
+#define VK_SYSTEM_ROOT_PREFIX   "/SystemRoot/"
 
 /* EOF */

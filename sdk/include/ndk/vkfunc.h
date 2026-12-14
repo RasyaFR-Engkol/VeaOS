@@ -321,4 +321,40 @@ VeaCreateKey(
     OUT PULONG Disposition OPTIONAL
 );
 
+VEASTATUS
+VEAPI
+VkpLoadHivesFromHiveList(VOID);
+
+VEASTATUS
+VEAPI
+VkpUnloadHive(
+    IN PCHAR MountPath
+);
+
+VEASTATUS
+VEAPI
+VkpCaptureObjectPath(
+    IN  POBJECT_ATTRIBUTES ObjectAttributes,
+    IN  KPROCESSOR_MODE    PreviousMode,
+    OUT PCHAR              OutPathBuffer,
+    IN  ULONG              OutBufferSize
+);
+
+FORCEINLINE
+VOID
+VkpNormalizeRegistryPathSlashes(
+    IN OUT PCHAR Path
+)
+{
+    if (!Path) return;
+
+    for (PCHAR p = Path; *p != '\0'; p++)
+    {
+        if (*p == '\\')
+        {
+            *p = '/';
+        }
+    }
+}
+
 /* EOF */

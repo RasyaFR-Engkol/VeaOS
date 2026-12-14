@@ -178,6 +178,8 @@ VkpMountSystemHive(VOID)
     SystemKeyObject->KeyNode   = RootNode;
     SystemKeyObject->KeyOffset = (ULONG)((PUCHAR)RootNode - (PUCHAR)VkSystemHive->BaseAddress);
     RtlInitAnsiString(&SystemKeyObject->FullKeyPath, "/REGISTRY/MACHINE/SYSTEM");
+    
+    RtlInitAnsiString(&VkSystemHive->MountPath, "/REGISTRY/MACHINE/SYSTEM");
 
     // Insert ke Object Tree dengan 6 parameter
     Status = ObInsertObject(
@@ -327,6 +329,18 @@ VkInitSystem1(IN PBLOCK_BOOT_2 BlockBoot)
 
     RtlZeroMemory(&DirectoryAttributes, sizeof(OBJECT_ATTRIBUTES));
     RtlInitAnsiString(&DirectoryName, "/REGISTRY/MACHINE");
+    DirectoryAttributes.ObjectName = &DirectoryName;
+    DirectoryAttributes.Attributes |= OBJ_PERMANENT;
+    Status = VeaCreateDirectoryNamespace(DirHandle, 0x10000, &DirectoryAttributes);
+    if(!VEA_SUCCESS(Status))
+    {
+        return FALSE;
+    }
+
+    VeaClose(DirHandle);
+
+    RtlZeroMemory(&DirectoryAttributes, sizeof(OBJECT_ATTRIBUTES));
+    RtlInitAnsiString(&DirectoryName, "/REGISTRY/USER");
     DirectoryAttributes.ObjectName = &DirectoryName;
     DirectoryAttributes.Attributes |= OBJ_PERMANENT;
     Status = VeaCreateDirectoryNamespace(DirHandle, 0x10000, &DirectoryAttributes);

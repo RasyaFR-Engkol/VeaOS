@@ -15,9 +15,65 @@
 * REVISION   : Creating file vkinit.c
 * --------------------------------------------------------------------- */
 
+/* VARIABLE ***************************************************************/
+
 PVK_HIVE VkSystemHive = NULL;
 PVK_HIVE VkSamHive    = NULL;
 PVK_HIVE VkSoftwareHive = NULL;
+
+/* PRIVATE ****************************************************************/
+
+static VOID
+VkpExpandSystemRootPath(
+    IN  PCSTR SourcePath,
+    OUT PCHAR DestBuffer,
+    IN  ULONG DestBufferSize
+)
+{
+    static const CHAR Token[] = "%SYSTEMROOT%";
+    const ULONG TokenLen = sizeof(Token) - 1;
+    ULONG outIdx = 0;
+
+    if (!SourcePath || !DestBuffer || DestBufferSize == 0)
+    {
+        return;
+    }
+
+    for (ULONG i = 0; SourcePath[i] != '\0' && outIdx < DestBufferSize - 1; )
+    {
+        /* Cek kecocokan case-insensitive untuk "%SYSTEMROOT%" */
+        BOOLEAN Match = TRUE;
+        for (ULONG k = 0; k < TokenLen; k++)
+        {
+            CHAR c1 = SourcePath[i + k];
+            CHAR c2 = Token[k];
+            if (c1 >= 'a' && c1 <= 'z') c1 -= ('a' - 'A');
+            if (c1 != c2)
+            {
+                Match = FALSE;
+                break;
+            }
+        }
+
+        if (Match)
+        {
+            PCSTR Prefix = VK_SYSTEM_ROOT_PREFIX;
+            for (ULONG p = 0; Prefix[p] != '\0' && outIdx < DestBufferSize - 1; p++)
+            {
+                DestBuffer[outIdx++] = Prefix[p];
+            }
+            i += TokenLen;
+        }
+        else
+        {
+            DestBuffer[outIdx++] = SourcePath[i++];
+        }
+    }
+
+    DestBuffer[outIdx] = '\0';
+}
+
+/* PUBLIC *****************************************************************/
 
 VOID
 VEAPI
@@ -284,6 +340,22 @@ VkpMountHive(
     if (!Hive || !Hive->BaseBlock || !MountPath)
     {
         return FALSE;
+    }
+
+    if (Hive->MountPath.Buffer == NULL)
+    {
+        ULONG MountLen = (ULONG)RtlRawStringLength(MountPath);
+        PCHAR MountCopy = (PCHAR)UlAllocatePoolWithTag(NonPagedPool, MountLen + 1, 'VkMt');
+        if (!MountCopy)
+        {
+            return FALSE;
+        }
+        RtlCopyMemory(MountCopy, MountPath, MountLen);
+        MountCopy[MountLen] = '\0';
+
+        Hive->MountPath.Buffer        = MountCopy;
+        Hive->MountPath.Length        = (USHORT)MountLen;
+        Hive->MountPath.MaximumLength = (USHORT)(MountLen + 1);
     }
 
     PKEY_DIRECTORY_NODE RootNode = (PKEY_DIRECTORY_NODE)(
@@ -603,6 +675,349 @@ VkpFlushHive(
     RtlZeroMemory(Hive->DirtyVector, Hive->DirtyVectorSize * sizeof(ULONG));
     Hive->IsDirty = FALSE;
     
+    return STATUS_SUCCESS;
+}
+
+VEASTATUS
+VEAPI
+VkpLoadHivesFromHiveList(VOID)
+{
+    HANDLE hHiveList = NULL;
+    PVK_KEY_OBJECT HiveListKeyObj = NULL;
+    OBJECT_ATTRIBUTES ObjAttr;
+    ANSI_STRING KeyPathStr;
+    VEASTATUS Status;
+
+    RtlInitAnsiString(&KeyPathStr, VK_HIVELIST_PATH_CCS);
+    InitializeObjectAttributes(&ObjAttr, &KeyPathStr, OBJ_CASE_INSENSITIVE, NULL, NULL);
+
+    Status = VeaOpenVeaKey(&hHiveList, KEY_READ_ACCESS, &ObjAttr);
+    if (!VEA_SUCCESS(Status))
+    {
+        RtlInitAnsiString(&KeyPathStr, VK_HIVELIST_PATH_CS001);
+        InitializeObjectAttributes(&ObjAttr, &KeyPathStr, 0, NULL, NULL);
+
+        Status = VeaOpenVeaKey(&hHiveList, KEY_READ_ACCESS, &ObjAttr);
+        if (!VEA_SUCCESS(Status))
+        {
+            KdPrintf("[Vk] ERROR: Failed to open Hive List (0x%08X)\n", Status);
+            return Status;
+        }
+    }
+
+    /* Reference objek langsung sebagai KernelMode agar tidak kena cek PreviousMode == UserMode */
+    Status = ObReferenceObjectByHandle(
+        hHiveList,
+        KEY_QUERY_VALUE,
+        VkKeyObjectType,
+        KernelMode,
+        (PVOID*)&HiveListKeyObj
+    );
+    if (!VEA_SUCCESS(Status))
+    {
+        ObCloseHandle(hHiveList, KernelMode);
+        return Status;
+    }
+
+    for (ULONG Index = 0; ; Index++)
+    {
+        CHAR MountPath[256];
+        CHAR RawFilePath[260];
+        CHAR ExpandedFilePath[260];
+        ULONG NameLen = 0;
+        ULONG DataLen = 0;
+        ULONG ValueType = 0;
+        PVK_HIVE LoadedHive = NULL;
+
+        RtlZeroMemory(MountPath, sizeof(MountPath));
+        RtlZeroMemory(RawFilePath, sizeof(RawFilePath));
+        RtlZeroMemory(ExpandedFilePath, sizeof(ExpandedFilePath));
+
+        /* Panggil engine internal VkpEnumerateValueKey langsung */
+        Status = VkpEnumerateValueKey(
+            HiveListKeyObj,
+            Index,
+            MountPath,
+            sizeof(MountPath),
+            &NameLen,
+            &ValueType,
+            RawFilePath,
+            sizeof(RawFilePath) - 1,
+            &DataLen
+        );
+
+        if (Status == STATUS_NO_MORE_ENTRIES)
+        {
+            Status = STATUS_SUCCESS;
+            break;
+        }
+
+        if (!VEA_SUCCESS(Status))
+        {
+            KdPrintf("[Vk] WARNING: VkpEnumerateValueKey idx %u failed: 0x%08X\n", Index, Status);
+            break;
+        }
+
+        if (DataLen == 0 || RawFilePath[0] == '\0')
+        {
+            continue;
+        }
+
+        VkpNormalizeRegistryPathSlashes(MountPath);
+        VkpExpandSystemRootPath(RawFilePath, ExpandedFilePath, sizeof(ExpandedFilePath));
+
+        DPRINT("[Vk] HiveList[%u]: Mounting '%s' -> '%s'\n", Index, ExpandedFilePath, MountPath);
+
+        Status = VkpLoadAndMountHiveFromFile(
+            ExpandedFilePath,
+            MountPath,
+            &LoadedHive
+        );
+
+        if (!VEA_SUCCESS(Status))
+        {
+            KdPrintf("[Vk] WARNING: Failed mount '%s' to '%s' (0x%08X)\n",
+                     ExpandedFilePath, MountPath, Status);
+            continue;
+        }
+
+        if (RtlRawStringCompare(MountPath, "/REGISTRY/MACHINE/SAM") == 0)
+        {
+            VkSamHive = LoadedHive;
+        }
+        else if (RtlRawStringCompare(MountPath, "/REGISTRY/MACHINE/SOFTWARE") == 0)
+        {
+            VkSoftwareHive = LoadedHive;
+        }
+    }
+
+    ObDereferenceObject(HiveListKeyObj);
+    ObCloseHandle(hHiveList, KernelMode);
+    return STATUS_SUCCESS;
+}
+
+VEASTATUS
+VEAPI
+VkpUnloadHive(
+    IN PCHAR MountPath
+)
+{
+    HANDLE hRootKey = NULL;
+    PVK_KEY_OBJECT KeyObject = NULL;
+    PVK_HIVE Hive = NULL;
+    OBJECT_ATTRIBUTES ObjAttr;
+    ANSI_STRING KeyPathStr;
+    VEASTATUS Status;
+
+    if (!MountPath || MountPath[0] == '\0')
+    {
+        return STATUS_INVALID_PARAMETER;
+    }
+
+    /* Proteksi: larang unload hive inti sistem */
+    if (RtlRawStringCompare(MountPath, "/REGISTRY/MACHINE/SYSTEM") == 0 ||
+        RtlRawStringCompare(MountPath, "/REGISTRY/MACHINE/SAM") == 0 ||
+        RtlRawStringCompare(MountPath, "/REGISTRY/MACHINE/SOFTWARE") == 0 ||
+        RtlRawStringCompare(MountPath, "/REGISTRY/USER/.DEFAULT") == 0)
+    {
+        return STATUS_ACCESS_DENIED;
+    }
+
+    RtlInitAnsiString(&KeyPathStr, MountPath);
+    InitializeObjectAttributes(&ObjAttr, &KeyPathStr, 0, NULL, NULL);
+
+    Status = VeaOpenVeaKey(&hRootKey, KEY_ALL_ACCESS, &ObjAttr);
+    if (!VEA_SUCCESS(Status))
+    {
+        return Status;
+    }
+
+    Status = ObReferenceObjectByHandle(
+        hRootKey,
+        KEY_ALL_ACCESS,
+        VkKeyObjectType,
+        KernelMode,
+        (PVOID*)&KeyObject
+    );
+    if (!VEA_SUCCESS(Status))
+    {
+        ObCloseHandle(hRootKey, KernelMode);
+        return Status;
+    }
+
+    Hive = KeyObject->HiveBase;
+    if (!Hive || !Hive->BaseBlock)
+    {
+        ObDereferenceObject(KeyObject);
+        ObCloseHandle(hRootKey, KernelMode);
+        return STATUS_INVALID_PARAMETER;
+    }
+
+    /* Pastikan yang di-unload benar-benar Root Key dari hive tersebut, bukan subkey di tengah */
+    PKEY_DIRECTORY_NODE HiveRootNode = (PKEY_DIRECTORY_NODE)(
+        (PUCHAR)Hive->BaseBlock + sizeof(KEY_BASE_BLOCK)
+    );
+    if (KeyObject->KeyNode != HiveRootNode)
+    {
+        ObDereferenceObject(KeyObject);
+        ObCloseHandle(hRootKey, KernelMode);
+        return STATUS_INVALID_PARAMETER;
+    }
+
+    /* 1. Flush semua dirty block ke file .VKEY sebelum dilepas */
+    Status = VkpFlushHive(Hive);
+    if (!VEA_SUCCESS(Status))
+    {
+        KdPrintf("[Vk] WARNING: VkpFlushHive failed during unload of '%s' (0x%08X)\n",
+                 MountPath, Status);
+    }
+
+    /* 2. Cabut status OBJ_PERMANENT agar Object Manager menghapusnya saat refcount == 0 */
+    ObMakeTemporaryObject(KeyObject);
+
+    ObDereferenceObject(KeyObject);
+    ObCloseHandle(hRootKey, KernelMode);
+
+    /* 3. Bebaskan seluruh alokasi memori milik PVK_HIVE */
+    for (ULONG i = 0; i < Hive->StableBinCount; i++)
+    {
+        if (Hive->StableBins[i].BinBase != NULL)
+        {
+            UlFreePoolWithTag(Hive->StableBins[i].BinBase, 'VkHv');
+            Hive->StableBins[i].BinBase = NULL;
+        }
+    }
+
+    for (ULONG i = 0; i < Hive->VolatileBinCount; i++)
+    {
+        if (Hive->VolatileBins[i] != NULL)
+        {
+            UlFreePoolWithTag(Hive->VolatileBins[i], 'VkHv');
+            Hive->VolatileBins[i] = NULL;
+        }
+    }
+
+    if (Hive->DirtyVector != NULL)
+    {
+        UlFreePoolWithTag(Hive->DirtyVector, 'VkDv');
+    }
+    if (Hive->HiveFilePath.Buffer != NULL)
+    {
+        UlFreePoolWithTag(Hive->HiveFilePath.Buffer, 'VkHv');
+    }
+    if (Hive->MountPath.Buffer != NULL)
+    {
+        UlFreePoolWithTag(Hive->MountPath.Buffer, 'VkMt');
+    }
+
+    UlFreePoolWithTag(Hive, 'VkHv');
+    return STATUS_SUCCESS;
+}
+
+VEASTATUS
+VEAPI
+VkpCaptureObjectPath(
+    IN  POBJECT_ATTRIBUTES ObjectAttributes,
+    IN  KPROCESSOR_MODE    PreviousMode,
+    OUT PCHAR              OutPathBuffer,
+    IN  ULONG              OutBufferSize
+)
+{
+    OBJECT_ATTRIBUTES LocalAttr;
+    ANSI_STRING LocalName;
+    CHAR NameBuf[256];
+    CHAR ParentBuf[256];
+    VEASTATUS Status;
+
+    if (!ObjectAttributes || !OutPathBuffer || OutBufferSize == 0)
+    {
+        return STATUS_INVALID_PARAMETER;
+    }
+
+    RtlZeroMemory(OutPathBuffer, OutBufferSize);
+    RtlZeroMemory(NameBuf, sizeof(NameBuf));
+    RtlZeroMemory(ParentBuf, sizeof(ParentBuf));
+
+    if (PreviousMode == UserMode)
+    {
+        if ((ULONG_PTR)ObjectAttributes >= (ULONG_PTR)MM_HIGHEST_USER_ADDRESS)
+        {
+            return STATUS_ACCESS_VIOLATION;
+        }
+
+        _VEA_TRY
+        {
+            RtlCopyMemory(&LocalAttr, ObjectAttributes, sizeof(OBJECT_ATTRIBUTES));
+            if (!LocalAttr.ObjectName ||
+                (ULONG_PTR)LocalAttr.ObjectName >= (ULONG_PTR)MM_HIGHEST_USER_ADDRESS)
+            {
+                return STATUS_ACCESS_VIOLATION;
+            }
+
+            RtlCopyMemory(&LocalName, LocalAttr.ObjectName, sizeof(ANSI_STRING));
+            if (!LocalName.Buffer || LocalName.Length == 0 ||
+                LocalName.Length >= sizeof(NameBuf) ||
+                (ULONG_PTR)LocalName.Buffer >= (ULONG_PTR)MM_HIGHEST_USER_ADDRESS)
+            {
+                return STATUS_INVALID_PARAMETER;
+            }
+
+            RtlCopyMemory(NameBuf, LocalName.Buffer, LocalName.Length);
+            NameBuf[LocalName.Length] = '\0';
+        }
+        _VEA_EXCEPT(VEA_EXCEPTION_EXECUTE_HANDLER)
+        {
+            return STATUS_ACCESS_VIOLATION;
+        }
+        _VEA_END;
+    }
+    else
+    {
+        RtlCopyMemory(&LocalAttr, ObjectAttributes, sizeof(OBJECT_ATTRIBUTES));
+        if (!LocalAttr.ObjectName || !LocalAttr.ObjectName->Buffer ||
+            LocalAttr.ObjectName->Length == 0 ||
+            LocalAttr.ObjectName->Length >= sizeof(NameBuf))
+        {
+            return STATUS_INVALID_PARAMETER;
+        }
+
+        RtlCopyMemory(NameBuf, LocalAttr.ObjectName->Buffer, LocalAttr.ObjectName->Length);
+        NameBuf[LocalAttr.ObjectName->Length] = '\0';
+    }
+
+    /* Jika ada RootDirectory (misal HKEY_USERS), gabungkan path parent + '/' + NameBuf */
+    if (LocalAttr.RootDirectory != NULL)
+    {
+        PVK_KEY_OBJECT ParentKeyObj = NULL;
+        Status = ObReferenceObjectByHandle(
+            LocalAttr.RootDirectory,
+            KEY_CREATE_SUB_KEY,
+            VkKeyObjectType,
+            PreviousMode,
+            (PVOID*)&ParentKeyObj
+        );
+
+        if (VEA_SUCCESS(Status))
+        {
+            Status = VkpInitializeKeyObjectPath(ParentKeyObj);
+            if (VEA_SUCCESS(Status))
+            {
+                RtlStringCbPrintfA(
+                    OutPathBuffer,
+                    OutBufferSize,
+                    "%s/%s",
+                    ParentKeyObj->FullKeyPath.Buffer,
+                    NameBuf
+                );
+            }
+            ObDereferenceObject(ParentKeyObj);
+            return Status;
+        }
+        /* Jika RootDirectory adalah Object Directory (/REGISTRY/USER), ambil path-nya lewat ObQueryNameString */
+        /* Fallback jika caller sudah mengirim full path */
+    }
+
+    RtlStringCbPrintfA(OutPathBuffer, OutBufferSize, "%s", NameBuf);
     return STATUS_SUCCESS;
 }
 

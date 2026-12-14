@@ -41,22 +41,19 @@ VkpInitializeKeyObjectPath(
     ULONG PathLength = 0;
     ULONG Position;
 
-    if (KeyObject->HiveBase == VkSamHive)
+    if (!KeyObject || !KeyObject->HiveBase || !KeyObject->KeyNode)
     {
-        RegistryPrefix = "/REGISTRY/MACHINE/SAM";
+        return STATUS_INVALID_PARAMETER;
     }
-    else if (KeyObject->HiveBase == VkSoftwareHive)
+
+    if (KeyObject->HiveBase->MountPath.Buffer != NULL &&
+        KeyObject->HiveBase->MountPath.Length > 0)
     {
-        RegistryPrefix = "/REGISTRY/MACHINE/SOFTWARE";
+        RegistryPrefix = KeyObject->HiveBase->MountPath.Buffer;
     }
     else
     {
         RegistryPrefix = "/REGISTRY/MACHINE/SYSTEM";
-    }
-
-    if (!KeyObject || !KeyObject->HiveBase || !KeyObject->KeyNode)
-    {
-        return STATUS_INVALID_PARAMETER;
     }
 
     RootNode = (PKEY_DIRECTORY_NODE)(
