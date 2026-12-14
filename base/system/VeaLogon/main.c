@@ -8,9 +8,10 @@
  ----- Effective since 11-2026 til FOREVER ------------------------------- */
 
 #include "../VeaLogonScr/logon.h"
-#include "veamm.h"
+#include "vz_wrappers.h"
 #include <psdk/kernelapi.h>
 #include <psdk/securapi.h>
+#include <psdk/veamm.h>
 
 /* Revision History ------------------------------------------------------
  * DATE       : 29-11-2026
@@ -21,14 +22,13 @@
 #define WM_LOGON_SHELL_EXITED   (WM_APP + 1)
 #define DEFAULT_SHELL_PATH      "D1P1:/VeaOS/explorer.elf"
 #define LOGONSCR_PATH           "D1P1:/VeaOS/SystemReserved/VeaLogonScr.elf"
-
 #define SERVICES_PATH           "D1P1:/VeaOS/services.elf"
 #define SERVICES_READY_EVENT    "/BaseNamedObjects/ServicesReady"
+#define VEALOGON_NOTIFY_CLASS   "VeaLogonNotifyClass"
 
 static HDESK   ghDeskDefault       = NULL;
 static HDESK   ghDeskWinlogon      = NULL;
 static HWND    ghNotifyWnd         = NULL; /* Window hidden penerima WM_SAS & IPC UI */
-static HWND    ghUiScrWnd          = NULL; /* Handle window utama VeaLogonScr.elf */
 static HANDLE  ghLsaHandle         = NULL;
 static ULONG   gAuthPackageId      = 0;
 static HANDLE  ghShellProcess      = NULL;
@@ -36,39 +36,13 @@ static HANDLE  ghUserToken         = NULL;
 static BOOLEAN gbIntentionalLogoff = FALSE;
 static BOOLEAN gbSessionLocked     = FALSE;
 static CHAR    gszActiveUser[64]   = { 0 };
+static BOOLEAN gbStartupSoundPlayed = FALSE;
 
 /* Forward declarations dari kode lamamu */
 static BOOLEAN LogonLaunchUserShell(IN PCHAR ImagePath, IN HANDLE UserToken);
 static VOID    LogonPerformShutdown(VOID);
 
 #define DEFAULT_SYSTEM_DIR  "D1P1:/VeaOS/"
-
-static
-BOOLEAN
-LogonHasPathPrefix(
-    IN PCSTR Path
-)
-{
-    if (Path == NULL || Path[0] == '\0')
-    {
-        return FALSE;
-    }
-
-    if (Path[0] == '/')
-    {
-        return TRUE;
-    }
-
-    for (ULONG i = 0; Path[i] != '\0'; i++)
-    {
-        if (Path[i] == ':')
-        {
-            return TRUE;
-        }
-    }
-
-    return FALSE;
-}
 
 static
 VOID
@@ -208,8 +182,7 @@ WaitForLsass(
 static
 VOID
 LogonEnsureUiProcessRunning(
-    IN ULONG InitialModeMsg,
-    IN WPARAM wParam
+    IN LGN_UI_MODE Mode
 )
 {
     if (ghDeskWinlogon != NULL)
@@ -217,30 +190,42 @@ LogonEnsureUiProcessRunning(
         SwitchDesktop(ghDeskWinlogon);
     }
 
-    ghUiScrWnd = FindWindowA("VeaLogonWindowClass", NULL);
-    if (ghUiScrWnd == NULL)
+    STARTUPINFOA si;
+    PROCESS_INFORMATION pi;
+    CHAR CmdLine[128];
+
+    RtlZeroMemory(CmdLine, sizeof(CmdLine));
+
+    if (Mode == LgnUiModeSas)
     {
-        STARTUPINFOA si;
-        PROCESS_INFORMATION pi;
-
-        RtlZeroMemory(&si, sizeof(si));
-        si.cb        = sizeof(si);
-        si.lpDesktop = "Winlogon"; /* UI terkunci ketat di desktop Winlogon */
-
-        RtlZeroMemory(&pi, sizeof(pi));
-        if (CreateProcessA(LOGONSCR_PATH, NULL, NULL, NULL, FALSE, 0, NULL, NULL, &si, &pi))
-        {
-            VeaClose(pi.hThread);
-            VeaClose(pi.hProcess);
-        }
-        return;
+        RtlCopyRawStringN(CmdLine, "VeaLogonScr.elf /sas", sizeof(CmdLine) - 1);
+    }
+    else if (Mode == LgnUiModeLock)
+    {
+        /* Format: "VeaLogonScr.elf /lock:<gszActiveUser>" */
+        RtlCopyRawStringN(CmdLine, "VeaLogonScr.elf /lock:", sizeof(CmdLine) - 1);
+        ULONG PrefixLen = RtlRawStringLength(CmdLine);
+        RtlCopyRawStringN(CmdLine + PrefixLen, gszActiveUser, sizeof(CmdLine) - 1 - PrefixLen);
+    }
+    else
+    {
+        RtlCopyRawStringN(CmdLine, "VeaLogonScr.elf /login", sizeof(CmdLine) - 1);
     }
 
-    PostMessageA(ghUiScrWnd, InitialModeMsg, wParam, 0);
+    RtlZeroMemory(&si, sizeof(si));
+    si.cb        = sizeof(si);
+    si.lpDesktop = "Winlogon";
+
+    RtlZeroMemory(&pi, sizeof(pi));
+    if (CreateProcessA(LOGONSCR_PATH, CmdLine, NULL, NULL, FALSE, 0, NULL, NULL, &si, &pi))
+    {
+        VeaClose(pi.hThread);
+        VeaClose(pi.hProcess);
+    }
 }
 
 static
-VOID
+VEASTATUS
 LogonHandleSubmittedCredentials(
     IN PCSTR UserName,
     IN PCSTR Password
@@ -253,28 +238,14 @@ LogonHandleSubmittedCredentials(
     VEASTATUS SubStatus = STATUS_SUCCESS;
     VEASTATUS Status;
 
-    if (ghUiScrWnd == NULL)
-    {
-        ghUiScrWnd = FindWindowA("VeaLogonWindowClass", NULL);
-    }
-
-    DPRINT("[VeaLogon] Auth start: User='%s', LsaHandle=%p, PkgId=%lu, UiWnd=%p\n",
-           UserName ? UserName : "(null)", ghLsaHandle, gAuthPackageId, ghUiScrWnd);
-
-    /* 1. Jika sesi sedang dikunci, pastikan username sama dengan pemilik sesi */
     if (gbSessionLocked && gszActiveUser[0] != '\0')
     {
         if (!RtlRawStringEqual((PCHAR)UserName, gszActiveUser))
         {
-            if (ghUiScrWnd != NULL)
-            {
-                PostMessageA(ghUiScrWnd, WM_UISCR_SET_STATUS, 0, STATUS_ACCOUNT_RESTRICTION);
-            }
-            return;
+            return STATUS_ACCOUNT_RESTRICTION;
         }
     }
 
-    /* 2. Autentikasi lewat LSASS (/LsaAuthenticationPort -> msv1_0.so -> SAM.vkey) */
     RtlZeroMemory(&Creds, sizeof(Creds));
     Creds.MessageType = MsV1_0InteractiveLogon;
     RtlCopyRawStringN(Creds.LogonDomainName, "VEATHORITAS", sizeof(Creds.LogonDomainName) - 1);
@@ -284,13 +255,14 @@ LogonHandleSubmittedCredentials(
     Status = LsaLogonUser(
         ghLsaHandle,
         gAuthPackageId,
-        2, /* Interactive */
+        2,
         &Creds,
         sizeof(Creds),
         &NewToken,
         &LogonId,
         &SubStatus
     );
+
     RtlZeroMemory(&Creds, sizeof(Creds));
 
     DPRINT("[VeaLogon] LsaLogonUser -> Status=0x%08X, SubStatus=0x%08X, Token=%p\n",
@@ -298,15 +270,10 @@ LogonHandleSubmittedCredentials(
 
     if (!VEA_SUCCESS(Status))
     {
-        if (ghUiScrWnd != NULL)
-        {
-            PostMessageA(ghUiScrWnd, WM_UISCR_SET_STATUS, 0, Status);
-        }
-        return;
+        return (SubStatus != STATUS_SUCCESS) ? SubStatus : Status;
     }
 
-    /* 3. Cabang Unlock: tutup token sementara & balik ke Desktop Default */
-    if (ghShellProcess != NULL)
+    if (gbSessionLocked && ghShellProcess != NULL)
     {
         if (NewToken != NULL)
         {
@@ -317,10 +284,9 @@ LogonHandleSubmittedCredentials(
         {
             SwitchDesktop(ghDeskDefault);
         }
-        return;
+        return STATUS_SUCCESS;
     }
 
-    /* 4. Cabang Login Baru: simpan token, pindah ke Default, spawn explorer.elf */
     ghUserToken         = NewToken;
     gbIntentionalLogoff = FALSE;
     gbSessionLocked     = FALSE;
@@ -332,7 +298,6 @@ LogonHandleSubmittedCredentials(
     }
 
     LogonResolveShellPath(ShellPath, sizeof(ShellPath));
-
     DPRINT("[VeaLogon] Launching shell: %s\n", ShellPath);
 
     if (!LogonLaunchUserShell(ShellPath, ghUserToken))
@@ -341,8 +306,21 @@ LogonHandleSubmittedCredentials(
         VeaClose(ghUserToken);
         ghUserToken = NULL;
         RtlZeroMemory(gszActiveUser, sizeof(gszActiveUser));
-        LogonEnsureUiProcessRunning(WM_UISCR_SHOW_LOGIN, FALSE);
+        LogonEnsureUiProcessRunning(LgnUiModeLogin);
+        return STATUS_UNSUCCESSFUL;
     }
+
+    if (!gbStartupSoundPlayed)
+    {
+        gbStartupSoundPlayed = TRUE;
+        PlaySoundA("D1P1:/VeaOS/Media/startup.wav", NULL, SND_ASYNC | SND_FILENAME | SND_NODEFAULT);
+    }
+    else
+    {
+        PlaySoundA("D1P1:/VeaOS/Media/logon.wav", NULL, SND_ASYNC | SND_FILENAME | SND_NODEFAULT);
+    }
+
+    return STATUS_SUCCESS;
 }
 
 static
@@ -396,9 +374,18 @@ LogonSpawnOnDefaultDesktop(
 
     RtlZeroMemory(&pi, sizeof(pi));
 
-    /* TODO: Ganti ke CreateProcessAsUserA(UserToken, ...) saat API-nya siap */
-    Created = CreateProcessA(
-        NULL, ImagePath, NULL, NULL, FALSE, 0, NULL, NULL, &si, &pi
+    Created = CreateProcessAsUserA(
+        UserToken,
+        NULL,
+        ImagePath,
+        NULL,
+        NULL,
+        FALSE,
+        0,
+        NULL,
+        NULL,
+        &si,
+        &pi
     );
     if (!Created)
     {
@@ -430,6 +417,7 @@ LogonLaunchUserShell(
 )
 {
     HANDLE hShell = NULL;
+    HANDLE hWaitCopy = NULL;
     HANDLE hWaitThread = NULL;
     VEASTATUS Status;
 
@@ -438,15 +426,28 @@ LogonLaunchUserShell(
         return FALSE;
     }
 
+    Status = VeaDuplicateObject(
+        NtCurrentProcess(), hShell,
+        NtCurrentProcess(), &hWaitCopy,
+        0, 0, DUPLICATE_SAME_ACCESS
+    );
+    if (!VEA_SUCCESS(Status) || hWaitCopy == NULL)
+    {
+        TerminateProcess(hShell, Status);
+        VeaClose(hShell);
+        return FALSE;
+    }
+
     ghShellProcess = hShell;
 
     Status = RtlCreateUserThread(
         NtCurrentProcess(), NULL, FALSE, 0, 0, 0,
-        LogonShellWaitThread, ghShellProcess, &hWaitThread, NULL
+        LogonShellWaitThread, hWaitCopy, &hWaitThread, NULL
     );
     if (!VEA_SUCCESS(Status) || hWaitThread == NULL)
     {
-        VeaTerminateProcess(ghShellProcess, Status);
+        VeaClose(hWaitCopy);
+        TerminateProcess(ghShellProcess, Status);
         VeaClose(ghShellProcess);
         ghShellProcess = NULL;
         return FALSE;
@@ -463,14 +464,151 @@ LogonPerformShutdown(VOID)
     if (ghShellProcess != NULL)
     {
         gbIntentionalLogoff = TRUE;
-        VeaTerminateProcess(ghShellProcess, STATUS_SUCCESS);
+        TerminateProcess(ghShellProcess, STATUS_SUCCESS);
     }
 
-    if (ghUiScrWnd != NULL)
-    {
-        PostMessageA(ghUiScrWnd, WM_UISCR_SET_STATUS, 0, STATUS_SHUTDOWN_IN_PROGRESS);
-    }
     /* TODO: Panggil syscall shutdown kernel */
+}
+
+static
+VOID
+LogonHandleSasAction(IN WORD CtrlId)
+{
+    if (CtrlId == ID_BTN_SAS_LOCK)
+    {
+        gbSessionLocked = TRUE;
+        LogonEnsureUiProcessRunning(LgnUiModeLock);
+    }
+    else if (CtrlId == ID_BTN_SAS_LOGOFF)
+    {
+        HANDLE hOldShell = ghShellProcess;
+
+        PlaySoundA("D1P1:/VeaOS/Media/logoff.wav", NULL, SND_ASYNC | SND_FILENAME | SND_NODEFAULT);
+
+        ghShellProcess      = NULL;
+        gbIntentionalLogoff = TRUE;
+        gbSessionLocked     = FALSE;
+        RtlZeroMemory(gszActiveUser, sizeof(gszActiveUser));
+
+        if (ghUserToken != NULL)
+        {
+            VeaClose(ghUserToken);
+            ghUserToken = NULL;
+        }
+
+        if (hOldShell != NULL)
+        {
+            LARGE_INTEGER WaitTimeout;
+            WaitTimeout.QuadPart = -20000000LL; /* 2 detik */
+            VEASTATUS TermSt = TerminateProcess(hOldShell, STATUS_SUCCESS);
+            DPRINT("[VeaLogon] Terminate shell -> 0x%08X\n", TermSt);
+            VeaWaitForSingleObject(hOldShell, FALSE, &WaitTimeout);
+            VeaClose(hOldShell);
+        }
+
+        LogonEnsureUiProcessRunning(LgnUiModeLogin);
+    }
+    else if (CtrlId == ID_BTN_SAS_TASKMGR)
+    {
+        if (ghDeskDefault != NULL)
+        {
+            SwitchDesktop(ghDeskDefault);
+        }
+        /* LogonSpawnOnDefaultDesktop(DEFAULT_TASKMGR_PATH, ghUserToken, NULL); */
+    }
+    else if (CtrlId == ID_BTN_SAS_SHUTDOWN || CtrlId == ID_BTN_SHUTDOWN)
+    {
+        LogonPerformShutdown();
+    }
+    else if (CtrlId == ID_BTN_SAS_CANCEL)
+    {
+        if (ghDeskDefault != NULL)
+        {
+            SwitchDesktop(ghDeskDefault);
+        }
+    }
+}
+
+static
+ULONG
+VEAPI
+LogonUiKpcServerThread(
+    IN PVOID Context
+)
+{
+    UNREFERENCED_PARAMETER(Context);
+
+    HANDLE hActiveClientComm = NULL;
+    HANDLE hPort = NULL;
+    ANSI_STRING PortName;
+    OBJECT_ATTRIBUTES ObjAttr;
+    VEASTATUS Status;
+
+    RtlInitAnsiString(&PortName, VEALOGON_UI_PORT_NAME);
+    InitializeObjectAttributes(&ObjAttr, &PortName, 0, NULL, NULL);
+
+    Status = VzCreatePort(&hPort, &ObjAttr, 0, sizeof(LGN_UI_KPC_MSG), 0);
+    if (!VEA_SUCCESS(Status) || hPort == NULL)
+    {
+        KdPrintf("[VeaLogon] VzCreatePort(%s) failed: 0x%08X\n",
+                 VEALOGON_UI_PORT_NAME, Status);
+        return (ULONG)VeaTerminateThread(NtCurrentThread(), Status);
+    }
+
+    KdPrintf("[VeaLogon] KPC UI Port listening on %s\n", VEALOGON_UI_PORT_NAME);
+
+    LGN_UI_KPC_MSG ReqMsg;
+    LGN_UI_KPC_MSG ReplyMsg;
+    PKPC_MESSAGE_HEADER ReplyPtr = NULL;
+
+    for (;;)
+    {
+        RtlZeroMemory(&ReqMsg, sizeof(ReqMsg));
+        Status = VzReplyWaitReceivePort(hPort, NULL, ReplyPtr, &ReqMsg.Header);
+        ReplyPtr = NULL;
+
+        if (!VEA_SUCCESS(Status))
+        {
+            continue;
+        }
+
+        if (ReqMsg.Header.MessageType == KPC_CONNECTION_REQUEST)
+        {
+            if (hActiveClientComm != NULL)
+            {
+                VeaClose(hActiveClientComm);
+                hActiveClientComm = NULL;
+            }
+            VzAcceptConnectPort(&hActiveClientComm, NULL, &ReqMsg.Header, TRUE, NULL, NULL);
+            continue;
+        }
+
+        if (ReqMsg.Header.MessageType == KPC_REQUEST)
+        {
+            RtlCopyMemory(&ReplyMsg, &ReqMsg, sizeof(LGN_UI_KPC_MSG));
+            ReplyMsg.ReplyStatus = STATUS_INVALID_PARAMETER;
+
+            if (ReplyMsg.Command == LGN_KPC_SUBMIT_CREDS)
+            {
+                ReplyMsg.Data.Creds.UserName[sizeof(ReplyMsg.Data.Creds.UserName) - 1] = '\0';
+                ReplyMsg.Data.Creds.Password[sizeof(ReplyMsg.Data.Creds.Password) - 1] = '\0';
+
+                ReplyMsg.ReplyStatus = LogonHandleSubmittedCredentials(
+                    ReplyMsg.Data.Creds.UserName,
+                    ReplyMsg.Data.Creds.Password
+                );
+
+                RtlZeroMemory(ReplyMsg.Data.Creds.Password, sizeof(ReplyMsg.Data.Creds.Password));
+            }
+            else if (ReplyMsg.Command == LGN_KPC_SAS_ACTION)
+            {
+                LogonHandleSasAction(ReplyMsg.Data.Sas.CtrlId);
+                ReplyMsg.ReplyStatus = STATUS_SUCCESS;
+            }
+
+            ReplyPtr = &ReplyMsg.Header;
+        }
+    }
 }
 
 LRESULT
@@ -488,41 +626,32 @@ VeaLogonNotifyWndProc(
         {
             if (ghShellProcess == NULL)
             {
-                LogonEnsureUiProcessRunning(WM_UISCR_SHOW_LOGIN, FALSE);
+                LogonEnsureUiProcessRunning(LgnUiModeLogin);
             }
             else if (gbSessionLocked)
             {
-                LogonEnsureUiProcessRunning(WM_UISCR_SHOW_LOGIN, TRUE);
+                LogonEnsureUiProcessRunning(LgnUiModeLock);
             }
             else
             {
-                LogonEnsureUiProcessRunning(WM_UISCR_SHOW_SAS, 0);
+                LogonEnsureUiProcessRunning(LgnUiModeSas);
             }
             return 0;
         }
 
-        case WM_COPYDATA:
-        {
-            DPRINT("WM_COPYDATA\n");
-            PCOPYDATASTRUCT Cds = (PCOPYDATASTRUCT)lParam;
-            if (Cds != NULL && Cds->dwData == LGN_CMD_SUBMIT_CREDS &&
-                Cds->cbData == sizeof(LGN_CREDENTIAL_PACKET))
-            {
-                DPRINT("WM_COPYDATA handled\n");
-                PLGN_CREDENTIAL_PACKET Pkt = (PLGN_CREDENTIAL_PACKET)Cds->lpData;
-                LogonHandleSubmittedCredentials(Pkt->UserName, Pkt->Password);
-                return TRUE;
-            }
-
-            DPRINT("WM_COPYDATA not handled\n");
-            break;
-        }
-
         case WM_LOGON_SHELL_EXITED:
         {
+            if (gbIntentionalLogoff || ghShellProcess == NULL)
+            {
+                gbIntentionalLogoff = FALSE;
+                return 0;
+            }
+
+            VeaClose(ghShellProcess);
             ghShellProcess = NULL;
 
-            if (!gbIntentionalLogoff && ghUserToken != NULL)
+            /* Auto-restart shell hanya jika explorer.elf crash mendadak saat sesi aktif */
+            if (ghUserToken != NULL)
             {
                 if (LogonLaunchUserShell(DEFAULT_SHELL_PATH, ghUserToken))
                 {
@@ -534,61 +663,15 @@ VeaLogonNotifyWndProc(
                 }
             }
 
-            /* Logoff bersih: tutup token user & tampilkan VeaLogonScr */
             if (ghUserToken != NULL)
             {
                 VeaClose(ghUserToken);
                 ghUserToken = NULL;
             }
-            gbIntentionalLogoff = FALSE;
-            gbSessionLocked     = FALSE;
+            gbSessionLocked = FALSE;
             RtlZeroMemory(gszActiveUser, sizeof(gszActiveUser));
 
-            LogonEnsureUiProcessRunning(WM_UISCR_SHOW_LOGIN, FALSE);
-            return 0;
-        }
-
-        case WM_LGN_SAS_ACTION:
-        {
-            WORD CtrlId = LOWORD(wParam);
-
-            if (CtrlId == ID_BTN_SAS_LOCK)
-            {
-                gbSessionLocked = TRUE;
-                LogonEnsureUiProcessRunning(WM_UISCR_SHOW_LOGIN, TRUE);
-            }
-            else if (CtrlId == ID_BTN_SAS_LOGOFF)
-            {
-                gbIntentionalLogoff = TRUE;
-                gbSessionLocked     = FALSE;
-                if (ghShellProcess != NULL)
-                {
-                    VeaTerminateProcess(ghShellProcess, STATUS_SUCCESS);
-                }
-                else
-                {
-                    LogonEnsureUiProcessRunning(WM_UISCR_SHOW_LOGIN, FALSE);
-                }
-            }
-            else if (CtrlId == ID_BTN_SAS_TASKMGR)
-            {
-                if (ghDeskDefault != NULL)
-                {
-                    SwitchDesktop(ghDeskDefault);
-                }
-                /* LogonSpawnOnDefaultDesktop(DEFAULT_TASKMGR_PATH, ghUserToken, NULL); */
-            }
-            else if (CtrlId == ID_BTN_SAS_SHUTDOWN || CtrlId == ID_BTN_SHUTDOWN)
-            {
-                LogonPerformShutdown();
-            }
-            else if (CtrlId == ID_BTN_SAS_CANCEL)
-            {
-                if (ghDeskDefault != NULL)
-                {
-                    SwitchDesktop(ghDeskDefault);
-                }
-            }
+            LogonEnsureUiProcessRunning(LgnUiModeLogin);
             return 0;
         }
     }
@@ -693,11 +776,62 @@ WinMain(
 
     SetLogonNotifyWindow(ghNotifyWnd);
 
+    HANDLE hKpcThread = NULL;
+    RtlCreateUserThread(
+        NtCurrentProcess(), NULL, FALSE, 0, 0, 0,
+        LogonUiKpcServerThread, NULL, &hKpcThread, NULL
+    );
+    if (hKpcThread != NULL)
+    {
+        VeaClose(hKpcThread);
+    }
+
     /* 4. Cek AutoAdminLogin dari SOFTWARE.vkey (jika 1, langsung login tanpa VeaLogonScr) */
-    /* TODO: Query VeaTeam/VeaOS/CurrentVersion/VeaLogonScr/AutoAdminLogin
-       Jika == 1 -> LogonHandleSubmittedCredentials("VeaUser", "");
-       Jika == 0 -> */
-    LogonEnsureUiProcessRunning(WM_UISCR_SHOW_LOGIN, FALSE);
+
+    HANDLE hLogonKey = NULL;
+    ULONG  AutoAdmin = 0;
+    CHAR   AutoUser[64];
+    CHAR   AutoPass[64];
+
+    RtlZeroMemory(AutoUser, sizeof(AutoUser));
+    RtlZeroMemory(AutoPass, sizeof(AutoPass));
+
+    if (VEA_SUCCESS(LogonOpenRegKey(&hLogonKey, VEALOGON_REG_PATH)))
+    {
+        AutoAdmin = LogonQueryRegDword(hLogonKey, "AutoAdminLogin", 0);
+
+        if (AutoAdmin == 1)
+        {
+            LogonQueryRegString(hLogonKey, "DefaultUserName", AutoUser, sizeof(AutoUser), "VeaUser");
+            LogonQueryRegString(hLogonKey, "DefaultPassword", AutoPass, sizeof(AutoPass), "");
+
+            /* Konvensi NT: "#NO#" berarti password kosong */
+            if (RtlRawStringEqual(AutoPass, "#NO#") || RtlRawStringEqual(AutoPass, "#no#"))
+            {
+                AutoPass[0] = '\0';
+            }
+        }
+
+        VeaClose(hLogonKey);
+    }
+
+    if (AutoAdmin == 1 && AutoUser[0] != '\0')
+    {
+        KdPrintf("[VeaLogon] AutoAdminLogin active -> login as '%s'\n", AutoUser);
+        LogonHandleSubmittedCredentials(AutoUser, AutoPass);
+        RtlZeroMemory(AutoPass, sizeof(AutoPass));
+
+        /* Fallback: kalau LsaLogonUser gagal (misal user tidak ada di SAM), tampilkan UI login */
+        if (ghUserToken == NULL)
+        {
+            KdPrintf("[VeaLogon] AutoAdminLogin failed, fallback...\n");
+            LogonEnsureUiProcessRunning(LgnUiModeLogin);
+        }
+    }
+    else
+    {
+        LogonEnsureUiProcessRunning(LgnUiModeLogin);
+    }
 
     MSG Msg;
     while (GetMessageA(&Msg, NULL, 0, 0) > 0)
