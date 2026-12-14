@@ -73,3 +73,11 @@ SVC_(CreateKey, 7)                    /* SSN 71 */
 SVC_(PulseEvent, 2)                   /* SSN 72 */
 SVC_(ResetEvent, 2)                   /* SSN 73 */
 SVC_(OpenSection, 3)                  /* SSN 74 */
+SVC_(QueryInformationThread, 5)       /* SSN 75 */
+SVC_(SetInformationProcess, 4)        /* SSN 76 */
+SVC_(ImpersonateClientOfPort, 2)      /* SSN 77 */
+SVC_(SetInformationThread, 4)         /* SSN 78 */
+SVC_(OpenProcessToken, 3)              /* SSN 79 */
+SVC_(OpenThreadToken, 4)               /* SSN 80 */
+SVC_(QueryInformationToken, 5)         /* SSN 81 */
+SVC_(DuplicateToken, 6)                /* SSN 82 */
