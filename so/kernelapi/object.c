@@ -75,7 +75,11 @@ CreateFileA(
         NULL
     );
 
-    ULONG CreateOptions = FILE_SYNCHRONOUS_IO_NONALERT | FILE_NON_DIRECTORY_FILE;
+    ULONG CreateOptions = FILE_SYNCHRONOUS_IO_NONALERT;
+    if (!(dwFlagsAndAttributes & FILE_FLAG_BACKUP_SEMANTICS))
+    {
+        CreateOptions |= FILE_NON_DIRECTORY_FILE;
+    }
     ACCESS_MASK Access  = dwDesiredAccess | VEA_SYNCHRONIZE;
 
     HANDLE hFile = INVALID_HANDLE_VALUE;
@@ -103,8 +107,6 @@ CreateFileA(
         return INVALID_HANDLE_VALUE;
     }
 
-    DPRINT("[KERNELAPI/OBJ] CreateFileA('%s' -> '%s') -> hFile=%p (Info=%lu)\n",
-           lpFileName, NormalizedPath, hFile, (ULONG)IoStatus.Information);
     return hFile;
 }
 
@@ -137,12 +139,6 @@ GetFileSize(
         }
         return INVALID_FILE_SIZE; /* 0xFFFFFFFF */
     }
-
-    DPRINT("[KERNELAPI/OBJ] GetFileSize(hFile=%p) -> Low=%lu High=%ld (IoInfo=%lu)\n",
-           hFile,
-           FileInfo.EndOfFile.LowPart,
-           FileInfo.EndOfFile.HighPart,
-           (ULONG)IoStatus.Information);
 
     if (lpFileSizeHigh)
     {
@@ -202,8 +198,6 @@ ReadFile(
         *lpNumberOfBytesRead = (ULONG)IoStatus.Information;
     }
 
-    DPRINT("[KERNELAPI/OBJ] ReadFile(hFile=%p) -> Read=%lu/%lu\n",
-           hFile, (ULONG)IoStatus.Information, nNumberOfBytesToRead);
     return TRUE;
 }
 
@@ -219,13 +213,136 @@ CloseHandle(
         return FALSE;
     }
 
-    DPRINT("[KERNELAPI/OBJ] CloseHandle(%p)\n", hObject);
     VeaClose(hObject);
     return TRUE;
     /* TODO: Nanti kalau VeaClose udah return VEASTATUS:
      * VEASTATUS Status = VeaClose(hObject);
      * return VEA_SUCCESS(Status);
      */
+}
+
+ULONG
+WINAPI
+SetFilePointer(
+    IN     HANDLE hFile,
+    IN     LONG   lDistanceToMove,
+    IN OUT PLONG  lpDistanceToMoveHigh OPTIONAL,
+    IN     ULONG  dwMoveMethod
+)
+{
+    OIP_INFORMATION IoStatus = { 0 };
+    FILE_POSITION_INFORMATION PosInfo = { 0 };
+    LARGE_INTEGER Distance;
+    LARGE_INTEGER NewPos;
+    VEASTATUS Status;
+
+    if (lpDistanceToMoveHigh != NULL)
+    {
+        Distance.LowPart  = (ULONG)lDistanceToMove;
+        Distance.HighPart = *lpDistanceToMoveHigh;
+    }
+    else
+    {
+        Distance.QuadPart = (LONGLONG)lDistanceToMove;
+    }
+
+    switch (dwMoveMethod)
+    {
+        case FILE_BEGIN:
+        {
+            NewPos.QuadPart = Distance.QuadPart;
+            break;
+        }
+
+        case FILE_CURRENT:
+        {
+            Status = VeaQueryInformationFile(
+                hFile,
+                &IoStatus,
+                &PosInfo,
+                sizeof(PosInfo),
+                FilePositionInformation
+            );
+            if (!VEA_SUCCESS(Status))
+            {
+                DPRINT("[KERNELAPI/OBJ] SetFilePointer(hFile=%p): query pos failed: Status=0x%08lX\n",
+                       hFile, Status);
+                BaseSetLastVeaError(Status);
+                return INVALID_SET_FILE_POINTER;
+            }
+
+            NewPos.QuadPart = PosInfo.CurrentByteOffset.QuadPart + Distance.QuadPart;
+            break;
+        }
+
+        case FILE_END:
+        {
+            FILE_STANDARD_INFORMATION StdInfo = { 0 };
+
+            Status = VeaQueryInformationFile(
+                hFile,
+                &IoStatus,
+                &StdInfo,
+                sizeof(StdInfo),
+                FileStandardInformation
+            );
+            if (!VEA_SUCCESS(Status))
+            {
+                DPRINT("[KERNELAPI/OBJ] SetFilePointer(hFile=%p): query EOF failed: Status=0x%08lX\n",
+                       hFile, Status);
+                BaseSetLastVeaError(Status);
+                return INVALID_SET_FILE_POINTER;
+            }
+
+            NewPos.QuadPart = StdInfo.EndOfFile.QuadPart + Distance.QuadPart;
+            break;
+        }
+
+        default:
+        {
+            DPRINT("[KERNELAPI/OBJ] SetFilePointer: invalid dwMoveMethod=%lu\n", dwMoveMethod);
+            BaseSetLastVeaError(STATUS_INVALID_PARAMETER);
+            return INVALID_SET_FILE_POINTER;
+        }
+    }
+
+    if (NewPos.QuadPart < 0)
+    {
+        DPRINT("[KERNELAPI/OBJ] SetFilePointer(hFile=%p): negative target offset\n", hFile);
+        BaseSetLastVeaError(STATUS_INVALID_PARAMETER);
+        return INVALID_SET_FILE_POINTER;
+    }
+
+    PosInfo.CurrentByteOffset = NewPos;
+
+    Status = VeaSetInformationFile(
+        hFile,
+        &IoStatus,
+        &PosInfo,
+        sizeof(PosInfo),
+        FilePositionInformation
+    );
+
+    if (!VEA_SUCCESS(Status))
+    {
+        DPRINT("[KERNELAPI/OBJ] SetFilePointer(hFile=%p) failed: Status=0x%08lX\n",
+               hFile, Status);
+        BaseSetLastVeaError(Status);
+        return INVALID_SET_FILE_POINTER;
+    }
+
+    if (lpDistanceToMoveHigh != NULL)
+    {
+        *lpDistanceToMoveHigh = NewPos.HighPart;
+    }
+
+    /* Sesuai kontrak Win32: kalau LowPart kebetulan 0xFFFFFFFF tapi sukses, set LastError ke NO_ERROR */
+    if (NewPos.LowPart == INVALID_SET_FILE_POINTER)
+    {
+        BaseSetLastVeaError(STATUS_SUCCESS);
+    }
+
+    return NewPos.LowPart;
 }
 
 /* EOF */
