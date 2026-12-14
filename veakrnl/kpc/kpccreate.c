@@ -50,8 +50,11 @@ KpcpCreatePort(
 {
     KPROCESSOR_MODE PreviousMode = KeGetPreviousMode();
     PKPC_PORT_OBJECT Port = NULL;
+    PEPROCESS Process;
+    PVEA_TOKEN PrimaryToken;
     HANDLE hPort = NULL;
     VEASTATUS Status;
+    ULONGLONG ImpersonatePrivilege;
 
     // TODO:
     // Add Support for Flexible Length message with allocating memory
@@ -103,6 +106,24 @@ KpcpCreatePort(
 
     Port->MaxMessageLength = MaxMessageLength;
     Port->MaxConnectionInfoLength = MaxConnectionInfoLength;
+
+    Process = (PEPROCESS)PtGetCurrentProcess();
+    PrimaryToken = Process ? Process->Token : NULL;
+    ImpersonatePrivilege = SF_PRIVILEGE_BIT(SF_IMPERSONATE_PRIVILEGE);
+
+    /* A thread's impersonation token must not grant its process server privilege. */
+    if (PreviousMode == KernelMode ||
+        (PrimaryToken &&
+         (PrimaryToken->PrivilegesPresent & ImpersonatePrivilege) &&
+         (PrimaryToken->PrivilegesEnabled & ImpersonatePrivilege)))
+    {
+        Port->MaxImpersonationLevel = SecurityImpersonation;
+    }
+    else
+    {
+        /* User biasa tanpa SeImpersonatePrivilege hanya boleh tahu identitas client */
+        Port->MaxImpersonationLevel = SecurityIdentification;
+    }
 
     Status = ObInsertObject(
         Port,

@@ -75,6 +75,7 @@ typedef struct _KPC_PORT_OBJECT
     ULONG MaxConnectionInfoLength;
     SECURITY_QUALITY_OF_SERVICE SecurityQos;
     SECURITY_CLIENT_CONTEXT SecurityClientContext;
+    SECURITY_IMPERSONATION_LEVEL MaxImpersonationLevel;
 } KPC_PORT_OBJECT, *PKPC_PORT_OBJECT;
 
 //

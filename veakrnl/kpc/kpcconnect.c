@@ -92,6 +92,7 @@ KpcpConnectPort(
     ClientCommPort->CreatorProcess = (PEPROCESS)PtGetCurrentProcess();
     ClientCommPort->MaxMessageLength = ServerPort->MaxMessageLength;
     ClientCommPort->MaxConnectionInfoLength = ServerPort->MaxConnectionInfoLength;
+    ClientCommPort->MaxImpersonationLevel = ServerPort->MaxImpersonationLevel;
     KsInitializeSpinlock(&ClientCommPort->QueueLock);
     InitializeListHead(&ClientCommPort->MessageQueueHead);
     InitializeListHead(&ClientCommPort->LpcReplyChain);
@@ -105,6 +106,7 @@ KpcpConnectPort(
     ServerCommPort->CreatorProcess = ServerPort->CreatorProcess;
     ServerCommPort->MaxMessageLength = ServerPort->MaxMessageLength;
     ServerCommPort->MaxConnectionInfoLength = ServerPort->MaxConnectionInfoLength;
+    ServerCommPort->MaxImpersonationLevel = ServerPort->MaxImpersonationLevel;
     KsInitializeSpinlock(&ServerCommPort->QueueLock);
     InitializeListHead(&ServerCommPort->MessageQueueHead);
     InitializeListHead(&ServerCommPort->LpcReplyChain);
@@ -122,6 +124,11 @@ KpcpConnectPort(
         ServerCommPort->SecurityQos.EffectiveOnly       = FALSE;
     }
 
+    if (ServerCommPort->SecurityQos.ImpersonationLevel > ServerPort->MaxImpersonationLevel)
+    {
+        ServerCommPort->SecurityQos.ImpersonationLevel = ServerPort->MaxImpersonationLevel;
+    }
+
     Status = SfCreateClientSecurity(
         (PETHREAD)PtGetCurrentThread(),
         &ServerCommPort->SecurityQos,
@@ -130,7 +137,6 @@ KpcpConnectPort(
     );
     if (!VEA_SUCCESS(Status))
     {
-        ObDereferenceObject(ServerPort); 
         ObDereferenceObject(ClientCommPort);
         ObDereferenceObject(ServerCommPort);
         ObDereferenceObject(ServerPort);

@@ -45,8 +45,8 @@ KpcInitSystem(VOID)
     Initializer.ObjectSize = sizeof(KPC_PORT_OBJECT);
     Initializer.Length = sizeof(OBJECT_TYPE_INITIALIZER);
     Initializer.GenericMapping = KpcpPortMapping;
-    Initializer.CloseRoutine = NULL; //KpcpClosePort;
-    Initializer.DeleteRoutine = NULL; //KpcpDeletePort;
+    Initializer.CloseRoutine = KpcpClosePort;
+    Initializer.DeleteRoutine = KpcpDeletePort;
     Initializer.ValidAccessMask = PORT_ALL_ACCESS;
     ObCreateObjectType(
         "Port",

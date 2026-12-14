@@ -140,4 +140,20 @@ VeaImpersonateClientOfPort(
     IN PKPC_MESSAGE_HEADER Message
 );
 
+VOID
+VEAPI
+KpcpDeletePort(
+    IN PVOID Object
+);
+
+VOID
+VEAPI
+KpcpClosePort(
+    IN PEPROCESS Process,
+    IN PVOID     Object,
+    IN ULONG     GrantedAccess,
+    IN ULONG     ProcessHandleCount,
+    IN ULONG     SystemHandleCount
+);
+
 /* EOF */
