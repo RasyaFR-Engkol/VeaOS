@@ -39,7 +39,6 @@ KpcpConnectPort(
     KPROCESSOR_MODE PreviousMode = KeGetPreviousMode();
     OBJECT_ATTRIBUTES ObjAttr;
 
-    UNREFERENCED_PARAMETER(SecurityQos);
     UNREFERENCED_PARAMETER(WriteSection);
     UNREFERENCED_PARAMETER(ReadSection);
     UNREFERENCED_PARAMETER(ConnectionInformation);
@@ -111,6 +110,33 @@ KpcpConnectPort(
     InitializeListHead(&ServerCommPort->LpcReplyChain);
     KsInitializeSemaphore(&ServerCommPort->MesssageSemaphore, 0, 0x7FFFFFFF);
 
+    if (SecurityQos != NULL)
+    {
+        ServerCommPort->SecurityQos = *SecurityQos;
+    }
+    else
+    {
+        ServerCommPort->SecurityQos.Length              = sizeof(SECURITY_QUALITY_OF_SERVICE);
+        ServerCommPort->SecurityQos.ImpersonationLevel  = SecurityImpersonation;
+        ServerCommPort->SecurityQos.ContextTrackingMode = SECURITY_STATIC_TRACKING;
+        ServerCommPort->SecurityQos.EffectiveOnly       = FALSE;
+    }
+
+    Status = SfCreateClientSecurity(
+        (PETHREAD)PtGetCurrentThread(),
+        &ServerCommPort->SecurityQos,
+        FALSE,
+        &ServerCommPort->SecurityClientContext
+    );
+    if (!VEA_SUCCESS(Status))
+    {
+        ObDereferenceObject(ServerPort); 
+        ObDereferenceObject(ClientCommPort);
+        ObDereferenceObject(ServerCommPort);
+        ObDereferenceObject(ServerPort);
+        return Status;
+    }
+
     Status = ObInsertObject(ClientCommPort, NULL, PORT_ALL_ACCESS, 0, NULL, &hClientPort);
     if (!VEA_SUCCESS(Status))
     {
@@ -174,6 +200,34 @@ VeaConnectPort(
 )
 {
     KPROCESSOR_MODE PreviousMode = KeGetPreviousMode();
+    SECURITY_QUALITY_OF_SERVICE LocalQos;
+    PSECURITY_QUALITY_OF_SERVICE QosPtr = NULL;
+
+    if (SecurityQos != NULL)
+    {
+        if (PreviousMode == UserMode)
+        {
+            if ((ULONG_PTR)SecurityQos >= (ULONG)MM_HIGHEST_USER_ADDRESS ||
+                ((ULONG_PTR)SecurityQos + sizeof(SECURITY_QUALITY_OF_SERVICE)) > (ULONG)MM_HIGHEST_USER_ADDRESS)
+            {
+                return STATUS_ACCESS_VIOLATION;
+            }
+            _VEA_TRY
+            {
+                RtlCopyMemory(&LocalQos, SecurityQos, sizeof(SECURITY_QUALITY_OF_SERVICE));
+            }
+            _VEA_EXCEPT(VEA_EXCEPTION_EXECUTE_HANDLER)
+            {
+                return STATUS_ACCESS_VIOLATION;
+            }
+            _VEA_END
+        }
+        else
+        {
+            RtlCopyMemory(&LocalQos, SecurityQos, sizeof(SECURITY_QUALITY_OF_SERVICE));
+        }
+        QosPtr = &LocalQos;
+    }
 
     if (PreviousMode == UserMode)
     {
@@ -202,7 +256,7 @@ VeaConnectPort(
     return KpcpConnectPort(
         ClientPortHandle,
         PortName,
-        SecurityQos,
+        QosPtr,
         WriteSection,
         ReadSection,
         RequestedMode,

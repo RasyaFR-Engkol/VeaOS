@@ -387,4 +387,76 @@ VeaRequestWaitReplyPort(
     return Status;
 }
 
+VEASTATUS
+VEAPI
+VeaImpersonateClientOfPort(
+    IN HANDLE              PortHandle,
+    IN PKPC_MESSAGE_HEADER Message
+)
+{
+    KPROCESSOR_MODE PreviousMode = KeGetPreviousMode();
+    PKPC_PORT_OBJECT Port = NULL;
+    KPC_MESSAGE_HEADER LocalHeader;
+    VEASTATUS Status;
+
+    if (!Message)
+    {
+        return STATUS_INVALID_PARAMETER;
+    }
+
+    if (PreviousMode == UserMode)
+    {
+        if ((ULONG_PTR)Message >= (ULONG)MM_HIGHEST_USER_ADDRESS ||
+            ((ULONG_PTR)Message + sizeof(KPC_MESSAGE_HEADER)) > (ULONG)MM_HIGHEST_USER_ADDRESS)
+        {
+            return STATUS_ACCESS_VIOLATION;
+        }
+        _VEA_TRY
+        {
+            RtlCopyMemory(&LocalHeader, Message, sizeof(KPC_MESSAGE_HEADER));
+        }
+        _VEA_EXCEPT(VEA_EXCEPTION_EXECUTE_HANDLER)
+        {
+            return STATUS_ACCESS_VIOLATION;
+        }
+        _VEA_END
+    }
+    else
+    {
+        RtlCopyMemory(&LocalHeader, Message, sizeof(KPC_MESSAGE_HEADER));
+    }
+
+    Status = ObReferenceObjectByHandle(
+        PortHandle,
+        PORT_ALL_ACCESS,
+        KpcPortObjectType,
+        PreviousMode,
+        (PVOID *)&Port
+    );
+    if (!VEA_SUCCESS(Status))
+    {
+        return Status;
+    }
+
+    if (Port->Type != KpcServerCommunicationPort)
+    {
+        ObDereferenceObject(Port);
+        return STATUS_INVALID_PORT_HANDLE;
+    }
+
+    /* Validasi ringan: pastikan pengirim cocok dengan proses pemilik ConnectedPort */
+    if (Port->ConnectedPort &&
+        Port->ConnectedPort->CreatorProcess &&
+        Port->ConnectedPort->CreatorProcess->UniqueProcessId != LocalHeader.ClientId.UniqueProcess)
+    {
+        ObDereferenceObject(Port);
+        return STATUS_REPLY_MESSAGE_MISMATCH;
+    }
+
+    Status = SfImpersonateClient(&Port->SecurityClientContext, (PETHREAD)PtGetCurrentThread());
+
+    ObDereferenceObject(Port);
+    return Status;
+}
+
 /* EOF */
