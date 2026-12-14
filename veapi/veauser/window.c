@@ -29,6 +29,23 @@ HWND  gHotCaptionWnd     = NULL;
 ULONG gHotCaptionBtn     = CAPTION_BTN_NONE;
 HWND  gPressedCaptionWnd = NULL;
 ULONG gPressedCaptionBtn = CAPTION_BTN_NONE;
+volatile LONG gWindowLayoutSeq = 0;
+
+typedef struct _MOUSE_CLICK_STATE
+{
+    HWND        LastClickWindow;
+    LONG        LastClickX;
+    LONG        LastClickY;
+    ULONGLONG   LastClickTime;
+    HWND        PressedWindow;
+    LONG        PressedX;
+    LONG        PressedY;
+    BOOLEAN     LastClickValid;
+    BOOLEAN     ClickPending;
+    BOOLEAN     DoubleClickDown;
+} MOUSE_CLICK_STATE, *PMOUSE_CLICK_STATE;
+
+static MOUSE_CLICK_STATE gMouseClickState[3];
 
 CONST MSG_MARSHAL_ENTRY gMarshalTable[] = {
     { WM_CREATE,            MARSHAL_CREATESTRUCT, sizeof(CREATESTRUCTA), FALSE },
@@ -37,9 +54,45 @@ CONST MSG_MARSHAL_ENTRY gMarshalTable[] = {
     { WM_WINDOWPOSCHANGED,  MARSHAL_FIXED_STRUCT, sizeof(WINDOWPOS),     FALSE },
     { WM_GETMINMAXINFO,     MARSHAL_FIXED_STRUCT, sizeof(MINMAXINFO),    TRUE  },
     { WM_SETTEXT,           MARSHAL_ANSI_STRING,  0,                     FALSE },
+    { WM_NCCREATE,          MARSHAL_CREATESTRUCT, sizeof(CREATESTRUCTA), FALSE }
 };
 
 /* PRIVATE *****************************************************************************/
+
+VOID
+WndPostSizeAndMove(
+    IN PWND_OBJECT Wnd,
+    IN WPARAM      SizeType
+)
+{
+    LONG ClientX = Wnd->X;
+    LONG ClientY = Wnd->Y;
+    LONG ClientW = (LONG)Wnd->Width;
+    LONG ClientH = (LONG)Wnd->Height;
+
+    BOOLEAN IsChild = ((Wnd->Style & WS_CHILD) != 0);
+    BOOLEAN Framed  = !IsChild && WndHasFrame(Wnd);
+
+    ULONG SbRight = 0, SbBottom = 0;
+    WndGetScrollBarInsets(Wnd, &SbRight, &SbBottom);
+
+    if (Framed)
+    {
+        LONG TopInset = WND_TITLEBAR_HEIGHT + (Wnd->hMenu != NULL ? WND_MENUBAR_HEIGHT : 0);
+        ClientX += WND_BORDER_WIDTH;
+        ClientY += TopInset;
+        ClientW -= (2 * WND_BORDER_WIDTH);
+        ClientH -= (TopInset + WND_BORDER_WIDTH);
+    }
+
+    ClientW -= (LONG)SbRight;
+    ClientH -= (LONG)SbBottom;
+    if (ClientW < 0) ClientW = 0;
+    if (ClientH < 0) ClientH = 0;
+
+    MsgPostToWindow(Wnd->hWnd, WM_MOVE, 0, MAKELPARAM((WORD)ClientX, (WORD)ClientY), FALSE);
+    MsgPostToWindow(Wnd->hWnd, WM_SIZE, SizeType, MAKELPARAM((WORD)ClientW, (WORD)ClientH), FALSE);
+}
 
 CONST MSG_MARSHAL_ENTRY *
 WndFindMarshalEntry(
@@ -578,8 +631,8 @@ Return Value:
     else
     {
         BOOLEAN Framed = !((Wnd->Style & WS_POPUP) && ((Wnd->Style & WS_CAPTION) != WS_CAPTION));
-        *OutX = Framed ? (Wnd->X + WND_BORDER_WIDTH)    : Wnd->X;
-        *OutY = Framed ? (Wnd->Y + WND_TITLEBAR_HEIGHT) : Wnd->Y;
+        *OutX = Framed ? (Wnd->X + WND_BORDER_WIDTH) : Wnd->X;
+        *OutY = Framed ? (Wnd->Y + WND_TITLEBAR_HEIGHT + (Wnd->hMenu != NULL ? WND_MENUBAR_HEIGHT : 0)) : Wnd->Y;
     }
 }
 
@@ -756,6 +809,7 @@ Return Value:
         InsertTailList(InsertTarget, Entry);
     }
 
+    InterlockedIncrement((PLONG)&gWindowLayoutSeq);
     KsReleaseSpinLock(&gWindowListLock, OldIrql);
 }
 
@@ -884,6 +938,7 @@ Return Value:
         InsertTailList(InsertTarget, Entry);
     }
 
+    InterlockedIncrement((PLONG)&gWindowLayoutSeq);
     KsReleaseSpinLock(&gWindowListLock, OldIrql);
 }
 
@@ -1055,6 +1110,162 @@ Return Value:
 }
 
 /* PUBLIC *******************************************************************************/
+
+VOID
+VEAPI
+WndInvalidateScreenRect(
+    IN CONST PRECT DirtyScreenRect
+)
+{
+    if (!DirtyScreenRect ||
+        DirtyScreenRect->left >= DirtyScreenRect->right ||
+        DirtyScreenRect->top  >= DirtyScreenRect->bottom)
+    {
+        return;
+    }
+
+    PDESKTOP_OBJECT Desk = GpActiveDesktop;
+    if (!Desk)
+    {
+        return;
+    }
+
+    KIRQL ListIrql, DeskIrql;
+    KsAcquireSpinLock(&gWindowListLock, &ListIrql);
+    KsAcquireSpinLock(&Desk->Lock, &DeskIrql);
+
+    for (PLIST_ENTRY Entry = Desk->WindowListHead.Flink;
+         Entry != &Desk->WindowListHead;
+         Entry = Entry->Flink)
+    {
+        PWND_OBJECT Wnd = CONTAINING_RECORD(Entry, WND_OBJECT, DesktopListEntry);
+        if (Wnd->Magic != WND_OBJECT_MAGIC ||
+            !Wnd->Used ||
+            (Wnd->Style & WS_CHILD) ||
+            !(Wnd->Style & WS_VISIBLE))
+        {
+            continue;
+        }
+
+        LONG WndL = Wnd->X;
+        LONG WndT = Wnd->Y;
+        LONG WndR = Wnd->X + (LONG)Wnd->Width;
+        LONG WndB = Wnd->Y + (LONG)Wnd->Height;
+
+        LONG InterL = (DirtyScreenRect->left   > WndL) ? DirtyScreenRect->left   : WndL;
+        LONG InterT = (DirtyScreenRect->top    > WndT) ? DirtyScreenRect->top    : WndT;
+        LONG InterR = (DirtyScreenRect->right  < WndR) ? DirtyScreenRect->right  : WndR;
+        LONG InterB = (DirtyScreenRect->bottom < WndB) ? DirtyScreenRect->bottom : WndB;
+
+        if (InterL < InterR && InterT < InterB)
+        {
+            if (Wnd->NeedsPaint && Wnd->HasUpdateRect)
+            {
+                if (InterL < Wnd->UpdateRect.left)   Wnd->UpdateRect.left   = InterL;
+                if (InterT < Wnd->UpdateRect.top)    Wnd->UpdateRect.top    = InterT;
+                if (InterR > Wnd->UpdateRect.right)  Wnd->UpdateRect.right  = InterR;
+                if (InterB > Wnd->UpdateRect.bottom) Wnd->UpdateRect.bottom = InterB;
+            }
+            else
+            {
+                Wnd->UpdateRect.left   = InterL;
+                Wnd->UpdateRect.top    = InterT;
+                Wnd->UpdateRect.right  = InterR;
+                Wnd->UpdateRect.bottom = InterB;
+                Wnd->HasUpdateRect     = TRUE;
+            }
+            Wnd->NeedsPaint = TRUE;
+        }
+    }
+
+    KsReleaseSpinLock(&Desk->Lock, DeskIrql);
+    KsReleaseSpinLock(&gWindowListLock, ListIrql);
+}
+
+VOID
+VEAPI
+WndPresentUncoveredRect(
+    IN PDESKTOP_OBJECT Desk,
+    IN CONST RECT     *DirtyScreenRect,
+    IN LONG            ScreenW,
+    IN LONG            ScreenH
+)
+{
+    if (!DirtyScreenRect)
+    {
+        return;
+    }
+
+    LONG L = (DirtyScreenRect->left   < 0)       ? 0       : DirtyScreenRect->left;
+    LONG T = (DirtyScreenRect->top    < 0)       ? 0       : DirtyScreenRect->top;
+    LONG R = (DirtyScreenRect->right  > ScreenW) ? ScreenW : DirtyScreenRect->right;
+    LONG B = (DirtyScreenRect->bottom > ScreenH) ? ScreenH : DirtyScreenRect->bottom;
+
+    if (L >= R || T >= B)
+    {
+        return;
+    }
+
+    BOOLEAN FullyCovered = FALSE;
+
+    if (Desk)
+    {
+        KIRQL ListIrql, DeskIrql;
+        KsAcquireSpinLock(&gWindowListLock, &ListIrql);
+        KsAcquireSpinLock(&Desk->Lock, &DeskIrql);
+
+        for (PLIST_ENTRY Entry = Desk->WindowListHead.Flink;
+             Entry != &Desk->WindowListHead;
+             Entry = Entry->Flink)
+        {
+            PWND_OBJECT Wnd = CONTAINING_RECORD(Entry, WND_OBJECT, DesktopListEntry);
+            if (Wnd->Magic != WND_OBJECT_MAGIC ||
+                !Wnd->Used ||
+                (Wnd->Style & WS_CHILD) ||
+                !(Wnd->Style & WS_VISIBLE))
+            {
+                continue;
+            }
+
+            if (Wnd->X <= L &&
+                Wnd->Y <= T &&
+                (Wnd->X + (LONG)Wnd->Width)  >= R &&
+                (Wnd->Y + (LONG)Wnd->Height) >= B)
+            {
+                FullyCovered = TRUE;
+                break;
+            }
+        }
+
+        KsReleaseSpinLock(&Desk->Lock, DeskIrql);
+        KsReleaseSpinLock(&gWindowListLock, ListIrql);
+    }
+
+    if (!FullyCovered)
+    {
+        EngPresentRect(L, T, (ULONG)(R - L), (ULONG)(B - T));
+    }
+}
+
+VOID
+WndFillClampedBackRect(
+    IN PVEAGDI_SURFACE Back,
+    IN CONST RECT     *Rc,
+    IN ULONG           Color
+)
+{
+    if (!Back || !Rc) return;
+
+    LONG L = (Rc->left   < 0)                   ? 0                   : Rc->left;
+    LONG T = (Rc->top    < 0)                   ? 0                   : Rc->top;
+    LONG R = (Rc->right  > (LONG)Back->Width)   ? (LONG)Back->Width   : Rc->right;
+    LONG B = (Rc->bottom > (LONG)Back->Height)  ? (LONG)Back->Height  : Rc->bottom;
+
+    if (L < R && T < B)
+    {
+        EngFillRect32(Back, (ULONG)L, (ULONG)T, (ULONG)(R - L), (ULONG)(B - T), Color);
+    }
+}
 
 BOOLEAN
 VEAPI
@@ -1694,6 +1905,12 @@ Return Value:
             gPressedCaptionWnd = NULL;
         }
 
+        if (Wnd->hWnd != NULL)
+        {
+            VpDestroyHandle((HANDLE)Wnd->hWnd, VEA_TYPE_WINDOW, FALSE);
+            Wnd->hWnd = NULL;
+        }
+
         WndDereference(Wnd);
     }
 }
@@ -2121,6 +2338,7 @@ Return Value:
     Wnd->lpCreateParams = lpParam;
     Wnd->lpfnWndProc    = FoundClass->lpfnWndProc;
     Wnd->Style          = Style;
+    Wnd->ClassStyle     = FoundClass->Style;
     Wnd->ExStyle        = ExStyle;
     Wnd->hbrBackground  = FoundClass->hbrBackground;
     Wnd->OwnerProcess   = (PEPROCESS)PtGetCurrentProcess();
@@ -2144,10 +2362,32 @@ Return Value:
         Wnd->Height = (Height > 0) ? (ULONG)Height : 0;
     }
 
+    if (Wnd->Style & (WS_VSCROLL | WS_HSCROLL))
+    {
+        WndEnsureScrollBarInfo(Wnd);
+    }
+
+    if (FoundClass->cbWndExtra > 0)
+    {
+        Wnd->WndExtra = (PUCHAR)WND_POOL_ALLOC((SIZE_T)FoundClass->cbWndExtra);
+        if (!Wnd->WndExtra)
+        {
+            VpDestroyHandle(hWnd, VEA_TYPE_WINDOW, FALSE);
+            WND_POOL_FREE(Wnd);
+            return NULL;
+        }
+        RtlZeroMemory(Wnd->WndExtra, (SIZE_T)FoundClass->cbWndExtra);
+        Wnd->cbWndExtra = (ULONG)FoundClass->cbWndExtra;
+    }
+
     RtlCopyMemory(Wnd->ClassName, LocalClass, sizeof(LocalClass));
 
     if (!WndSetTitleInternal(Wnd, WindowName, IsUser))
     {
+        if (Wnd->WndExtra)
+        {
+            WND_POOL_FREE(Wnd->WndExtra);
+        }
         VpDestroyHandle(hWnd, VEA_TYPE_WINDOW, FALSE);
         WND_POOL_FREE(Wnd);
         return NULL;
@@ -2710,11 +2950,6 @@ Return Value:
             {
                 WndRestoreWindowBottomShadow(Wnd, TRUE);
 
-                EngHidePointer();
-                EngFillDesktopRect(Wnd->X, Wnd->Y, Wnd->Width, Wnd->Height,
-                                   WndGetDesktopBgColor(GpActiveDesktop));
-                EngShowPointer();
-
                 if (NextTop != NULL)
                 {
                     WndInvalidateChildWindows(NextTop->hWnd);
@@ -2786,6 +3021,7 @@ Return Value:
         }
 
         VeaUserSetForegroundWindow(Wnd->hWnd);
+        WndPostSizeAndMove(Wnd, SIZE_MAXIMIZED);
         WndInvalidateChildWindows(Wnd->hWnd);
         MsgNotifyPaintAll();
     }
@@ -2901,6 +3137,8 @@ Return Value:
         }
         KsReleaseSpinLock(&gWindowListLock, ListIrql);
 
+        MsgPostToWindow(Wnd->hWnd, WM_SIZE, SIZE_MINIMIZED, MAKELPARAM(0, 0), FALSE);
+
         if (OldFocusHwnd != NULL && OldFocusHwnd != NewFocusHwnd)
         {
             MsgPostToWindow(OldFocusHwnd, WM_KILLFOCUS, (WPARAM)NewFocusHwnd, 0, FALSE);
@@ -2921,10 +3159,6 @@ Return Value:
 
         if (GpActiveDesktop == NULL || Desktop == GpActiveDesktop)
         {
-            EngHidePointer();
-            EngFillDesktopRect(OldX, OldY, OldW, OldH,
-                               WndGetDesktopBgColor(GpActiveDesktop));
-            EngShowPointer();
             if (NextTop != NULL)
             {
                 WndInvalidateChildWindows(NextTop->hWnd);
@@ -2965,12 +3199,13 @@ Return Value:
         /* Angkat ke depan & jadikan foreground window aktif di taskbar */
         VeaUserSetForegroundWindow(Wnd->hWnd);
 
+        if (WasMaxOrMin)
+        {
+            WndPostSizeAndMove(Wnd, SIZE_RESTORED);
+        }
+
         if (WasMaxOrMin && (GpActiveDesktop == NULL || Wnd->Desktop == GpActiveDesktop))
         {
-            EngHidePointer();
-            EngFillDesktopRect(OldX, OldY, OldW, OldH,
-                               WndGetDesktopBgColor(GpActiveDesktop));
-            EngShowPointer();
             WndInvalidateChildWindows(Wnd->hWnd);
             UserInvalidateAllWindows();
         }
@@ -3143,6 +3378,7 @@ Return Value:
     BOOLEAN IsChild    = ((Wnd->Style & WS_CHILD) != 0);
     BOOLEAN WasVisible = ((Wnd->Style & WS_VISIBLE) != 0);
     PDESKTOP_OBJECT Desktop = Wnd->Desktop;
+    PWINDOW_STATION_OBJECT WinSta = NULL;
 
     /* Pulihkan shadow SEBELUM Wnd dicabut dari gWindowListHead dan Magic di-nolkan */
     if (!IsChild && (GpActiveDesktop == NULL || Desktop == GpActiveDesktop))
@@ -3180,11 +3416,25 @@ Return Value:
     Wnd->Magic = 0;
     Wnd->Used  = FALSE;
 
+    if (Wnd->pSBInfo != NULL)
+    {
+        GDI_POOL_FREE(Wnd->pSBInfo);
+        Wnd->pSBInfo = NULL;
+    }
+
+    if (Wnd->WndExtra != NULL)
+    {
+        WND_POOL_FREE(Wnd->WndExtra);
+        Wnd->WndExtra = NULL;
+        Wnd->cbWndExtra = 0;
+    }
+
     /* 4. Cabut dari Desktop & pindahkan fokus/foreground ke window berikutnya */
     if (Desktop)
     {
         KIRQL DeskIrql;
         KsAcquireSpinLock(&Desktop->Lock, &DeskIrql);
+        WinSta = Desktop->ParentWinSta;
 
         if (Desktop->TaskmanWindow == hWnd)
         {
@@ -3250,6 +3500,22 @@ Return Value:
 
     KsReleaseSpinLock(&gWindowListLock, OldIrql);
 
+    if (WinSta)
+    {
+        UlAcquireFastMutex(&WinSta->ClipLock);
+        if (WinSta->ClipIsOpen && WinSta->ClipOpenWindow == hWnd)
+        {
+            WinSta->ClipIsOpen      = FALSE;
+            WinSta->ClipOpenWindow  = NULL;
+            WinSta->ClipOpenProcess = NULL;
+        }
+        if (WinSta->ClipOwnerWindow == hWnd)
+        {
+            WinSta->ClipOwnerWindow = NULL;
+        }
+        UlReleaseFastMutex(&WinSta->ClipLock);
+    }
+
     if (WasTaskbarEligible)
     {
         WndNotifyShellHook(Desktop, HSHELL_WINDOWDESTROYED, hWnd);
@@ -3277,10 +3543,6 @@ Return Value:
     if (!IsChild && WasVisible && OldW > 0 && OldH > 0 &&
         (GpActiveDesktop == NULL || Desktop == GpActiveDesktop))
     {
-        EngHidePointer();
-        EngFillDesktopRect(OldX, OldY, OldW, OldH,
-                           WndGetDesktopBgColor(GpActiveDesktop));
-        EngShowPointer();
 
         if (NextTop != NULL)
         {
@@ -3477,8 +3739,8 @@ Return Value:
             Top    = Wnd->Y;
             Right  = Wnd->X + (LONG)Wnd->Width;
             Bottom = Wnd->Y + (LONG)Wnd->Height;
-            OrigX  = Framed ? (Wnd->X + WND_BORDER_WIDTH)    : Wnd->X;
-            OrigY  = Framed ? (Wnd->Y + WND_TITLEBAR_HEIGHT) : Wnd->Y;
+            OrigX  = Framed ? (Wnd->X + WND_BORDER_WIDTH) : Wnd->X;
+            OrigY  = Framed ? (Wnd->Y + WND_TITLEBAR_HEIGHT + (Wnd->hMenu != NULL ? WND_MENUBAR_HEIGHT : 0)) : Wnd->Y;
         }
 
         if (ScreenX >= Left && ScreenX < Right && ScreenY >= Top && ScreenY < Bottom)
@@ -3559,6 +3821,82 @@ Return Value:
     KsReleaseSpinLock(&gWindowListLock, OldIrql);
 
     return Cur;
+}
+
+static BOOLEAN
+WndIsDoubleClick(
+    IN PWND_OBJECT Target,
+    IN ULONG ButtonIndex
+)
+{
+    PMOUSE_CLICK_STATE Click = &gMouseClickState[ButtonIndex];
+    ULONG DoubleClickTime;
+    LONG DoubleClickWidth;
+    LONG DoubleClickHeight;
+    ULONGLONG CurrentTime;
+    LONG DeltaX;
+    LONG DeltaY;
+    KIRQL OldIrql;
+
+    KsAcquireSpinLock(&gSysParams.Lock, &OldIrql);
+    DoubleClickTime = gSysParams.DoubleClickTime;
+    DoubleClickWidth = gSysParams.DoubleClickWidth;
+    DoubleClickHeight = gSysParams.DoubleClickHeight;
+    KsReleaseSpinLock(&gSysParams.Lock, OldIrql);
+
+    CurrentTime = KsQueryInterruptTime() / 10000ULL;
+
+    if (Click->LastClickValid &&
+        Click->LastClickWindow == Target->hWnd &&
+        CurrentTime - Click->LastClickTime <= DoubleClickTime)
+    {
+        DeltaX = gCursorX - Click->LastClickX;
+        DeltaY = gCursorY - Click->LastClickY;
+        if (DeltaX < 0) DeltaX = -DeltaX;
+        if (DeltaY < 0) DeltaY = -DeltaY;
+
+        if (DeltaX <= DoubleClickWidth && DeltaY <= DoubleClickHeight)
+        {
+            Click->LastClickValid = FALSE;
+            Click->ClickPending = TRUE;
+            Click->DoubleClickDown = TRUE;
+            Click->PressedWindow = Target->hWnd;
+            return TRUE;
+        }
+    }
+
+    Click->ClickPending = TRUE;
+    Click->DoubleClickDown = FALSE;
+    Click->PressedWindow = Target->hWnd;
+    Click->PressedX = gCursorX;
+    Click->PressedY = gCursorY;
+    return FALSE;
+}
+
+static VOID
+WndFinishMouseClick(
+    IN PWND_OBJECT Target,
+    IN ULONG ButtonIndex
+)
+{
+    PMOUSE_CLICK_STATE Click = &gMouseClickState[ButtonIndex];
+
+    if (Click->ClickPending && !Click->DoubleClickDown &&
+        Click->PressedWindow == Target->hWnd)
+    {
+        Click->LastClickWindow = Click->PressedWindow;
+        Click->LastClickX = Click->PressedX;
+        Click->LastClickY = Click->PressedY;
+        Click->LastClickTime = KsQueryInterruptTime() / 10000ULL;
+        Click->LastClickValid = TRUE;
+    }
+    else
+    {
+        Click->LastClickValid = FALSE;
+    }
+
+    Click->ClickPending = FALSE;
+    Click->DoubleClickDown = FALSE;
 }
 
 VOID
@@ -3741,7 +4079,6 @@ Return Value:
             if (FgChanged)
             {
                 WndInvalidateChildWindows(ActiveTop->hWnd);
-                MsgNotifyPaintAll();
                 WndNotifyShellHook(Desktop, HSHELL_WINDOWACTIVATED, ActiveTaskHwnd);
             }
         }
@@ -3778,6 +4115,31 @@ Return Value:
 
     /* Kirim koordinat LAYAR di lParam; msg.c yang akan menerjemahkan via WM_NCHITTEST */
     LONG_PTR ScreenLParam = ((LONG_PTR)(SHORT)gCursorY << 16) | ((ULONG_PTR)(USHORT)gCursorX);
+    ULONG LeftDownMessage = WM_LBUTTONDOWN;
+    ULONG RightDownMessage = WM_RBUTTONDOWN;
+    ULONG MiddleDownMessage = WM_MBUTTONDOWN;
+
+    if (Mou->ButtonFlags & MOUSE_LEFT_BUTTON_DOWN)
+    {
+        if (WndIsDoubleClick(Target, 0))
+        {
+            LeftDownMessage = WM_LBUTTONDBLCLK;
+        }
+    }
+    if (Mou->ButtonFlags & MOUSE_RIGHT_BUTTON_DOWN)
+    {
+        if (WndIsDoubleClick(Target, 1))
+        {
+            RightDownMessage = WM_RBUTTONDBLCLK;
+        }
+    }
+    if (Mou->ButtonFlags & MOUSE_MIDDLE_BUTTON_DOWN)
+    {
+        if (WndIsDoubleClick(Target, 2))
+        {
+            MiddleDownMessage = WM_MBUTTONDBLCLK;
+        }
+    }
 
     if (Moved)
     {
@@ -3785,31 +4147,35 @@ Return Value:
     }
     if (Mou->ButtonFlags & MOUSE_LEFT_BUTTON_DOWN)
     {
-        MsgPostMouseMessage(Target->hWnd, WM_LBUTTONDOWN, gMouseButtonState, ScreenLParam);
+        MsgPostMouseMessage(Target->hWnd, LeftDownMessage, gMouseButtonState, ScreenLParam);
     }
     if (Mou->ButtonFlags & MOUSE_LEFT_BUTTON_UP)
     {
         MsgPostMouseMessage(Target->hWnd, WM_LBUTTONUP, gMouseButtonState, ScreenLParam);
+        WndFinishMouseClick(Target, 0);
     }
     if (Mou->ButtonFlags & MOUSE_RIGHT_BUTTON_DOWN)
     {
-        MsgPostMouseMessage(Target->hWnd, WM_RBUTTONDOWN, gMouseButtonState, ScreenLParam);
+        MsgPostMouseMessage(Target->hWnd, RightDownMessage, gMouseButtonState, ScreenLParam);
     }
     if (Mou->ButtonFlags & MOUSE_RIGHT_BUTTON_UP)
     {
         MsgPostMouseMessage(Target->hWnd, WM_RBUTTONUP, gMouseButtonState, ScreenLParam);
+        WndFinishMouseClick(Target, 1);
     }
     if (Mou->ButtonFlags & MOUSE_MIDDLE_BUTTON_DOWN)
     {
-        MsgPostMouseMessage(Target->hWnd, WM_MBUTTONDOWN, gMouseButtonState, ScreenLParam);
+        MsgPostMouseMessage(Target->hWnd, MiddleDownMessage, gMouseButtonState, ScreenLParam);
     }
     if (Mou->ButtonFlags & MOUSE_MIDDLE_BUTTON_UP)
     {
         MsgPostMouseMessage(Target->hWnd, WM_MBUTTONUP, gMouseButtonState, ScreenLParam);
+        WndFinishMouseClick(Target, 2);
     }
+    
     if (Mou->ButtonFlags & MOUSE_WHEEL)
     {
-        ULONG_PTR WheelWParam = ((ULONG_PTR)(USHORT)Mou->ButtonData << 16) | gMouseButtonState;
+        ULONG_PTR WheelWParam = ((ULONG_PTR)(USHORT)Mou->ButtonData << 16) | IptGetMouseKeyState();
         MsgPostMouseMessage(Target->hWnd, WM_MOUSEWHEEL, WheelWParam, ScreenLParam);
     }
 
@@ -4405,6 +4771,11 @@ Return Value:
             KsReleaseSpinLock(&gWindowListLock, ListIrql);
         }
 
+        if (PrevFg && PrevFg != TargetTop)
+        {
+            MsgNotifyPaint(PrevFg->OwnerThread);
+        }
+
         if (PrevFg) WndDereference(PrevFg);
         if (PrevFocus) WndDereference(PrevFocus);
     }
@@ -4412,7 +4783,7 @@ Return Value:
     IptFocusWindow = NewFocusHwnd;
     TargetTop->NeedsPaint = TRUE;
     WndInvalidateChildWindows(TargetTop->hWnd);
-    MsgNotifyPaintAll();
+    MsgNotifyPaint(TargetTop->OwnerThread);
 
     if (OldFocusHwnd != NULL && OldFocusHwnd != NewFocusHwnd)
     {
@@ -4905,8 +5276,9 @@ Return Value:
 
     if (Framed)
     {
+        LONG TopInset = WND_TITLEBAR_HEIGHT + (Wnd->hMenu != NULL ? WND_MENUBAR_HEIGHT : 0);
         ClientW -= (2 * WND_BORDER_WIDTH);
-        ClientH -= (WND_TITLEBAR_HEIGHT + WND_BORDER_WIDTH);
+        ClientH -= (TopInset + WND_BORDER_WIDTH);
         if (ClientW < 0) ClientW = 0;
         if (ClientH < 0) ClientH = 0;
     }

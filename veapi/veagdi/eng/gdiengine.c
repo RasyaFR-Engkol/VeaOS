@@ -687,6 +687,11 @@ GdipBlitSurface(
         return TRUE;
     }
 
+    ULONG RetryCount = 0;
+
+RetryBlit:
+    LONG StartSeq = gWindowLayoutSeq;
+    BOOLEAN NeedRetry = FALSE;
     PGDI_SURFACE_VIEW_BATCH Batch = NULL;
     ULONG ViewCount = GdipAcquireSurfaceViews(Dc, &Batch);
     if (ViewCount == 0)
@@ -698,6 +703,14 @@ GdipBlitSurface(
     {
         for (ULONG i = 0; i < ViewCount; i++)
         {
+            /* Kalau ada window pindah saat blit berjalan, batal & hitung ulang visible rects */
+            if (Dc->hWnd != NULL && !Dc->IsMemoryDc &&
+                gWindowLayoutSeq != StartSeq && RetryCount < 8)
+            {
+                NeedRetry = TRUE;
+                break;
+            }
+
             LONGLONG ViewX = (LONGLONG)Dc->OriginX + DstX - Batch->OriginsX[i];
             LONGLONG ViewY = (LONGLONG)Dc->OriginY + DstY - Batch->OriginsY[i];
 
@@ -744,6 +757,13 @@ GdipBlitSurface(
     _VEA_END
 
     GdipReleaseSurfaceViews(Batch);
+
+    if (NeedRetry)
+    {
+        RetryCount++;
+        goto RetryBlit;
+    }
+
     return TRUE;
 }
 
@@ -1189,6 +1209,84 @@ VeaGdiInvertRect(
 
 BOOLEAN
 VEAPI
+VeaGdiDrawFocusRect(
+    IN HDC hdc,
+    IN CONST PRECT lprc
+)
+{
+    PGDI_DC_OBJECT Dc = VeaGdiGetDc(hdc);
+    RECT Rect;
+
+    if (!Dc || !VeaGdiCopyFromCaller(&Rect, lprc, sizeof(Rect)) ||
+        Rect.left >= Rect.right || Rect.top >= Rect.bottom)
+    {
+        return FALSE;
+    }
+
+    PGDI_SURFACE_VIEW_BATCH Batch = NULL;
+    ULONG ViewCount = GdipAcquireSurfaceViews(Dc, &Batch);
+    if (ViewCount == 0)
+    {
+        return (Dc->hWnd != NULL);
+    }
+
+    for (ULONG i = 0; i < ViewCount; i++)
+    {
+        LONG X, Y;
+        ULONG Width, Height;
+        if (!VeaGdiMapRect(Dc, Batch->OriginsX[i], Batch->OriginsY[i], &Rect,
+                           &Batch->Views[i], &X, &Y, &Width, &Height))
+        {
+            GdipReleaseSurfaceViews(Batch);
+            return FALSE;
+        }
+
+        if (Width == 0 || Height == 0)
+        {
+            continue;
+        }
+
+        for (ULONG Column = 0; Column < Width; Column++)
+        {
+            if ((Column & 3) < 2)
+            {
+                EngInvertRect32(&Batch->Views[i], X + (LONG)Column, Y, 1, 1);
+                if (Height > 1)
+                {
+                    EngInvertRect32(&Batch->Views[i], X + (LONG)Column,
+                                    Y + (LONG)Height - 1, 1, 1);
+                }
+            }
+        }
+
+        for (ULONG Row = 1; Row + 1 < Height; Row++)
+        {
+            if ((Row & 3) < 2)
+            {
+                EngInvertRect32(&Batch->Views[i], X, Y + (LONG)Row, 1, 1);
+                if (Width > 1)
+                {
+                    EngInvertRect32(&Batch->Views[i], X + (LONG)Width - 1,
+                                    Y + (LONG)Row, 1, 1);
+                }
+            }
+        }
+
+        GdiAccumulateDirtyRect(
+            Dc,
+            Batch->OriginsX[i] + X,
+            Batch->OriginsY[i] + Y,
+            Batch->OriginsX[i] + X + (LONG)Width,
+            Batch->OriginsY[i] + Y + (LONG)Height
+        );
+    }
+
+    GdipReleaseSurfaceViews(Batch);
+    return TRUE;
+}
+
+BOOLEAN
+VEAPI
 VeaGdiGradientFill(
     IN HDC hdc,
     IN CONST PRECT lprc,
@@ -1325,6 +1423,51 @@ VeaGdiAlphaBlend(
     return VeaGdiBlit(hdc, DstX, DstY, Width, Height, Pixels,
                       SourceWidth, SourceHeight, SrcX, SrcY,
                       Alpha, VeaGdiBlitAlpha);
+}
+
+BOOLEAN
+VEAPI
+VeaUserDrawIcon(
+    IN HDC hdc,
+    IN INT X,
+    IN INT Y,
+    IN HICON hIcon
+)
+{
+    PCUR_OBJECT Icon = (PCUR_OBJECT)VpLookupHandle(
+        (HANDLE)hIcon,
+        VEA_TYPE_ICON,
+        TRUE
+    );
+    if (!Icon || Icon->Magic != CUR_OBJECT_MAGIC || !Icon->IsIcon ||
+        Icon->Width == 0 || Icon->Height == 0 ||
+        Icon->OwnerProcess != (PEPROCESS)PtGetCurrentProcess())
+    {
+        return FALSE;
+    }
+
+    VEAGDI_SURFACE Source;
+    RtlZeroMemory(&Source, sizeof(Source));
+    Source.Width = Icon->Width;
+    Source.Height = Icon->Height;
+    Source.Pitch = Icon->Width * sizeof(ULONG);
+    Source.BitsPerPixel = 32;
+    Source.BytesPerPixel = sizeof(ULONG);
+    Source.Scan0 = Icon->Pixels;
+    Source.BufferSize = (SIZE_T)Source.Pitch * Source.Height;
+
+    return GdipBlitSurface(
+        hdc,
+        X,
+        Y,
+        Icon->Width,
+        Icon->Height,
+        &Source,
+        0,
+        0,
+        255,
+        VeaGdiBlitAlpha
+    );
 }
 
 BOOLEAN
@@ -1488,9 +1631,11 @@ VeaUserGetDCEx(
 
     if (IsChild)
     {
+        ULONG SbRight = 0, SbBottom = 0;
+        WndGetScrollBarInsets(Wnd, &SbRight, &SbBottom);
         WndGetClippedClientRect(Wnd, &OriginX, &OriginY, &ClipL, &ClipT, &ClipR, &ClipB);
-        Width  = Wnd->Width;
-        Height = Wnd->Height;
+        Width  = (Wnd->Width  > SbRight)  ? (Wnd->Width  - SbRight)  : 0;
+        Height = (Wnd->Height > SbBottom) ? (Wnd->Height - SbBottom) : 0;
     }
     else if (Flags & DCX_WINDOW)
     {
@@ -1505,20 +1650,30 @@ VeaUserGetDCEx(
     }
     else
     {
-        BOOLEAN Framed = !((Wnd->Style & WS_POPUP) && ((Wnd->Style & WS_CAPTION) != WS_CAPTION));
-        OriginX = Framed ? (Wnd->X + WND_BORDER_WIDTH)    : Wnd->X;
-        OriginY = Framed ? (Wnd->Y + WND_TITLEBAR_HEIGHT) : Wnd->Y;
-        Width   = Framed
-                  ? ((Wnd->Width > (2 * WND_BORDER_WIDTH)) ? (Wnd->Width - (2 * WND_BORDER_WIDTH)) : 0)
-                  : Wnd->Width;
-        Height  = Framed
-                  ? ((Wnd->Height > (WND_TITLEBAR_HEIGHT + WND_BORDER_WIDTH))
-                     ? (Wnd->Height - WND_TITLEBAR_HEIGHT - WND_BORDER_WIDTH) : 0)
-                  : Wnd->Height;
-        ClipL   = OriginX;
-        ClipT   = OriginY;
-        ClipR   = OriginX + (LONG)Width;
-        ClipB   = OriginY + (LONG)Height;
+        BOOLEAN Framed = WndHasFrame(Wnd);
+        LONG TopInset = Framed
+                        ? (WND_TITLEBAR_HEIGHT + (Wnd->hMenu != NULL ? WND_MENUBAR_HEIGHT : 0))
+                        : 0;
+        ULONG SbRight = 0, SbBottom = 0;
+        WndGetScrollBarInsets(Wnd, &SbRight, &SbBottom);
+
+        OriginX = Framed ? (Wnd->X + WND_BORDER_WIDTH) : Wnd->X;
+        OriginY = Framed ? (Wnd->Y + TopInset)         : Wnd->Y;
+
+        ULONG BaseW = Framed
+                    ? ((Wnd->Width > (2 * WND_BORDER_WIDTH)) ? (Wnd->Width - (2 * WND_BORDER_WIDTH)) : 0)
+                    : Wnd->Width;
+        ULONG BaseH = Framed
+                    ? ((Wnd->Height > (ULONG)(TopInset + WND_BORDER_WIDTH))
+                        ? (Wnd->Height - (ULONG)TopInset - WND_BORDER_WIDTH) : 0)
+                    : Wnd->Height;
+
+        Width  = (BaseW > SbRight)  ? (BaseW - SbRight)  : 0;
+        Height = (BaseH > SbBottom) ? (BaseH - SbBottom) : 0;
+        ClipL  = OriginX;
+        ClipT  = OriginY;
+        ClipR  = OriginX + (LONG)Width;
+        ClipB  = OriginY + (LONG)Height;
     }
 
     WndDereference(Wnd);
@@ -1581,6 +1736,11 @@ VeaGdiStretchBlt(
     VEAGDI_SURFACE SrcView;
     GdipInitBitmapSourceSurface(SrcBmp, &SrcView);
 
+    ULONG RetryCount = 0;
+
+RetryStretch:
+    LONG StartSeq = gWindowLayoutSeq;
+    BOOLEAN NeedRetry = FALSE;
     PGDI_SURFACE_VIEW_BATCH Batch = NULL;
     ULONG ViewCount = GdipAcquireSurfaceViews(Dc, &Batch);
     if (ViewCount == 0)
@@ -1611,6 +1771,15 @@ VeaGdiStretchBlt(
 
             for (LONG dy = ClipT; dy < ClipB; dy++)
             {
+                /* Cek tiap 16 baris scanline apakah ada window yang bergeser */
+                if (Dc->hWnd != NULL && !Dc->IsMemoryDc &&
+                    ((dy - ClipT) & 15) == 0 &&
+                    gWindowLayoutSeq != StartSeq && RetryCount < 8)
+                {
+                    NeedRetry = TRUE;
+                    break;
+                }
+
                 ULONG RelY = (ULONG)((LONGLONG)dy - ViewY);
                 ULONG Sy   = (ULONG)SrcY + (RelY * SrcHeight) / DstHeight;
                 PULONG SrcRow = (PULONG)((PUCHAR)SrcView.Scan0 + (SIZE_T)Sy * SrcView.Pitch);
@@ -1622,6 +1791,11 @@ VeaGdiStretchBlt(
                     ULONG Sx   = (ULONG)SrcX + (RelX * SrcWidth) / DstWidth;
                     DstRow[dx] = SrcRow[Sx];
                 }
+            }
+
+            if (NeedRetry)
+            {
+                break;
             }
 
             GdiAccumulateDirtyRect(
@@ -1641,6 +1815,13 @@ VeaGdiStretchBlt(
     _VEA_END
 
     GdipReleaseSurfaceViews(Batch);
+
+    if (NeedRetry)
+    {
+        RetryCount++;
+        goto RetryStretch;
+    }
+
     return TRUE;
 }
 

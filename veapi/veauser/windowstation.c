@@ -40,6 +40,15 @@ WndWinStaDelete(
         GpInteractiveWindowStation = NULL;
     }
 
+    for (ULONG i = 0; i < CLIP_MAX_ENTRIES; i++)
+    {
+        if (WinSta->ClipEntries[i].Used && WinSta->ClipEntries[i].Data != NULL)
+        {
+            WND_POOL_FREE(WinSta->ClipEntries[i].Data);
+            WinSta->ClipEntries[i].Data = NULL;
+        }
+    }
+
     DPRINT("[VEAPI/WINSTA] WindowStation '%s' deleted (%p)\n",
            WinSta->Name.Buffer ? WinSta->Name.Buffer : "<unnamed>",
            WinSta);
@@ -187,6 +196,7 @@ UserInitializeWindowStations(VOID)
     RtlZeroMemory(WinSta0, sizeof(WINDOW_STATION_OBJECT));
     RtlInitAnsiString(&WinSta0->Name, "WinSta0");
     KsInitializeSpinlock(&WinSta0->Lock);
+    UlInitializeFastMutex(&WinSta0->ClipLock);
     InitializeListHead(&WinSta0->DesktopListHead);
 
     Status = ObInsertObject(WinSta0, NULL, VEA_STANDARD_RIGHTS_ALL | 0x037F, 0, NULL, &GhWinSta0);

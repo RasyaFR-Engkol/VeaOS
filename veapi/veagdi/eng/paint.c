@@ -79,7 +79,7 @@ WndSubtractRect(
     return Count;
 }
 
-static FORCEINLINE BOOLEAN
+BOOLEAN
 WndHasFrame(
     IN PWND_OBJECT Wnd
 )
@@ -374,6 +374,70 @@ WndComputeVisibleRects(
         return 0;
     }
 
+    PWND_OBJECT CurrChild = Wnd;
+    ULONG ChildDepth = 0;
+    while (CurrChild && (CurrChild->Style & WS_CHILD) && ChildDepth < 64 && Count > 0)
+    {
+        if (CurrChild->Style & WS_CLIPSIBLINGS)
+        {
+            for (Entry = CurrChild->GlobalListEntry.Flink;
+                 Entry != &gWindowListHead && Count > 0;
+                 Entry = Entry->Flink)
+            {
+                PWND_OBJECT Cand = CONTAINING_RECORD(Entry, WND_OBJECT, GlobalListEntry);
+                if (Cand->Magic != WND_OBJECT_MAGIC || !Cand->Used ||
+                    !(Cand->Style & WS_CHILD) || !(Cand->Style & WS_VISIBLE))
+                {
+                    continue;
+                }
+
+                if (Cand->hWndParent != CurrChild->hWndParent)
+                {
+                    continue;
+                }
+
+                LONG SibX = 0, SibY = 0;
+                WndGetClientOriginOnScreen(Cand, &SibX, &SibY);
+
+                RECT Occ;
+                Occ.left   = SibX;
+                Occ.top    = SibY;
+                Occ.right  = SibX + (LONG)Cand->Width;
+                Occ.bottom = SibY + (LONG)Cand->Height;
+
+                ULONG NextCount = 0;
+                for (ULONG i = 0; i < Count; i++)
+                {
+                    RECT Parts[4];
+                    ULONG PartCount = WndSubtractRect(&OutRects[i], &Occ, Parts);
+
+                    if (NextCount + PartCount > MaxRects)
+                    {
+                        if (NextCount < MaxRects)
+                        {
+                            NextCount++;
+                        }
+                        continue;
+                    }
+
+                    for (ULONG p = 0; p < PartCount; p++)
+                    {
+                        NextRects[NextCount++] = Parts[p];
+                    }
+                }
+
+                Count = NextCount;
+                if (Count > 0)
+                {
+                    RtlCopyMemory(OutRects, NextRects, Count * sizeof(RECT));
+                }
+            }
+        }
+
+        CurrChild = WndLookupHandleLocked(CurrChild->hWndParent);
+        ChildDepth++;
+    }
+
     /* Telusuri semua top-level window DI ATAS TopSelf dalam Z-order (Flink -> Blink) */
     for (Entry = TopSelf->GlobalListEntry.Flink;
          Entry != &gWindowListHead && Count > 0;
@@ -451,7 +515,7 @@ WndGetClientOriginOnScreen(
             if (WndHasFrame(Curr))
             {
                 X += WND_BORDER_WIDTH;
-                Y += WND_TITLEBAR_HEIGHT;
+                Y += WND_TITLEBAR_HEIGHT + (Curr->hMenu != NULL ? WND_MENUBAR_HEIGHT : 0);
             }
             break;
         }
@@ -477,15 +541,17 @@ WndGetClippedClientRect(
     KIRQL OldIrql;
     LONG Ox = 0;
     LONG Oy = 0;
+    ULONG WndSbR = 0, WndSbB = 0;
 
     KsAcquireSpinLock(&gWindowListLock, &OldIrql);
 
     WndGetClientOriginOnScreen(Wnd, &Ox, &Oy);
+    WndGetScrollBarInsets(Wnd, &WndSbR, &WndSbB);
 
     LONG Cl = Ox;
     LONG Ct = Oy;
-    LONG Cr = Ox + (LONG)Wnd->Width;
-    LONG Cb = Oy + (LONG)Wnd->Height;
+    LONG Cr = Ox + ((Wnd->Width  > WndSbR) ? (LONG)(Wnd->Width  - WndSbR) : 0);
+    LONG Cb = Oy + ((Wnd->Height > WndSbB) ? (LONG)(Wnd->Height - WndSbB) : 0);
 
     /* Jika WS_CHILD, potong area gambar terhadap client rect semua parent-nya */
     if (Wnd->Style & WS_CHILD)
@@ -496,17 +562,19 @@ WndGetClippedClientRect(
         {
             LONG Px = 0;
             LONG Py = 0;
+            ULONG ParSbR = 0, ParSbB = 0;
             WndGetClientOriginOnScreen(Parent, &Px, &Py);
+            WndGetScrollBarInsets(Parent, &ParSbR, &ParSbB);
 
             LONG PLeft   = Px;
             LONG PTop    = Py;
-            LONG PRight  = Px + (LONG)Parent->Width;
-            LONG PBottom = Py + (LONG)Parent->Height;
+            LONG PRight  = Px + (LONG)Parent->Width - (LONG)ParSbR;
+            LONG PBottom = Py + (LONG)Parent->Height - (LONG)ParSbB;
 
             if (!(Parent->Style & WS_CHILD) && WndHasFrame(Parent))
             {
-                PRight  = Parent->X + (LONG)Parent->Width - WND_BORDER_WIDTH;
-                PBottom = Parent->Y + (LONG)Parent->Height - WND_BORDER_WIDTH;
+                PRight  = Parent->X + (LONG)Parent->Width  - WND_BORDER_WIDTH - (LONG)ParSbR;
+                PBottom = Parent->Y + (LONG)Parent->Height - WND_BORDER_WIDTH - (LONG)ParSbB;
             }
 
             if (Cl < PLeft)   Cl = PLeft;
@@ -623,6 +691,7 @@ VeaUserBeginPaint(
     PAINTSTRUCT LocalPs;
     BOOLEAN IsUser = (KeGetPreviousMode() == UserMode);
     BOOLEAN IsChild;
+    BOOLEAN DidErase = FALSE;
     LONG ClientX;
     LONG ClientY;
     LONG ClipL, ClipT, ClipR, ClipB;
@@ -645,8 +714,6 @@ VeaUserBeginPaint(
         }
     }
 
-    Wnd->NeedsPaint = FALSE;
-
     /* Tolak menggambar ke layar jika desktop window ini sedang tidak aktif */
     if (GpActiveDesktop != NULL && Wnd->Desktop != GpActiveDesktop)
     {
@@ -656,13 +723,21 @@ VeaUserBeginPaint(
 
     EngHidePointer();
 
+    /* Ambil snapshot posisi + dirty rect secara atomik di bawah lock */
     KIRQL GeomIrql;
     KsAcquireSpinLock(&gWindowListLock, &GeomIrql);
-    LONG  SnapX = Wnd->X;
-    LONG  SnapY = Wnd->Y;
-    ULONG SnapW = Wnd->Width;
-    ULONG SnapH = Wnd->Height;
-    IsChild     = ((Wnd->Style & WS_CHILD) != 0);
+    LONG    SnapX      = Wnd->X;
+    LONG    SnapY      = Wnd->Y;
+    ULONG   SnapW      = Wnd->Width;
+    ULONG   SnapH      = Wnd->Height;
+    BOOLEAN HasDirty   = Wnd->HasUpdateRect;
+    BOOLEAN DoNcPaint  = Wnd->NeedsNcPaint;
+    RECT    SnapDirty  = Wnd->UpdateRect;
+    Wnd->NeedsPaint    = FALSE;
+    Wnd->NeedsNcPaint  = FALSE;
+    Wnd->HasUpdateRect = FALSE;
+    RtlZeroMemory(&Wnd->UpdateRect, sizeof(RECT));
+    IsChild            = ((Wnd->Style & WS_CHILD) != 0);
     KsReleaseSpinLock(&gWindowListLock, GeomIrql);
 
     if (!IsChild)
@@ -673,6 +748,16 @@ VeaUserBeginPaint(
             SnapX + (LONG)SnapW,
             SnapY + (LONG)SnapH
         };
+
+        /* Batasi area frame ke dirty rect HANYA jika non-client (scrollbar/frame) tidak diminta redraw */
+        if (HasDirty && !DoNcPaint)
+        {
+            if (SnapDirty.left   > FrameBounds.left)   FrameBounds.left   = SnapDirty.left;
+            if (SnapDirty.top    > FrameBounds.top)    FrameBounds.top    = SnapDirty.top;
+            if (SnapDirty.right  < FrameBounds.right)  FrameBounds.right  = SnapDirty.right;
+            if (SnapDirty.bottom < FrameBounds.bottom) FrameBounds.bottom = SnapDirty.bottom;
+        }
+
         PRECT FrameVis = GdipAllocClipRects();
         if (!FrameVis)
         {
@@ -681,38 +766,49 @@ VeaUserBeginPaint(
             return NULL;
         }
 
-        ULONG FrameVisCount = WndComputeVisibleRects(
-            Wnd,
-            &FrameBounds,
-            FrameVis,
-            MAX_VISIBLE_CLIP_RECTS
-        );
+        ULONG FrameVisCount = (FrameBounds.left < FrameBounds.right && FrameBounds.top < FrameBounds.bottom)
+            ? WndComputeVisibleRects(Wnd, &FrameBounds, FrameVis, MAX_VISIBLE_CLIP_RECTS)
+            : 0;
 
-        /* Assign ke variabel luar (JANGAN tulis LONG/ULONG lagi di depan!) */
+        LONG TopInset = WndHasFrame(Wnd)
+                      ? (WND_TITLEBAR_HEIGHT + (Wnd->hMenu != NULL ? WND_MENUBAR_HEIGHT : 0))
+                      : 0;
+
         ClientX = WndHasFrame(Wnd) ? (SnapX + WND_BORDER_WIDTH) : SnapX;
-        ClientY = WndHasFrame(Wnd) ? (SnapY + WND_TITLEBAR_HEIGHT) : SnapY;
-        ClientW = WndHasFrame(Wnd)
-                  ? ((SnapW > 2 * WND_BORDER_WIDTH) ? (SnapW - 2 * WND_BORDER_WIDTH) : 0)
-                  : SnapW;
-        ClientH = WndHasFrame(Wnd)
-                  ? ((SnapH > WND_TITLEBAR_HEIGHT + WND_BORDER_WIDTH)
-                     ? (SnapH - WND_TITLEBAR_HEIGHT - WND_BORDER_WIDTH) : 0)
-                  : SnapH;
+        ClientY = SnapY + TopInset;
+        
+        ULONG SbRight = 0, SbBottom = 0;
+        WndGetScrollBarInsets(Wnd, &SbRight, &SbBottom);
 
-        if (WndHasFrame(Wnd))
+        ULONG BaseW = WndHasFrame(Wnd)
+                    ? ((SnapW > 2 * WND_BORDER_WIDTH) ? (SnapW - 2 * WND_BORDER_WIDTH) : 0)
+                    : SnapW;
+        ULONG BaseH = WndHasFrame(Wnd)
+                    ? ((SnapH > (ULONG)(TopInset + WND_BORDER_WIDTH))
+                        ? (SnapH - (ULONG)(TopInset + WND_BORDER_WIDTH)) : 0)
+                    : SnapH;
+
+        ClientW = (BaseW > SbRight)  ? (BaseW - SbRight)  : 0;
+        ClientH = (BaseH > SbBottom) ? (BaseH - SbBottom) : 0;
+
+        if (WndHasFrame(Wnd) && FrameVisCount > 0)
         {
             BOOLEAN IsActive = (GpActiveDesktop == NULL ||
-                        GpActiveDesktop->ForegroundWindow == Wnd->hWnd);
+                                GpActiveDesktop->ForegroundWindow == Wnd->hWnd);
             WndDrawLunaWindowFrame(Target, Wnd, FrameVis, FrameVisCount, SnapX, SnapY, SnapW, SnapH, IsActive);
         }
 
-        if (ClientW > 0 && ClientH > 0)
+        if ((SbRight > 0 || SbBottom > 0) && FrameVisCount > 0)
+        {
+            WndDrawNonClientScrollBars(Target, Wnd, FrameVis, FrameVisCount,
+                                        ClientX, ClientY, ClientW, ClientH, SbRight, SbBottom);
+        }
+
+        /* Hanya fill background jika window memang punya hbrBackground */
+        if (ClientW > 0 && ClientH > 0 && Wnd->hbrBackground != NULL && FrameVisCount > 0)
         {
             ULONG BgColor = 0xFFFFFFFF;
-            if (Wnd->hbrBackground != NULL)
-            {
-                GdipResolveBrushColor(Wnd->hbrBackground, &BgColor);
-            }
+            GdipResolveBrushColor(Wnd->hbrBackground, &BgColor);
 
             WndFillClippedFrameRect(
                 Target,
@@ -724,6 +820,7 @@ VeaUserBeginPaint(
                 ClientH,
                 BgColor
             );
+            DidErase = TRUE;
         }
 
         GdipFreeClipRects(FrameVis);
@@ -733,15 +830,43 @@ VeaUserBeginPaint(
         ClipR = ClientX + (LONG)ClientW;
         ClipB = ClientY + (LONG)ClientH;
 
+        /* Potong clip DC ke dirty rect agar GDI usermode cuma nge-blit area kotor */
+        if (HasDirty)
+        {
+            if (SnapDirty.left   > ClipL) ClipL = SnapDirty.left;
+            if (SnapDirty.top    > ClipT) ClipT = SnapDirty.top;
+            if (SnapDirty.right  < ClipR) ClipR = SnapDirty.right;
+            if (SnapDirty.bottom < ClipB) ClipB = SnapDirty.bottom;
+            if (ClipL > ClipR) ClipR = ClipL;
+            if (ClipT > ClipB) ClipB = ClipT;
+        }
+
         WndInvalidateChildWindows(hWnd);
-        MsgNotifyPaintAll();
+        MsgNotifyPaint(Wnd->OwnerThread);
     }
     else
     {
-        /* WS_CHILD: hitung posisi layar dan clip ketat terhadap parent */
+        ULONG SbRight = 0, SbBottom = 0;
+        WndGetScrollBarInsets(Wnd, &SbRight, &SbBottom);
+
         WndGetClippedClientRect(Wnd, &ClientX, &ClientY, &ClipL, &ClipT, &ClipR, &ClipB);
-        ClientW = SnapW;
-        ClientH = SnapH;
+        ClientW = (SnapW > SbRight)  ? (SnapW - SbRight)  : 0;
+        ClientH = (SnapH > SbBottom) ? (SnapH - SbBottom) : 0;
+
+        if (SbRight > 0 || SbBottom > 0)
+        {
+            WndDrawChildScrollBars(Target, Wnd, ClientX, ClientY, ClientW, ClientH, SbRight, SbBottom);
+        }
+
+        if (HasDirty)
+        {
+            if (SnapDirty.left   > ClipL) ClipL = SnapDirty.left;
+            if (SnapDirty.top    > ClipT) ClipT = SnapDirty.top;
+            if (SnapDirty.right  < ClipR) ClipR = SnapDirty.right;
+            if (SnapDirty.bottom < ClipB) ClipB = SnapDirty.bottom;
+            if (ClipL > ClipR) ClipR = ClipL;
+            if (ClipT > ClipB) ClipB = ClipT;
+        }
 
         WndInvalidateChildWindows(hWnd);
     }
@@ -754,7 +879,7 @@ VeaUserBeginPaint(
         return NULL;
     }
 
-    /* Terapkan hasil clipping parent ke DC child */
+    /* Terapkan hasil clipping ke DC */
     PGDI_DC_OBJECT DcObj = VeaGdiGetDc(hdc);
     if (DcObj)
     {
@@ -764,13 +889,14 @@ VeaUserBeginPaint(
         DcObj->ClipBottom = ClipB;
     }
 
+    /* Isi rcPaint dalam koordinat client (relatif terhadap ClientX, ClientY) */
     RtlZeroMemory(&LocalPs, sizeof(PAINTSTRUCT));
     LocalPs.hdc            = hdc;
-    LocalPs.fErase         = TRUE;
-    LocalPs.rcPaint.left   = 0;
-    LocalPs.rcPaint.top    = 0;
-    LocalPs.rcPaint.right  = (LONG)ClientW;
-    LocalPs.rcPaint.bottom = (LONG)ClientH;
+    LocalPs.fErase         = DidErase;
+    LocalPs.rcPaint.left   = ClipL - ClientX;
+    LocalPs.rcPaint.top    = ClipT - ClientY;
+    LocalPs.rcPaint.right  = ClipR - ClientX;
+    LocalPs.rcPaint.bottom = ClipB - ClientY;
 
     if (IsUser)
     {
@@ -846,11 +972,11 @@ VeaUserEndPaint(
     Dc = VeaGdiGetDc(LocalPs.hdc);
     if (Dc && Dc->hWnd == hWnd)
     {
-        PaintOriginX = Dc->OriginX;
-        PaintOriginY = Dc->OriginY;
-        PaintClipLeft = Dc->ClipLeft;
-        PaintClipTop = Dc->ClipTop;
-        PaintClipRight = Dc->ClipRight;
+        PaintOriginX    = Dc->OriginX;
+        PaintOriginY    = Dc->OriginY;
+        PaintClipLeft   = Dc->ClipLeft;
+        PaintClipTop    = Dc->ClipTop;
+        PaintClipRight  = Dc->ClipRight;
         PaintClipBottom = Dc->ClipBottom;
         HasPaintGeometry = TRUE;
     }
@@ -870,7 +996,7 @@ VeaUserEndPaint(
         else if (WndHasFrame(Wnd))
         {
             ClientX = Wnd->X + WND_BORDER_WIDTH;
-            ClientY = Wnd->Y + WND_TITLEBAR_HEIGHT;
+            ClientY = Wnd->Y + WND_TITLEBAR_HEIGHT + (Wnd->hMenu != NULL ? WND_MENUBAR_HEIGHT : 0);
         }
         else
         {
@@ -901,35 +1027,62 @@ VeaUserEndPaint(
                 ScrX + (LONG)Wnd->Width + (WndHasFrame(Wnd) ? WND_SHADOW_OFFSET_X : 0),
                 ScrY + (LONG)Wnd->Height + (WndHasFrame(Wnd) ? WND_SHADOW_HEIGHT : 0)
             };
-            
-            PRECT PresentVis = GdipAllocClipRects();
-            if (PresentVis)
+
+            /* Untuk window tanpa frame (seperti Progman/desktop atau WS_CHILD),
+               cukup present area dirty clip-nya saja, bukan satu layar penuh */
+            if (HasPaintGeometry && !WndHasFrame(Wnd))
             {
-                ULONG PresentCount = WndComputeVisibleRects(
-                    Wnd,
-                    &PresentBounds,
-                    PresentVis,
-                    MAX_VISIBLE_CLIP_RECTS
-                );
-                
+                ULONG SbRight = 0, SbBottom = 0;
+                WndGetScrollBarInsets(Wnd, &SbRight, &SbBottom);
 
-                WndRefreshShadowsOverRect(Wnd, &PresentBounds);
+                LONG FullClipR = PaintClipRight  + (LONG)SbRight;
+                LONG FullClipB = PaintClipBottom + (LONG)SbBottom;
 
-                for (ULONG i = 0; i < PresentCount; i++)
+                if (PaintClipLeft > PresentBounds.left)   PresentBounds.left   = PaintClipLeft;
+                if (PaintClipTop  > PresentBounds.top)    PresentBounds.top    = PaintClipTop;
+                if (FullClipR     < PresentBounds.right)  PresentBounds.right  = FullClipR;
+                if (FullClipB     < PresentBounds.bottom) PresentBounds.bottom = FullClipB;
+            }
+
+            if (PresentBounds.left < PresentBounds.right &&
+                PresentBounds.top  < PresentBounds.bottom)
+            {
+                PRECT PresentVis = GdipAllocClipRects();
+                if (PresentVis)
                 {
-                    EngPresentRect(
-                        PresentVis[i].left,
-                        PresentVis[i].top,
-                        (ULONG)(PresentVis[i].right - PresentVis[i].left),
-                        (ULONG)(PresentVis[i].bottom - PresentVis[i].top)
+                    ULONG PresentCount = WndComputeVisibleRects(
+                        Wnd,
+                        &PresentBounds,
+                        PresentVis,
+                        MAX_VISIBLE_CLIP_RECTS
                     );
-                }
 
-                GdipFreeClipRects(PresentVis);
+                    WndRefreshShadowsOverRect(Wnd, &PresentBounds);
+
+                    for (ULONG i = 0; i < PresentCount; i++)
+                    {
+                        EngPresentRect(
+                            PresentVis[i].left,
+                            PresentVis[i].top,
+                            (ULONG)(PresentVis[i].right - PresentVis[i].left),
+                            (ULONG)(PresentVis[i].bottom - PresentVis[i].top)
+                        );
+                    }
+
+                    GdipFreeClipRects(PresentVis);
+                }
             }
         }
+
+        if ((WndHasFrame(Wnd) && Wnd->hMenu != NULL) ||
+            (Wnd->Style & (WS_VSCROLL | WS_HSCROLL)))
+        {
+            MsgPostToWindow(Wnd->hWnd, WM_NCPAINT, 1, 0, FALSE);
+        }
+
         WndDereference(Wnd);
     }
+
     return TRUE;
 }
 

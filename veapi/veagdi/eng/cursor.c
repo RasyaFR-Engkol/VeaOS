@@ -93,6 +93,107 @@ CurLookupHandle(
     return Cur;
 }
 
+static BOOLEAN
+CurCopyFromCaller(
+    OUT PVOID Destination,
+    IN CONST VOID *Source,
+    IN SIZE_T Size,
+    IN BOOLEAN IsUser
+)
+{
+    if (!Destination || !Source || Size == 0)
+    {
+        return FALSE;
+    }
+
+    if (IsUser)
+    {
+        ULONG_PTR Start = (ULONG_PTR)Source;
+        ULONG_PTR Highest = (ULONG_PTR)MM_HIGHEST_USER_ADDRESS;
+        if (Start >= Highest || Size >= Highest - Start)
+        {
+            return FALSE;
+        }
+    }
+
+    _VEA_TRY
+    {
+        RtlCopyMemory(Destination, (PVOID)Source, Size);
+    }
+    _VEA_EXCEPT(VEA_EXCEPTION_EXECUTE_HANDLER)
+    {
+        return FALSE;
+    }
+    _VEA_END
+
+    return TRUE;
+}
+
+static HCURSOR
+CurCreateHandle(
+    IN ULONG        Width,
+    IN ULONG        Height,
+    IN LONG         HotX,
+    IN LONG         HotY,
+    IN ULONG        Flags,
+    IN CONST ULONG *PixelsARGB,
+    IN VEA_HANDLE_TYPE HandleType,
+    IN BOOLEAN      IsUser
+)
+{
+    BOOLEAN IsSystem = ((Flags & CUR_FLAG_SYSTEM) != 0);
+
+    if (!PixelsARGB || Width == 0 || Height == 0 ||
+        Width > MAX_CURSOR_SIZE || Height > MAX_CURSOR_SIZE)
+    {
+        return NULL;
+    }
+
+    SIZE_T PixelBytes = (SIZE_T)Width * Height * sizeof(ULONG);
+    SIZE_T AllocSize = FIELD_OFFSET(CUR_OBJECT, Pixels) + PixelBytes;
+
+    PCUR_OBJECT Cur = (PCUR_OBJECT)WND_POOL_ALLOC(AllocSize);
+    if (!Cur)
+    {
+        return NULL;
+    }
+
+    RtlZeroMemory(Cur, FIELD_OFFSET(CUR_OBJECT, Pixels));
+    if (!CurCopyFromCaller(Cur->Pixels, PixelsARGB, PixelBytes, IsUser))
+    {
+        WND_POOL_FREE(Cur);
+        return NULL;
+    }
+
+    ULONG HandleFlags = VEA_HENTRY_PUBLIC;
+    if (IsSystem)
+    {
+        HandleFlags |= VEA_HENTRY_STOCK;
+    }
+
+    HCURSOR hCursor = (HCURSOR)VpCreateHandle(Cur, HandleType, HandleFlags);
+    if (!hCursor)
+    {
+        WND_POOL_FREE(Cur);
+        return NULL;
+    }
+
+    Cur->Magic = CUR_OBJECT_MAGIC;
+    Cur->SystemCursor = IsSystem;
+    Cur->IsIcon = ((Flags & CUR_FLAG_ICON) != 0);
+    Cur->Width = Width;
+    Cur->Height = Height;
+    Cur->HotX = HotX;
+    Cur->HotY = HotY;
+    Cur->OwnerProcess = IsSystem ? NULL : (PEPROCESS)PtGetCurrentProcess();
+
+    if (IsSystem && HandleType == VEA_TYPE_CURSOR && gDefaultArrowCursor == NULL)
+    {
+        gDefaultArrowCursor = hCursor;
+    }
+
+    return hCursor;
+}
 
 static VOID
 CurHidePdevInternal(
@@ -217,91 +318,186 @@ VeaUserCreateCursor(
     IN CONST ULONG *PixelsARGB
 )
 {
-    BOOLEAN IsUser   = (KeGetPreviousMode() == UserMode);
-    BOOLEAN IsSystem = ((Flags & CUR_FLAG_SYSTEM) != 0);
-
-    if (!PixelsARGB || Width == 0 || Height == 0 ||
-        Width > MAX_CURSOR_SIZE || Height > MAX_CURSOR_SIZE)
-    {
-        return NULL;
-    }
-
-    if (IsSystem && gDefaultArrowCursor != NULL)
-    {
-        return gDefaultArrowCursor;
-    }
-
-    SIZE_T PixelBytes = (SIZE_T)(Width * Height * sizeof(ULONG));
-    SIZE_T AllocSize  = FIELD_OFFSET(CUR_OBJECT, Pixels) + PixelBytes;
-
-    PCUR_OBJECT Cur = (PCUR_OBJECT)WND_POOL_ALLOC(AllocSize);
-    if (!Cur)
-    {
-        return NULL;
-    }
-
-    RtlZeroMemory(Cur, FIELD_OFFSET(CUR_OBJECT, Pixels));
-
-    if (IsUser)
-    {
-        ULONG_PTR Start = (ULONG_PTR)PixelsARGB;
-        ULONG_PTR End   = Start + PixelBytes;
-        if (Start >= (ULONG_PTR)MM_HIGHEST_USER_ADDRESS ||
-            End < Start ||
-            End >= (ULONG_PTR)MM_HIGHEST_USER_ADDRESS)
-        {
-            WND_POOL_FREE(Cur);
-            return NULL;
-        }
-
-        _VEA_TRY
-        {
-            RtlCopyMemory(Cur->Pixels, (PVOID)PixelsARGB, PixelBytes);
-        }
-        _VEA_EXCEPT(VEA_EXCEPTION_EXECUTE_HANDLER)
-        {
-            WND_POOL_FREE(Cur);
-            return NULL;
-        }
-        _VEA_END
-    }
-    else
-    {
-        RtlCopyMemory(Cur->Pixels, (PVOID)PixelsARGB, PixelBytes);
-    }
-
-    ULONG HandleFlags = VEA_HENTRY_PUBLIC;
-    if (IsSystem)
-    {
-        HandleFlags |= VEA_HENTRY_STOCK;
-    }
-
-    HCURSOR hCursor = (HCURSOR)VpCreateHandle(
-        Cur,
+    return CurCreateHandle(
+        Width,
+        Height,
+        HotX,
+        HotY,
+        Flags,
+        PixelsARGB,
         VEA_TYPE_CURSOR,
-        HandleFlags
+        KeGetPreviousMode() == UserMode
     );
-    if (!hCursor)
+}
+
+HICON
+VEAPI
+VeaUserCreateIcon(
+    IN HINSTANCE hInstance,
+    IN INT nWidth,
+    IN INT nHeight,
+    IN BYTE cPlanes,
+    IN BYTE cBitsPixel,
+    IN CONST BYTE *lpbANDbits,
+    IN CONST BYTE *lpbXORbits
+)
+{
+    UNREFERENCED_PARAMETER(hInstance);
+
+    if (nWidth <= 0 || nHeight <= 0 ||
+        nWidth > MAX_CURSOR_SIZE || nHeight > MAX_CURSOR_SIZE ||
+        cPlanes != 1 ||
+        (cBitsPixel != 1 && cBitsPixel != 24 && cBitsPixel != 32) ||
+        !lpbANDbits || !lpbXORbits)
     {
-        WND_POOL_FREE(Cur);
         return NULL;
     }
 
-    Cur->Magic        = CUR_OBJECT_MAGIC;
-    Cur->SystemCursor = IsSystem;
-    Cur->IsIcon       = ((Flags & CUR_FLAG_ICON) != 0);
-    Cur->Width        = Width;
-    Cur->Height       = Height;
-    Cur->HotX         = HotX;
-    Cur->HotY         = HotY;
-    Cur->OwnerProcess = IsSystem ? NULL : (PEPROCESS)PtGetCurrentProcess();
+    ULONG Width = (ULONG)nWidth;
+    ULONG Height = (ULONG)nHeight;
+    ULONG AndStride = ((Width + 31) / 32) * 4;
+    ULONG XorBitsPerPixel = (ULONG)cPlanes * cBitsPixel;
+    ULONG XorStride = ((Width * XorBitsPerPixel + 31) / 32) * 4;
+    SIZE_T AndBytes = (SIZE_T)AndStride * Height;
+    SIZE_T XorBytes = (SIZE_T)XorStride * Height;
+    SIZE_T PixelBytes = (SIZE_T)Width * Height * sizeof(ULONG);
 
-    if (IsSystem && gDefaultArrowCursor == NULL)
+    PUCHAR InputPlanes = (PUCHAR)WND_POOL_ALLOC(AndBytes + XorBytes);
+    PULONG Pixels = (PULONG)WND_POOL_ALLOC(PixelBytes);
+    if (!InputPlanes || !Pixels)
     {
-        gDefaultArrowCursor = hCursor;
+        if (InputPlanes) WND_POOL_FREE(InputPlanes);
+        if (Pixels) WND_POOL_FREE(Pixels);
+        return NULL;
     }
 
-    return hCursor;
+    BOOLEAN IsUser = (KeGetPreviousMode() == UserMode);
+    if (!CurCopyFromCaller(InputPlanes, lpbANDbits, AndBytes, IsUser) ||
+        !CurCopyFromCaller(InputPlanes + AndBytes, lpbXORbits, XorBytes, IsUser))
+    {
+        WND_POOL_FREE(Pixels);
+        WND_POOL_FREE(InputPlanes);
+        return NULL;
+    }
+
+    CONST UCHAR *AndPlane = InputPlanes;
+    CONST UCHAR *XorPlane = InputPlanes + AndBytes;
+    BOOLEAN HasAlpha = FALSE;
+    if (cBitsPixel == 32)
+    {
+        for (ULONG y = 0; y < Height && !HasAlpha; y++)
+        {
+            CONST UCHAR *Row = XorPlane + (SIZE_T)y * XorStride;
+            for (ULONG x = 0; x < Width; x++)
+            {
+                if (Row[x * 4 + 3] != 0)
+                {
+                    HasAlpha = TRUE;
+                    break;
+                }
+            }
+        }
+    }
+
+    for (ULONG y = 0; y < Height; y++)
+    {
+        ULONG SourceY = Height - 1 - y;
+        CONST UCHAR *AndRow = AndPlane + (SIZE_T)SourceY * AndStride;
+        CONST UCHAR *XorRow = XorPlane + (SIZE_T)SourceY * XorStride;
+
+        for (ULONG x = 0; x < Width; x++)
+        {
+            BOOLEAN AndBit =
+                ((AndRow[x >> 3] & (UCHAR)(0x80 >> (x & 7))) != 0);
+            ULONG Pixel;
+
+            if (cBitsPixel == 1)
+            {
+                BOOLEAN XorBit =
+                    ((XorRow[x >> 3] & (UCHAR)(0x80 >> (x & 7))) != 0);
+                Pixel = (AndBit && !XorBit)
+                    ? 0x00000000
+                    : ((XorBit) ? 0xFFFFFFFF : 0xFF000000);
+            }
+            else
+            {
+                ULONG BytesPerPixel = cBitsPixel / 8;
+                CONST UCHAR *SourcePixel = XorRow + (SIZE_T)x * BytesPerPixel;
+                UCHAR Alpha = 0xFF;
+
+                if (cBitsPixel == 32 && HasAlpha)
+                {
+                    Alpha = SourcePixel[3];
+                }
+                else if (AndBit)
+                {
+                    Alpha = 0;
+                }
+
+                if (AndBit)
+                {
+                    Alpha = 0;
+                }
+
+                Pixel = ((ULONG)Alpha << 24) |
+                        ((ULONG)SourcePixel[2] << 16) |
+                        ((ULONG)SourcePixel[1] << 8) |
+                        (ULONG)SourcePixel[0];
+            }
+
+            Pixels[y * Width + x] = Pixel;
+        }
+    }
+
+    HICON hIcon = (HICON)CurCreateHandle(
+        Width,
+        Height,
+        0,
+        0,
+        CUR_FLAG_ICON,
+        Pixels,
+        VEA_TYPE_ICON,
+        FALSE
+    );
+    WND_POOL_FREE(Pixels);
+    WND_POOL_FREE(InputPlanes);
+    return hIcon;
+}
+
+BOOLEAN
+VEAPI
+VeaUserDestroyIcon(
+    IN HICON hIcon
+)
+{
+    if (!hIcon || VEA_HANDLE_IS_STOCK(hIcon))
+    {
+        return FALSE;
+    }
+
+    PCUR_OBJECT Icon = (PCUR_OBJECT)VpLookupHandle(
+        (HANDLE)hIcon,
+        VEA_TYPE_ICON,
+        TRUE
+    );
+    if (!Icon || Icon->Magic != CUR_OBJECT_MAGIC || !Icon->IsIcon)
+    {
+        return FALSE;
+    }
+
+    if (Icon->OwnerProcess != (PEPROCESS)PtGetCurrentProcess())
+    {
+        return FALSE;
+    }
+
+    if (!VpDestroyHandle((HANDLE)hIcon, VEA_TYPE_ICON, TRUE))
+    {
+        return FALSE;
+    }
+
+    Icon->Magic = 0;
+    WND_POOL_FREE(Icon);
+    return TRUE;
 }
 
 HCURSOR
@@ -940,6 +1136,13 @@ VeaUserSetCapture(
 
     gCaptureWindow = hWnd;
     return OldCapture;
+}
+
+HWND
+VEAPI
+VeaUserGetCapture(VOID)
+{
+    return gCaptureWindow;
 }
 
 BOOLEAN

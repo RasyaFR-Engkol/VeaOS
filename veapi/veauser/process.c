@@ -32,8 +32,10 @@ UserCleanupHandleObject(
     switch (Type)
     {
         case VEA_TYPE_CURSOR:
+        case VEA_TYPE_ICON:
         {
-            if (gCurrentCursorHandle == (HCURSOR)hObj)
+            if (Type == VEA_TYPE_CURSOR &&
+                gCurrentCursorHandle == (HCURSOR)hObj)
             {
                 VeaUserSetCursor(gDefaultArrowCursor);
             }
@@ -45,6 +47,10 @@ UserCleanupHandleObject(
 
         case VEA_TYPE_WINDOW:
             WndDereference((PWND_OBJECT)Object);
+            break;
+
+        case VEA_TYPE_MENU:
+            MenupFreeObject((PMENU_OBJECT)Object);
             break;
 
         default:

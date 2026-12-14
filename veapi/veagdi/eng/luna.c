@@ -17,6 +17,199 @@
 
 /* PRIVATE ****************************************************************/
 
+static VOID
+WndDrawSbClippedBox(
+    IN PVEAGDI_SURFACE Target,
+    IN CONST RECT     *VisRects,
+    IN ULONG           VisCount,
+    IN LONG            Left,
+    IN LONG            Top,
+    IN LONG            Right,
+    IN LONG            Bottom,
+    IN ULONG           FaceColor,
+    IN ULONG           LightColor,
+    IN ULONG           ShadowColor,
+    IN ULONG           DarkShadowColor
+)
+{
+    if (Left >= Right || Top >= Bottom)
+    {
+        return;
+    }
+
+    ULONG W = (ULONG)(Right - Left);
+    ULONG H = (ULONG)(Bottom - Top);
+
+    /* Isi utama tombol / thumb */
+    WndFillClippedFrameRect(Target, VisRects, VisCount, Left, Top, W, H, FaceColor);
+
+    /* Border 3D klasik: luar gelap/terang, dalam highlight/shadow */
+    WndFillClippedFrameRect(Target, VisRects, VisCount, Left, Top, W, 1, LightColor);
+    WndFillClippedFrameRect(Target, VisRects, VisCount, Left, Top, 1, H, LightColor);
+    WndFillClippedFrameRect(Target, VisRects, VisCount, Left, Bottom - 1, W, 1, DarkShadowColor);
+    WndFillClippedFrameRect(Target, VisRects, VisCount, Right - 1, Top, 1, H, DarkShadowColor);
+
+    if (W > 2 && H > 2)
+    {
+        WndFillClippedFrameRect(Target, VisRects, VisCount, Left + 1, Bottom - 2, W - 2, 1, ShadowColor);
+        WndFillClippedFrameRect(Target, VisRects, VisCount, Right - 2, Top + 1, 1, H - 2, ShadowColor);
+    }
+}
+
+static VOID
+WndDrawSbArrow(
+    IN PVEAGDI_SURFACE Target,
+    IN CONST RECT     *VisRects,
+    IN ULONG           VisCount,
+    IN LONG            Left,
+    IN LONG            Top,
+    IN LONG            Right,
+    IN LONG            Bottom,
+    IN ULONG           Direction, /* 0=Up, 1=Down, 2=Left, 3=Right */
+    IN ULONG           Color
+)
+{
+    LONG Cx = (Left + Right) / 2;
+    LONG Cy = (Top + Bottom) / 2;
+
+    /* Segitiga piksel 4 tingkat (ukuran 7x4 atau 4x7) */
+    for (LONG Step = 0; Step < 4; Step++)
+    {
+        LONG Span = Step * 2 + 1;
+        switch (Direction)
+        {
+            case 0: /* Up */
+                WndFillClippedFrameRect(Target, VisRects, VisCount, Cx - Step, (Cy - 2) + Step, (ULONG)Span, 1, Color);
+                break;
+            case 1: /* Down */
+                WndFillClippedFrameRect(Target, VisRects, VisCount, Cx - Step, (Cy + 1) - Step, (ULONG)Span, 1, Color);
+                break;
+            case 2: /* Left */
+                WndFillClippedFrameRect(Target, VisRects, VisCount, (Cx - 2) + Step, Cy - Step, 1, (ULONG)Span, Color);
+                break;
+            case 3: /* Right */
+                WndFillClippedFrameRect(Target, VisRects, VisCount, (Cx + 1) - Step, Cy - Step, 1, (ULONG)Span, Color);
+                break;
+        }
+    }
+}
+
+static VOID
+WndDrawSingleScrollBar(
+    IN PVEAGDI_SURFACE     Target,
+    IN CONST RECT         *VisRects,
+    IN ULONG               VisCount,
+    IN LONG                Left,
+    IN LONG                Top,
+    IN LONG                Right,
+    IN LONG                Bottom,
+    IN BOOLEAN             IsVertical,
+    IN CONST WND_SB_DATA  *SbData
+)
+{
+    if (Left >= Right || Top >= Bottom)
+    {
+        return;
+    }
+
+    const ULONG ColorTrack      = 0xFFF1EFE2;
+    const ULONG ColorFace       = 0xFFECE9D8;
+    const ULONG ColorLight      = 0xFFFFFFFF;
+    const ULONG ColorShadow     = 0xFFACA899;
+    const ULONG ColorDarkShadow = 0xFF716F64;
+    const ULONG ColorArrow      = 0xFF000000;
+    const ULONG ColorDisabled   = 0xFF999999;
+
+    BOOLEAN Disabled = (SbData == NULL) || ((SbData->Flags & ESB_DISABLE_BOTH) == ESB_DISABLE_BOTH);
+    ULONG ArrowColor = Disabled ? ColorDisabled : ColorArrow;
+
+    LONG Length = IsVertical ? (Bottom - Top) : (Right - Left);
+    LONG BtnLen = WND_SCROLLBAR_SIZE;
+    if (BtnLen * 2 > Length)
+    {
+        BtnLen = Length / 2;
+    }
+    if (BtnLen <= 0)
+    {
+        return;
+    }
+
+    /* 1. Track latar belakang */
+    WndFillClippedFrameRect(
+        Target,
+        VisRects,
+        VisCount,
+        Left,
+        Top,
+        (ULONG)(Right - Left),
+        (ULONG)(Bottom - Top),
+        ColorTrack
+    );
+
+    /* 2. Tombol panah awal (Up / Left) & akhir (Down / Right) */
+    if (IsVertical)
+    {
+        WndDrawSbClippedBox(Target, VisRects, VisCount, Left, Top, Right, Top + BtnLen,
+                            ColorFace, ColorLight, ColorShadow, ColorDarkShadow);
+        WndDrawSbArrow(Target, VisRects, VisCount, Left, Top, Right, Top + BtnLen, 0, ArrowColor);
+
+        WndDrawSbClippedBox(Target, VisRects, VisCount, Left, Bottom - BtnLen, Right, Bottom,
+                            ColorFace, ColorLight, ColorShadow, ColorDarkShadow);
+        WndDrawSbArrow(Target, VisRects, VisCount, Left, Bottom - BtnLen, Right, Bottom, 1, ArrowColor);
+    }
+    else
+    {
+        WndDrawSbClippedBox(Target, VisRects, VisCount, Left, Top, Left + BtnLen, Bottom,
+                            ColorFace, ColorLight, ColorShadow, ColorDarkShadow);
+        WndDrawSbArrow(Target, VisRects, VisCount, Left, Top, Left + BtnLen, Bottom, 2, ArrowColor);
+
+        WndDrawSbClippedBox(Target, VisRects, VisCount, Right - BtnLen, Top, Right, Bottom,
+                            ColorFace, ColorLight, ColorShadow, ColorDarkShadow);
+        WndDrawSbArrow(Target, VisRects, VisCount, Right - BtnLen, Top, Right, Bottom, 3, ArrowColor);
+    }
+
+    /* 3. Hitung posisi & ukuran Thumb */
+    LONG TrackStart = (IsVertical ? Top : Left) + BtnLen;
+    LONG TrackLen   = Length - (2 * BtnLen);
+
+    if (Disabled || TrackLen < 8 || SbData->Max <= SbData->Min)
+    {
+        return;
+    }
+
+    LONG Range = SbData->Max - SbData->Min + 1;
+    LONG Page  = (SbData->Page > 0) ? (LONG)SbData->Page : 1;
+    if (Page >= Range)
+    {
+        return;
+    }
+
+    LONG ThumbLen = (TrackLen * Page) / Range;
+    if (ThumbLen < 12) ThumbLen = 12;
+    if (ThumbLen > TrackLen) ThumbLen = TrackLen;
+
+    LONG MaxPos   = (SbData->Max - Page + 1 > SbData->Min) ? (SbData->Max - Page + 1 - SbData->Min) : 1;
+    LONG CurPos   = SbData->Pos - SbData->Min;
+    if (CurPos < 0)      CurPos = 0;
+    if (CurPos > MaxPos) CurPos = MaxPos;
+
+    LONG FreeTrack = TrackLen - ThumbLen;
+    LONG ThumbOff  = (FreeTrack > 0) ? ((FreeTrack * CurPos) / MaxPos) : 0;
+
+    if (IsVertical)
+    {
+        LONG TTop = TrackStart + ThumbOff;
+        WndDrawSbClippedBox(Target, VisRects, VisCount, Left, TTop, Right, TTop + ThumbLen,
+                            ColorFace, ColorLight, ColorShadow, ColorDarkShadow);
+    }
+    else
+    {
+        LONG TLeft = TrackStart + ThumbOff;
+        WndDrawSbClippedBox(Target, VisRects, VisCount, TLeft, Top, TLeft + ThumbLen, Bottom,
+                            ColorFace, ColorLight, ColorShadow, ColorDarkShadow);
+    }
+}
+
 static 
 BOOLEAN
 WndGetCaptionButtonRects(
@@ -345,100 +538,6 @@ WndDrawDefaultTitleIcon(
     WndFillClippedFrameRect(Target, VisRects, VisCount, IconX + 7, IconY + 4, 2, 9, 0xFFF5B800);
 }
 
-static ULONG
-WndGetCornerBackdropColor(
-    IN PWND_OBJECT Wnd,
-    IN LONG        ScreenX,
-    IN LONG        ScreenY
-)
-{
-    KIRQL OldIrql;
-    PLIST_ENTRY Entry;
-    PWND_OBJECT BelowWnd = NULL;
-    ULONG Color; 
-    if (!Wnd)
-    {
-        return WndGetDesktopBgColor(GpActiveDesktop);
-    }
-
-    Color = WndGetDesktopBgColor(Wnd->Desktop ? Wnd->Desktop : GpActiveDesktop);
-
-    KsAcquireSpinLock(&gWindowListLock, &OldIrql);
-
-    PWND_OBJECT TopSelf = Wnd;
-    ULONG Depth = 0;
-    while (TopSelf && (TopSelf->Style & WS_CHILD) && TopSelf->hWndParent != NULL && Depth < 64)
-    {
-        PWND_OBJECT Parent = WndLookupHandleLocked(TopSelf->hWndParent);
-        if (!Parent) break;
-        TopSelf = Parent;
-        Depth++;
-    }
-
-    if (TopSelf && TopSelf->Magic == WND_OBJECT_MAGIC && TopSelf->Used)
-    {
-        /* Telusuri window di bawah TopSelf dalam Z-order (arah Blink) */
-        for (Entry = TopSelf->GlobalListEntry.Blink;
-             Entry != &gWindowListHead;
-             Entry = Entry->Blink)
-        {
-            PWND_OBJECT Cand = CONTAINING_RECORD(Entry, WND_OBJECT, GlobalListEntry);
-            if (Cand->Magic != WND_OBJECT_MAGIC || !Cand->Used || (Cand->Style & WS_CHILD))
-            {
-                continue;
-            }
-            if (Cand->Desktop != TopSelf->Desktop || !(Cand->Style & WS_VISIBLE))
-            {
-                continue;
-            }
-
-            if (ScreenX >= Cand->X && ScreenX < Cand->X + (LONG)Cand->Width &&
-                ScreenY >= Cand->Y && ScreenY < Cand->Y + (LONG)Cand->Height)
-            {
-                WndReference(Cand);
-                BelowWnd = Cand;
-                break;
-            }
-        }
-    }
-
-    KsReleaseSpinLock(&gWindowListLock, OldIrql);
-
-    if (BelowWnd)
-    {
-        BOOLEAN BelowHasFrame = !((BelowWnd->Style & WS_POPUP) &&
-                                  ((BelowWnd->Style & WS_CAPTION) != WS_CAPTION));
-
-        if (BelowHasFrame && ScreenY < BelowWnd->Y + WND_TITLEBAR_HEIGHT)
-        {
-            BOOLEAN BelowActive = (GpActiveDesktop != NULL &&
-                                   GpActiveDesktop->ForegroundWindow == BelowWnd->hWnd);
-            Color = BelowActive ? 0xFF3A78E8 : 0xFF82A0CE;
-        }
-        else if (BelowHasFrame &&
-                 (ScreenX < BelowWnd->X + WND_BORDER_WIDTH ||
-                  ScreenX >= BelowWnd->X + (LONG)BelowWnd->Width - WND_BORDER_WIDTH ||
-                  ScreenY >= BelowWnd->Y + (LONG)BelowWnd->Height - WND_BORDER_WIDTH))
-        {
-            BOOLEAN BelowActive = (GpActiveDesktop != NULL &&
-                                   GpActiveDesktop->ForegroundWindow == BelowWnd->hWnd);
-            Color = BelowActive ? 0xFF245EDC : 0xFF7B99C9;
-        }
-        else if (BelowWnd->hbrBackground != NULL)
-        {
-            GdipResolveBrushColor(BelowWnd->hbrBackground, &Color);
-        }
-        else
-        {
-            Color = 0xFFFFFFFF;
-        }
-
-        WndDereference(BelowWnd);
-    }
-
-    return Color;
-}
-
 static VOID
 WndDrawLunaTitleBar(
     IN PVEAGDI_SURFACE Target,
@@ -457,21 +556,11 @@ WndDrawLunaTitleBar(
     ULONG TopHighlight = IsActive ? 0xFF82BAFF : 0xFFB8CCE8;
     ULONG TitleTop     = IsActive ? 0xFF5498FA : 0xFF96B2DC;
     ULONG TitleBottom  = IsActive ? 0xFF215AD8 : 0xFF6E8EC2;
-    ULONG LeftCornerBg  = WndGetCornerBackdropColor(Wnd, SnapX, SnapY);
-    ULONG RightCornerBg = WndGetCornerBackdropColor(Wnd, SnapX + (LONG)SnapW - 1, SnapY);
 
-    /* 1. Background Titlebar + Rounded Top Corners */
+    /* 1. Background Titlebar + Rounded Top Corners (area luar inset dibiarkan transparan) */
     for (LONG Row = 0; Row < WND_TITLEBAR_HEIGHT; Row++)
     {
         LONG Inset = (Row < WND_CORNER_RADIUS) ? CornerInsets[Row] : 0;
-        if (Inset > 0)
-        {
-            WndFillClippedFrameRect(Target, FrameVis, FrameVisCount,
-                                    SnapX, SnapY + Row, (ULONG)Inset, 1, LeftCornerBg);
-            WndFillClippedFrameRect(Target, FrameVis, FrameVisCount,
-                                    SnapX + (LONG)SnapW - Inset, SnapY + Row, (ULONG)Inset, 1, RightCornerBg);
-        }
-        
         LONG RowX  = SnapX + Inset;
         LONG RowW  = (LONG)SnapW - (2 * Inset);
         if (RowW <= 2)
@@ -780,6 +869,166 @@ WndRedrawTitleBar(
     }
 
     GdipFreeClipRects(FrameVis);
+}
+
+VOID
+WndDrawNonClientScrollBars(
+    IN PVEAGDI_SURFACE Target,
+    IN PWND_OBJECT     Wnd,
+    IN CONST RECT     *VisRects,
+    IN ULONG           VisCount,
+    IN LONG            ClientX,
+    IN LONG            ClientY,
+    IN ULONG           ClientW,
+    IN ULONG           ClientH,
+    IN ULONG           SbRight,
+    IN ULONG           SbBottom
+)
+{
+    if (!Target || !Wnd || !Wnd->pSBInfo || !VisRects || VisCount == 0)
+    {
+        return;
+    }
+
+    LONG ClientR = ClientX + (LONG)ClientW;
+    LONG ClientB = ClientY + (LONG)ClientH;
+
+    /* Vertical Scrollbar (di sebelah kanan Client Area) */
+    if (SbRight > 0 && ClientH > 0)
+    {
+        WndDrawSingleScrollBar(
+            Target,
+            VisRects,
+            VisCount,
+            ClientR,
+            ClientY,
+            ClientR + (LONG)SbRight,
+            ClientB,
+            TRUE,
+            &Wnd->pSBInfo->Vert
+        );
+    }
+
+    /* Horizontal Scrollbar (di bawah Client Area) */
+    if (SbBottom > 0 && ClientW > 0)
+    {
+        WndDrawSingleScrollBar(
+            Target,
+            VisRects,
+            VisCount,
+            ClientX,
+            ClientB,
+            ClientR,
+            ClientB + (LONG)SbBottom,
+            FALSE,
+            &Wnd->pSBInfo->Horz
+        );
+    }
+
+    /* Dead Corner di pojok kanan-bawah kalau kedua scrollbar aktif */
+    if (SbRight > 0 && SbBottom > 0)
+    {
+        WndFillClippedFrameRect(
+            Target,
+            VisRects,
+            VisCount,
+            ClientR,
+            ClientB,
+            SbRight,
+            SbBottom,
+            0xFFECE9D8 /* COLOR_BTNFACE */
+        );
+    }
+}
+
+VOID
+WndDrawChildScrollBars(
+    IN PVEAGDI_SURFACE Target,
+    IN PWND_OBJECT     Wnd,
+    IN LONG            ClientX,
+    IN LONG            ClientY,
+    IN ULONG           ClientW,
+    IN ULONG           ClientH,
+    IN ULONG           SbRight,
+    IN ULONG           SbBottom
+)
+{
+    if (!Target || !Wnd || !Wnd->pSBInfo || (SbRight == 0 && SbBottom == 0))
+    {
+        return;
+    }
+
+    /* Bangun kotak utuh child window termasuk area scrollbar-nya */
+    RECT FullBounds = {
+        ClientX,
+        ClientY,
+        ClientX + (LONG)(ClientW + SbRight),
+        ClientY + (LONG)(ClientH + SbBottom)
+    };
+
+    /* Potong terhadap parent-parent di atasnya agar tidak tembus keluar parent */
+    KIRQL OldIrql;
+    KsAcquireSpinLock(&gWindowListLock, &OldIrql);
+    PWND_OBJECT Parent = WndLookupHandleLocked(Wnd->hWndParent);
+    ULONG Depth = 0;
+    while (Parent && Depth < 64)
+    {
+        LONG Px = 0, Py = 0;
+        ULONG ParSbR = 0, ParSbB = 0;
+        WndGetClientOriginOnScreen(Parent, &Px, &Py);
+        WndGetScrollBarInsets(Parent, &ParSbR, &ParSbB);
+
+        LONG PRight  = Px + (LONG)Parent->Width  - (LONG)ParSbR;
+        LONG PBottom = Py + (LONG)Parent->Height - (LONG)ParSbB;
+        if (!(Parent->Style & WS_CHILD) && WndHasFrame(Parent))
+        {
+            PRight  = Parent->X + (LONG)Parent->Width  - WND_BORDER_WIDTH - (LONG)ParSbR;
+            PBottom = Parent->Y + (LONG)Parent->Height - WND_BORDER_WIDTH - (LONG)ParSbB;
+        }
+
+        if (FullBounds.left   < Px)      FullBounds.left   = Px;
+        if (FullBounds.top    < Py)      FullBounds.top    = Py;
+        if (FullBounds.right  > PRight)  FullBounds.right  = PRight;
+        if (FullBounds.bottom > PBottom) FullBounds.bottom = PBottom;
+
+        if (!(Parent->Style & WS_CHILD))
+        {
+            break;
+        }
+        Parent = WndLookupHandleLocked(Parent->hWndParent);
+        Depth++;
+    }
+    KsReleaseSpinLock(&gWindowListLock, OldIrql);
+
+    if (FullBounds.left >= FullBounds.right || FullBounds.top >= FullBounds.bottom)
+    {
+        return;
+    }
+
+    PRECT ChildVis = GdipAllocClipRects();
+    if (!ChildVis)
+    {
+        return;
+    }
+
+    ULONG VisCount = WndComputeVisibleRects(Wnd, &FullBounds, ChildVis, MAX_VISIBLE_CLIP_RECTS);
+    if (VisCount > 0)
+    {
+        WndDrawNonClientScrollBars(
+            Target,
+            Wnd,
+            ChildVis,
+            VisCount,
+            ClientX,
+            ClientY,
+            ClientW,
+            ClientH,
+            SbRight,
+            SbBottom
+        );
+    }
+
+    GdipFreeClipRects(ChildVis);
 }
 
 /* EOF */

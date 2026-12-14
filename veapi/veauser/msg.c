@@ -113,10 +113,13 @@ MsgIsRawMouseMessage(
     return (Message == WM_MOUSEMOVE ||
             Message == WM_LBUTTONDOWN ||
             Message == WM_LBUTTONUP ||
+            Message == WM_LBUTTONDBLCLK ||
             Message == WM_RBUTTONDOWN ||
             Message == WM_RBUTTONUP ||
+            Message == WM_RBUTTONDBLCLK ||
             Message == WM_MBUTTONDOWN ||
-            Message == WM_MBUTTONUP);
+            Message == WM_MBUTTONUP ||
+            Message == WM_MBUTTONDBLCLK);
 }
 
 static VOID
@@ -131,6 +134,13 @@ MsgTranslateMouseForWindow(
     /* Jika window sedang memegang capture, semua pesan mouse langsung masuk sebagai client */
     if (gCaptureWindow == TargetWnd->hWnd)
     {
+        if (!(TargetWnd->ClassStyle & CS_DBLCLKS))
+        {
+            if (Msg->message == WM_LBUTTONDBLCLK) Msg->message = WM_LBUTTONDOWN;
+            else if (Msg->message == WM_RBUTTONDBLCLK) Msg->message = WM_RBUTTONDOWN;
+            else if (Msg->message == WM_MBUTTONDBLCLK) Msg->message = WM_MBUTTONDOWN;
+        }
+
         POINT Pt = { ScreenX, ScreenY };
         WndScreenToClient(TargetWnd, &Pt);
         Msg->lParam = ((LONG_PTR)(SHORT)Pt.y << 16) | ((ULONG_PTR)(USHORT)Pt.x);
@@ -162,6 +172,13 @@ MsgTranslateMouseForWindow(
     /* Jika di dalam Client Area, ubah lParam jadi koordinat relatif client */
     if (Hit == HTCLIENT)
     {
+        if (!(TargetWnd->ClassStyle & CS_DBLCLKS))
+        {
+            if (Msg->message == WM_LBUTTONDBLCLK) Msg->message = WM_LBUTTONDOWN;
+            else if (Msg->message == WM_RBUTTONDBLCLK) Msg->message = WM_RBUTTONDOWN;
+            else if (Msg->message == WM_MBUTTONDBLCLK) Msg->message = WM_MBUTTONDOWN;
+        }
+
         POINT Pt = { ScreenX, ScreenY };
         WndScreenToClient(TargetWnd, &Pt);
         Msg->lParam = ((LONG_PTR)(SHORT)Pt.y << 16) | ((ULONG_PTR)(USHORT)Pt.x);
@@ -175,10 +192,13 @@ MsgTranslateMouseForWindow(
     {
         case WM_MOUSEMOVE:   Msg->message = WM_NCMOUSEMOVE;   break;
         case WM_LBUTTONDOWN: Msg->message = WM_NCLBUTTONDOWN; break;
+        case WM_LBUTTONDBLCLK: Msg->message = WM_NCLBUTTONDBLCLK; break;
         case WM_LBUTTONUP:   Msg->message = WM_NCLBUTTONUP;   break;
         case WM_RBUTTONDOWN: Msg->message = WM_NCRBUTTONDOWN; break;
+        case WM_RBUTTONDBLCLK: Msg->message = WM_NCRBUTTONDBLCLK; break;
         case WM_RBUTTONUP:   Msg->message = WM_NCRBUTTONUP;   break;
         case WM_MBUTTONDOWN: Msg->message = WM_NCMBUTTONDOWN; break;
+        case WM_MBUTTONDBLCLK: Msg->message = WM_NCMBUTTONDBLCLK; break;
         case WM_MBUTTONUP:   Msg->message = WM_NCMBUTTONUP;   break;
         default: break;
     }

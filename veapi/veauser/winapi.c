@@ -135,6 +135,11 @@ Return Value:
             break;
 
         default:
+            if (nIndex >= 0 && Wnd->WndExtra != NULL &&
+                (ULONG)(nIndex + sizeof(LONG)) <= Wnd->cbWndExtra)
+            {
+                RtlCopyMemory(&Result, Wnd->WndExtra + nIndex, sizeof(LONG));
+            }
             break;
     }
 
@@ -231,6 +236,12 @@ Return Value:
             break;
 
         default:
+            if (nIndex >= 0 && Wnd->WndExtra != NULL &&
+                (ULONG)(nIndex + sizeof(LONG)) <= Wnd->cbWndExtra)
+            {
+                RtlCopyMemory(&OldVal, Wnd->WndExtra + nIndex, sizeof(LONG));
+                RtlCopyMemory(Wnd->WndExtra + nIndex, &dwNewLong, sizeof(LONG));
+            }
             break;
     }
 
@@ -394,9 +405,8 @@ Routine Description:
     This routine changes the position, size, visibility, and Z-order of the
     specified window owned by the calling process. For visible top-level
     windows on the active desktop, it restores/redraws bottom shadows,
-    performs fast back-buffer blitting with dirty-strip clearing on pure
-    moves (or background fills on resizes/moves), invalidates child and
-    desktop windows, and posts WM_MOVE and/or WM_SIZE notifications.
+    invalidates the old screen area and repaints affected windows, and posts
+    WM_MOVE and/or WM_SIZE notifications.
 
 Arguments:
 
@@ -485,6 +495,7 @@ Return Value:
         Wnd->NeedsPaint = TRUE;
     }
 
+    InterlockedIncrement((PLONG)&gWindowLayoutSeq);
     KsReleaseSpinLock(&gWindowListLock, ListIrql);
 
     if (!IsChild && !(uFlags & SWP_NOZORDER))
@@ -506,97 +517,30 @@ Return Value:
     if (NowVisible && !(uFlags & SWP_NOREDRAW) &&
         (GpActiveDesktop == NULL || Wnd->Desktop == GpActiveDesktop))
     {
-        PVEAGDI_SURFACE Target = EngGetTargetSurface();
-        PVEAGDI_SURFACE Back   = (Target && Target->Scan0 && !Target->IsPrimary) ? Target : NULL;
-        ULONG BgColor = WndGetDesktopBgColor(GpActiveDesktop);
-
-        BOOLEAN FullyCovered = (NewX <= OldX &&
-                                NewY <= OldY &&
-                                (NewX + (LONG)NewW) >= (OldX + (LONG)OldW) &&
-                                (NewY + (LONG)NewH) >= (OldY + (LONG)OldH));
-
-        if (!IsChild && WasVisible && Moved && !Resized && Back)
+        if (!IsChild && WasVisible && (Moved || Resized))
         {
-            /* Copy visual window lama ke posisi baru di BackBuffer agar langsung ikut bergeser */
-            WndBlitMoveWindow(Back, OldX, OldY, NewX, NewY, (LONG)NewW, (LONG)NewH);
+            RECT OldRect = { OldX, OldY, OldX + (LONG)OldW + 8, OldY + (LONG)OldH + 8 };
+            WndInvalidateScreenRect(&OldRect);
 
-            /* Hapus hanya sisa strip area lama di BackBuffer (tanpa present dulu) */
-            LONG OldR = OldX + (LONG)OldW;
-            LONG OldB = OldY + (LONG)OldH;
-            LONG NewR = NewX + (LONG)NewW;
-            LONG NewB = NewY + (LONG)NewH;
+            /* Invalidasi area lama bisa ikut menandai area baru window ini. */
+            KsAcquireSpinLock(&gWindowListLock, &ListIrql);
+            Wnd->NeedsPaint    = TRUE;
+            Wnd->HasUpdateRect = FALSE;
+            RtlZeroMemory(&Wnd->UpdateRect, sizeof(RECT));
+            KsReleaseSpinLock(&gWindowListLock, ListIrql);
 
-            /* Strip horizontal (atas/bawah) */
-            if (NewY > OldY)
-            {
-                LONG StripH = (NewY < OldB) ? (NewY - OldY) : (LONG)OldH;
-                if (StripH > 0)
-                    EngFillRect32(Back, (ULONG)OldX, (ULONG)OldY, OldW, (ULONG)StripH, BgColor);
-            }
-            else if (NewB < OldB)
-            {
-                LONG TopY   = (NewB > OldY) ? NewB : OldY;
-                LONG StripH = OldB - TopY;
-                if (StripH > 0)
-                    EngFillRect32(Back, (ULONG)OldX, (ULONG)TopY, OldW, (ULONG)StripH, BgColor);
-            }
-
-            /* Strip vertikal (kiri/kanan) pada irisan Y */
-            LONG MidT = (OldY > NewY) ? OldY : NewY;
-            LONG MidB = (OldB < NewB) ? OldB : NewB;
-            if (MidT < MidB)
-            {
-                if (NewX > OldX)
-                {
-                    LONG StripW = (NewX < OldR) ? (NewX - OldX) : (LONG)OldW;
-                    if (StripW > 0)
-                        EngFillRect32(Back, (ULONG)OldX, (ULONG)MidT, (ULONG)StripW, (ULONG)(MidB - MidT), BgColor);
-                }
-                else if (NewR < OldR)
-                {
-                    LONG LeftX  = (NewR > OldX) ? NewR : OldX;
-                    LONG StripW = OldR - LeftX;
-                    if (StripW > 0)
-                        EngFillRect32(Back, (ULONG)LeftX, (ULONG)MidT, (ULONG)StripW, (ULONG)(MidB - MidT), BgColor);
-                }
-            }
-
-            /* Gambar shadow baru di BackBuffer (tanpa present), lalu 1x present UnionRect */
-            WndDrawWindowBottomShadow(Wnd, FALSE);
-
-            LONG ShadowPad = 8;
-            LONG UnionL = (OldX < NewX) ? OldX : NewX;
-            LONG UnionT = (OldY < NewY) ? OldY : NewY;
-            LONG UnionR = ((OldR > NewR) ? OldR : NewR) + ShadowPad;
-            LONG UnionB = ((OldB > NewB) ? OldB : NewB) + ShadowPad;
-
-            if (UnionL < 0) UnionL = 0;
-            if (UnionT < 0) UnionT = 0;
-            if (UnionR > (LONG)Back->Width)  UnionR = (LONG)Back->Width;
-            if (UnionB > (LONG)Back->Height) UnionB = (LONG)Back->Height;
-
-            if (UnionL < UnionR && UnionT < UnionB)
-            {
-                EngPresentRect(UnionL, UnionT, (ULONG)(UnionR - UnionL), (ULONG)(UnionB - UnionT));
-            }
+            WndInvalidateChildWindows(Wnd->hWnd);
+            MsgNotifyPaintAll();
         }
-        else if (!IsChild && WasVisible && (Moved || Resized) && !FullyCovered)
+        else
         {
-            EngFillDesktopRect(OldX, OldY, OldW, OldH, BgColor);
+            WndInvalidateChildWindows(Wnd->hWnd);
+            UserInvalidateAllWindows();
         }
-
-        WndInvalidateChildWindows(Wnd->hWnd);
-        UserInvalidateAllWindows();
     }
 
     /* Kirim notifikasi WM_MOVE & WM_SIZE ke WndProc aplikasi */
-    if (Moved)
-    {
-        LPARAM lParamMove = (LPARAM)(((ULONG)(USHORT)NewX) | (((ULONG)(USHORT)NewY) << 16));
-        MsgPostToWindow(hWnd, WM_MOVE, 0, lParamMove, FALSE);
-    }
-
-    if (Resized)
+    if (Moved || Resized)
     {
         WPARAM SizeType = SIZE_RESTORED;
         if (Wnd->Style & WS_MAXIMIZE)
@@ -608,8 +552,7 @@ Return Value:
             SizeType = SIZE_MINIMIZED;
         }
 
-        LPARAM lParamSize = (LPARAM)(((ULONG)(USHORT)NewW) | (((ULONG)(USHORT)NewH) << 16));
-        MsgPostToWindow(hWnd, WM_SIZE, SizeType, lParamSize, FALSE);
+        WndPostSizeAndMove(Wnd, SizeType);
     }
 
     WndDereference(Wnd);

@@ -119,6 +119,7 @@ typedef struct _GDI_DC_OBJECT {
 #define WND_CORNER_RADIUS   6
 #define WND_SHADOW_HEIGHT   6
 #define WND_SHADOW_OFFSET_X 2
+#define WND_MENUBAR_HEIGHT 20
 
 HDC  VEAPI GdiCreateWindowDC(IN HWND hWnd, IN LONG OriginX, IN LONG OriginY, IN ULONG Width, IN ULONG Height);
 BOOLEAN VEAPI GdiReleaseWindowDC(IN HDC hdc);
@@ -129,6 +130,7 @@ ULONG   VEAPI VeaGdiSetPixel(IN HDC hdc, IN INT X, IN INT Y, IN ULONG ColorARGB)
 ULONG   VEAPI VeaGdiGetPixel(IN HDC hdc, IN INT X, IN INT Y);
 BOOLEAN VEAPI VeaGdiLineTo(IN HDC hdc, IN INT X1, IN INT Y1, IN INT X2, IN INT Y2, IN ULONG ColorARGB);
 BOOLEAN VEAPI VeaGdiInvertRect(IN HDC hdc, IN CONST PRECT lprc);
+BOOLEAN VEAPI VeaGdiDrawFocusRect(IN HDC hdc, IN CONST PRECT lprc);
 BOOLEAN VEAPI VeaGdiGradientFill(IN HDC hdc, IN CONST PRECT lprc, IN ULONG ColorStartARGB, IN ULONG ColorEndARGB, IN BOOLEAN Vertical);
 BOOLEAN VEAPI VeaGdiTransparentBlt(IN HDC hdc, IN INT DstX, IN INT DstY, IN ULONG Width, IN ULONG Height, IN CONST PULONG Pixels, IN ULONG SourceWidth, IN ULONG SourceHeight, IN INT SrcX, IN INT SrcY, IN ULONG TransparentColorRGB);
 BOOLEAN VEAPI VeaGdiAlphaBlend(IN HDC hdc, IN INT DstX, IN INT DstY, IN ULONG Width, IN ULONG Height, IN CONST PULONG Pixels, IN ULONG SourceWidth, IN ULONG SourceHeight, IN INT SrcX, IN INT SrcY, IN UCHAR Alpha);
@@ -945,9 +947,25 @@ VeaUserDrawIcon(
     IN HDC   hdc,
     IN INT   X,
     IN INT   Y,
-    IN HICON hIcon,
-    IN ULONG Width,
-    IN ULONG Height
+    IN HICON hIcon
+);
+
+HICON
+VEAPI
+VeaUserCreateIcon(
+    IN HINSTANCE hInstance,
+    IN INT nWidth,
+    IN INT nHeight,
+    IN BYTE cPlanes,
+    IN BYTE cBitsPixel,
+    IN CONST BYTE *lpbANDbits,
+    IN CONST BYTE *lpbXORbits
+);
+
+BOOLEAN
+VEAPI
+VeaUserDestroyIcon(
+    IN HICON hIcon
 );
 
 extern HCURSOR          gCurrentCursorHandle;

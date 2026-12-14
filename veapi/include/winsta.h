@@ -4,6 +4,17 @@
 
 typedef struct _DESKTOP_OBJECT DESKTOP_OBJECT, *PDESKTOP_OBJECT;
 
+#define CLIP_MAX_ENTRIES    8
+#define CLIP_MAX_DATA_SIZE  (1024 * 1024)
+
+typedef struct _CLIPBOARD_ENTRY
+{
+    BOOLEAN Used;
+    UINT    Format;
+    PVOID   Data;
+    SIZE_T  Size;
+} CLIPBOARD_ENTRY, *PCLIPBOARD_ENTRY;
+
 typedef struct _WINDOW_STATION_OBJECT
 {
     ANSI_STRING     Name;
@@ -11,6 +22,13 @@ typedef struct _WINDOW_STATION_OBJECT
     KSPIN_LOCK      Lock;
     LIST_ENTRY      DesktopListHead;  
     PDESKTOP_OBJECT ActiveDesktop;   
+    FAST_MUTEX      ClipLock;
+    BOOLEAN         ClipIsOpen;
+    HWND            ClipOpenWindow;
+    PEPROCESS       ClipOpenProcess;
+    HWND            ClipOwnerWindow;
+    ULONG           ClipSequenceNumber;
+    CLIPBOARD_ENTRY ClipEntries[CLIP_MAX_ENTRIES];
 } WINDOW_STATION_OBJECT, *PWINDOW_STATION_OBJECT;
 
 typedef struct _DESKTOP_OBJECT

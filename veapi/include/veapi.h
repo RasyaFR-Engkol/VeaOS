@@ -36,6 +36,21 @@
 #define WND_POOL_ALLOC(Size)    UlAllocatePoolWithTag(NonPagedPool, (Size), 'WNDC')
 #define WND_POOL_FREE(Ptr)      UlFreePoolWithTag((Ptr), 'WNDC')
 
+typedef struct _WND_SB_DATA {
+    INT   Min;
+    INT   Max;
+    UINT  Page;
+    INT   Pos;
+    INT   TrackPos;
+    ULONG Flags;  
+    BOOLEAN Visible;
+} WND_SB_DATA, *PWND_SB_DATA;
+
+typedef struct _WND_SB_INFO {
+    WND_SB_DATA Vert;
+    WND_SB_DATA Horz;
+} WND_SB_INFO, *PWND_SB_INFO;
+
 typedef struct _WND_CLASS_OBJECT {
     ULONG       Magic;
     LIST_ENTRY  ListEntry;
@@ -63,6 +78,7 @@ typedef struct _WND_OBJECT
     PVOID           lpCreateParams;
     PVOID           lpfnWndProc;
     ULONG           Style;
+    ULONG           ClassStyle;
     ULONG           ExStyle;
     HBRUSH          hbrBackground;
     CHAR            ClassName[64];
@@ -88,8 +104,14 @@ typedef struct _WND_OBJECT
     ULONG           NormalWidth;
     ULONG           NormalHeight;
     ULONG_PTR       UserData;
+    PUCHAR          WndExtra;
+    ULONG           cbWndExtra;
     BOOLEAN         BottomMost;
     ULONG           TitleLen;
+    RECT            UpdateRect;
+    BOOLEAN         HasUpdateRect;
+    PWND_SB_INFO    pSBInfo;
+    BOOLEAN         NeedsNcPaint;
 } WND_OBJECT, *PWND_OBJECT;
 
 extern HWND IptFocusWindow;
@@ -496,6 +518,10 @@ VEAPI
 VeaUserSetCapture(
     IN HWND hWnd
 );
+
+HWND
+VEAPI
+VeaUserGetCapture(VOID);
 
 BOOLEAN
 VEAPI
@@ -1165,6 +1191,266 @@ VeaUserGetAsyncKeyState(
     IN INT vKey
 );
 
+VOID
+VEAPI
+WndInvalidateScreenRect(IN CONST PRECT DirtyScreenRect);
+
+VOID
+WndFillClampedBackRect(
+    IN PVEAGDI_SURFACE Back,
+    IN CONST RECT     *Rc,
+    IN ULONG           Color
+);
+
+VOID
+VEAPI
+WndPresentUncoveredRect(
+    IN PDESKTOP_OBJECT Desk,
+    IN CONST RECT     *DirtyScreenRect,
+    IN LONG            ScreenW,
+    IN LONG            ScreenH
+);
+
+extern volatile LONG gWindowLayoutSeq;
+
 #define WND_MAX_TITLE_LEN 4096
+
+typedef struct _MENU_OBJECT
+{
+    ULONG           Magic;          /* MENU_MAGIC */
+    HMENU           hMenu;          /* Handle publik objek menu ini */
+    PEPROCESS       OwnerProcess;   /* Proses pemilik menu */
+    HWND            hWndOwner;      /* Window penerima WM_COMMAND / WM_MENUSELECT */
+    HWND            hWndPopup;      /* HWND jendela class "#32768" saat menu ini sedang terbuka */
+    BOOLEAN         IsPopup;        /* TRUE = CreatePopupMenu, FALSE = CreateMenu (Menu Bar horizontal) */
+    ULONG           Width;          /* Total lebar menu hasil kalkulasi */
+    ULONG           Height;         /* Total tinggi menu hasil kalkulasi */
+    INT             SelectedIndex;  /* Index item yang sedang di-hover / dipilih keyboard (-1 = tidak ada) */
+    ULONG           ItemCount;      /* Jumlah item aktif saat ini */
+    ULONG           ItemCapacity;   /* Kapasitas array Items */
+    PMENU_ITEM      Items;          /* Array dinamis MENU_ITEM */
+} MENU_OBJECT, *PMENU_OBJECT;
+
+#define MENU_MAGIC          0x4D454E55 /* 'MENU' */
+#define MENU_INITIAL_CAP    8
+#define MENU_MAX_ITEMS      128
+#define MENU_MAX_TEXT_LEN   256
+
+HMENU
+VEAPI
+VeaUserCreateMenu(
+    IN BOOLEAN IsPopup
+);
+
+BOOLEAN
+VEAPI
+VeaUserDestroyMenu(
+    IN HMENU hMenu
+);
+
+BOOLEAN
+VEAPI
+VeaUserInsertMenuItemA(
+    IN HMENU    hMenu,
+    IN ULONG    Position,
+    IN BOOLEAN  ByPosition,
+    IN ULONG    Flags,
+    IN UINT_PTR IdOrSubMenu,
+    IN PCSTR    Text,
+    IN HICON    hIcon
+);
+
+BOOLEAN
+VEAPI
+VeaUserModifyMenuFlags(
+    IN HMENU   hMenu,
+    IN UINT    ItemIdOrPos,
+    IN BOOLEAN ByPosition,
+    IN ULONG   ClearMask,
+    IN ULONG   SetMask
+);
+
+ULONG
+VEAPI
+VeaUserGetMenuItemCount(
+    IN HMENU hMenu
+);
+
+BOOLEAN
+VEAPI
+VeaUserGetMenuItemData(
+    IN     HMENU      hMenu,
+    IN     ULONG      Index,
+    IN OUT PMENU_ITEM OutItem
+);
+
+BOOLEAN
+VEAPI
+VeaUserSetMenu(
+    IN HWND  hWnd,
+    IN HMENU hMenu
+);
+
+VOID
+VEAPI
+MenupFreeObject(
+    IN PMENU_OBJECT Menu
+);
+
+#define SIZE_RESTORED   0
+#define SIZE_MINIMIZED  1
+#define SIZE_MAXIMIZED  2
+
+VOID
+WndPostSizeAndMove(
+    IN PWND_OBJECT Wnd,
+    IN WPARAM      SizeType
+);
+
+static FORCEINLINE USHORT
+IptGetMouseKeyState(VOID)
+{
+    USHORT State = (USHORT)gMouseButtonState;
+
+    if (IptAsyncKeyState[VK_SHIFT] & 0x80)
+    {
+        State |= MK_SHIFT;   /* 0x0004 */
+    }
+    if (IptAsyncKeyState[VK_CONTROL] & 0x80)
+    {
+        State |= MK_CONTROL; /* 0x0008 */
+    }
+
+    return State;
+}
+
+#define WND_SCROLLBAR_SIZE 16
+
+static FORCEINLINE VOID
+WndGetScrollBarInsets(
+    IN  PWND_OBJECT Wnd,
+    OUT PULONG      OutSbRight,
+    OUT PULONG      OutSbBottom
+)
+{
+    ULONG Right  = 0;
+    ULONG Bottom = 0;
+
+    if (Wnd && Wnd->pSBInfo)
+    {
+        if ((Wnd->Style & WS_VSCROLL) && Wnd->pSBInfo->Vert.Visible)
+        {
+            Right = WND_SCROLLBAR_SIZE;
+        }
+        if ((Wnd->Style & WS_HSCROLL) && Wnd->pSBInfo->Horz.Visible)
+        {
+            Bottom = WND_SCROLLBAR_SIZE;
+        }
+    }
+
+    *OutSbRight  = Right;
+    *OutSbBottom = Bottom;
+}
+
+BOOLEAN
+WndHasFrame(
+    IN PWND_OBJECT Wnd
+);
+
+VOID
+WndDrawNonClientScrollBars(
+    IN PVEAGDI_SURFACE Target,
+    IN PWND_OBJECT     Wnd,
+    IN CONST RECT     *VisRects,
+    IN ULONG           VisCount,
+    IN LONG            ClientX,
+    IN LONG            ClientY,
+    IN ULONG           ClientW,
+    IN ULONG           ClientH,
+    IN ULONG           SbRight,
+    IN ULONG           SbBottom
+);
+
+VOID
+WndDrawChildScrollBars(
+    IN PVEAGDI_SURFACE Target,
+    IN PWND_OBJECT     Wnd,
+    IN LONG            ClientX,
+    IN LONG            ClientY,
+    IN ULONG           ClientW,
+    IN ULONG           ClientH,
+    IN ULONG           SbRight,
+    IN ULONG           SbBottom
+);
+
+PWND_SB_INFO
+VEAPI
+WndEnsureScrollBarInfo(
+    IN PWND_OBJECT Wnd
+);
+
+INT
+VEAPI
+VeaUserSetScrollInfo(
+    IN HWND          hWnd,
+    IN INT           fnBar,
+    IN LPCSCROLLINFO lpsi,
+    IN BOOLEAN       fRedraw
+);
+
+BOOLEAN
+VEAPI
+VeaUserGetScrollInfo(
+    IN     HWND         hWnd,
+    IN     INT          fnBar,
+    IN OUT LPSCROLLINFO lpsi
+);
+
+BOOLEAN
+VEAPI
+VeaUserShowScrollBar(
+    IN HWND    hWnd,
+    IN INT     wBar,
+    IN BOOLEAN bShow
+);
+
+BOOLEAN
+VEAPI
+VeaUserEnableScrollBar(
+    IN HWND hWnd,
+    IN UINT wSBflags,
+    IN UINT wArrows
+);
+
+BOOLEAN 
+VEAPI 
+VeaUserOpenClipboard(IN HWND hWndNewOwner);
+
+BOOLEAN 
+VEAPI 
+VeaUserCloseClipboard(VOID);
+
+BOOLEAN 
+VEAPI 
+VeaUserEmptyClipboard(VOID);
+
+BOOLEAN 
+VEAPI 
+VeaUserSetClipboardData(
+    IN UINT uFormat, 
+    IN PVOID UserData, 
+    IN SIZE_T Size);
+
+BOOLEAN 
+VEAPI 
+VeaUserGetClipboardData(
+    IN UINT uFormat, 
+    OUT PVOID UserOutBuf, 
+    IN SIZE_T BufSize, 
+    OUT PSIZE_T OutDataSize);
+
+BOOLEAN 
+VEAPI 
+VeaUserIsClipboardFormatAvailable(IN UINT uFormat);
 
 #endif
