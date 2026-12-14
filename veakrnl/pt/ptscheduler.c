@@ -297,6 +297,24 @@ VeaDelayExecution(
 {
     LARGE_INTEGER SafeInterval;
     KPROCESSOR_MODE PreviousMode = KeGetPreviousMode();
+    PEPROCESS CurProc = (PEPROCESS)PtGetCurrentProcess();
+    PKTHREAD CurThd = PtGetCurrentThread();
+    ULONG_PTR WatchPteVa = 0;
+    ULONG SavedCr3 = 0;
+    VEASTATUS Status;
+
+    if (CurProc && RtlRawStringEqual((PCHAR)CurProc->ImageFileName, "VeaLogon.elf") &&
+        CurThd && CurThd->TrapFrame && CurThd->TrapFrame->HardwareEsp < 0xC0000000UL)
+    {
+        WatchPteVa = (ULONG_PTR)MiAddressToPte(CurThd->TrapFrame->HardwareEsp);
+        __asm__ volatile("mov %%cr3, %0" : "=r"(SavedCr3));
+        __asm__ volatile(
+            "mov %0, %%dr0\n\t"
+            "mov %1, %%dr6\n\t"
+            "mov %2, %%dr7"
+            :: "r"(WatchPteVa), "r"(0UL), "r"(0x000D0001UL) : "memory"
+        );
+    }
 
     if (DelayInterval == NULL)
     {
@@ -326,7 +344,20 @@ VeaDelayExecution(
         SafeInterval = *DelayInterval;
     }
 
-    return KsDelayExecutionThread(PreviousMode, Alertable, &SafeInterval);
+    Status = KsDelayExecutionThread(PreviousMode, Alertable, &SafeInterval);
+
+    if (WatchPteVa != 0)
+    {
+        __asm__ volatile("mov %0, %%dr7\n\tmov %0, %%dr0" :: "r"(0UL) : "memory");
+        PMMPTE CheckPte = (PMMPTE)WatchPteVa;
+        if (!CheckPte->Hard.Valid || !CheckPte->Hard.Dirty)
+        {
+            DPRINT("[WATCH/PTE-GONE] PteVa=0x%08X PTE=0x%08X SavedCR3=0x%08X\n",
+                WatchPteVa, CheckPte->Long, SavedCr3);
+        }
+    }
+
+    return Status;
 }
 
 VEASTATUS

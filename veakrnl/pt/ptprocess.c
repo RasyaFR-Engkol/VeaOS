@@ -209,6 +209,7 @@ PtpCreateProcess(
     else
     {
         Process->Token = SfSystemToken;
+        ObReferenceObject(SfSystemToken);
     }
 
     //
@@ -296,6 +297,7 @@ PtpCreateProcess(
         Status = STATUS_INSUFFICIENT_RESOURCES;
         goto CleanupWithRef;
     }
+    ObReferenceObject(Process);
     
     if (Process->ObjectTable)
     {
@@ -631,8 +633,8 @@ VeaCreateProcess(
     //
     if (PreviousMode == UserMode)
     {
-        // Validasi Alamat Output Pointer ProcessHandle (< 0x80000000)
-        if (!ProcessHandle || (ULONG_PTR)ProcessHandle >= 0x80000000)
+        // Validasi Alamat Output Pointer ProcessHandle (< (ULONG_PTR)MM_HIGHEST_USER_ADDRESS)
+        if (!ProcessHandle || (ULONG_PTR)ProcessHandle >= (ULONG_PTR)MM_HIGHEST_USER_ADDRESS)
         {
             return STATUS_ACCESS_VIOLATION;
         }
@@ -645,7 +647,7 @@ VeaCreateProcess(
             // Capture & Probe ObjectAttributes jika disuplai oleh User
             if (ObjectAttributes)
             {
-                if ((ULONG_PTR)ObjectAttributes >= 0x80000000)
+                if ((ULONG_PTR)ObjectAttributes >= (ULONG_PTR)MM_HIGHEST_USER_ADDRESS)
                 {
                     return STATUS_ACCESS_VIOLATION;
                 }
@@ -657,7 +659,7 @@ VeaCreateProcess(
                 // Probe ObjectName Buffer jika ada
                 if (LocalObjectAttributes.ObjectName)
                 {
-                    if ((ULONG_PTR)LocalObjectAttributes.ObjectName >= 0x80000000)
+                    if ((ULONG_PTR)LocalObjectAttributes.ObjectName >= (ULONG_PTR)MM_HIGHEST_USER_ADDRESS)
                     {
                         return STATUS_ACCESS_VIOLATION;
                     }
@@ -746,8 +748,8 @@ VeaQueryInformationProcess(
         {
             if (ProcessInformationLength > 0)
             {
-                if ((ULONG_PTR)ProcessInformation >= 0x80000000 ||
-                    ((ULONG_PTR)ProcessInformation + ProcessInformationLength) >= 0x80000000)
+                if ((ULONG_PTR)ProcessInformation >= (ULONG_PTR)MM_HIGHEST_USER_ADDRESS ||
+                    ((ULONG_PTR)ProcessInformation + ProcessInformationLength) >= (ULONG_PTR)MM_HIGHEST_USER_ADDRESS)
                 {
                     return STATUS_ACCESS_VIOLATION;
                 }
@@ -758,7 +760,7 @@ VeaQueryInformationProcess(
 
             if (ReturnLength)
             {
-                if ((ULONG_PTR)ReturnLength >= 0x80000000)
+                if ((ULONG_PTR)ReturnLength >= (ULONG_PTR)MM_HIGHEST_USER_ADDRESS)
                 {
                     return STATUS_ACCESS_VIOLATION;
                 }
@@ -844,18 +846,53 @@ VeaQueryInformationProcess(
                 break;
             }
 
-            if (Process->Peb)
+            if (Process->Peb != NULL)
             {
-                SessionId = Process->Peb->SessionId;
+                BOOLEAN Attached = FALSE;
+
+                if (PtGetCurrentThread()->ApcState.Process != &Process->Pcb)
+                {
+                    if (PtGetCurrentThread()->ApcStateIndex != OriginalApcEnvironment)
+                    {
+                        Status = STATUS_UNSUCCESSFUL;
+                        break;
+                    }
+                    PtAttachProcess(&Process->Pcb);
+                    Attached = TRUE;
+                }
+
+                _VEA_TRY
+                {
+                    if ((ULONG_PTR)Process->Peb < (ULONG_PTR)MM_HIGHEST_USER_ADDRESS)
+                    {
+                        SessionId = Process->Peb->SessionId;
+                    }
+                }
+                _VEA_EXCEPT(VEA_EXCEPTION_EXECUTE_HANDLER)
+                {
+                    Status = STATUS_ACCESS_VIOLATION;
+                }
+                _VEA_END
+
+                if (Attached)
+                {
+                    PtDetachProcess();
+                }
+
+                if (!VEA_SUCCESS(Status))
+                {
+                    break;
+                }
             }
 
+            /* Baru salin ke buffer caller SETELAH detach (CR3 sudah balik ke caller) */
             if (PreviousMode == UserMode)
             {
                 _VEA_TRY
                 {
                     *(PULONG)ProcessInformation = SessionId;
                 }
-                _VEA_EXCEPT(1)
+                _VEA_EXCEPT(VEA_EXCEPTION_EXECUTE_HANDLER)
                 {
                     Status = STATUS_ACCESS_VIOLATION;
                 }
@@ -928,6 +965,30 @@ VeaQueryInformationProcess(
             break;
         }
 
+        case ProcessBreakOnTermination:
+        {
+            ULONG BreakOnTerm = Process->Settings.BreakOnTermination ? 1 : 0;
+            RequiredLength = sizeof(ULONG);
+
+            if (ProcessInformationLength < RequiredLength)
+            {
+                Status = STATUS_INFO_LENGTH_MISMATCH;
+                break;
+            }
+
+            if (PreviousMode == UserMode)
+            {
+                _VEA_TRY { *(PULONG)ProcessInformation = BreakOnTerm; }
+                _VEA_EXCEPT(VEA_EXCEPTION_EXECUTE_HANDLER) { Status = STATUS_ACCESS_VIOLATION; }
+                _VEA_END
+            }
+            else
+            {
+                *(PULONG)ProcessInformation = BreakOnTerm;
+            }
+            break;
+        }
+
         default:
             Status = STATUS_INVALID_INFO_CLASS;
             break;
@@ -951,6 +1012,331 @@ VeaQueryInformationProcess(
         {
             *ReturnLength = RequiredLength;
         }
+    }
+
+    ObDereferenceObject(Process);
+    return Status;
+}
+
+VEASTATUS
+VEAPI
+VeaSetInformationProcess(
+    IN HANDLE ProcessHandle,
+    IN PROCESSINFOCLASS ProcessInformationClass,
+    IN PVOID ProcessInformation,
+    IN ULONG ProcessInformationLength
+)
+{
+    VEASTATUS Status = STATUS_SUCCESS;
+    KPROCESSOR_MODE PreviousMode = KeGetPreviousMode();
+    PEPROCESS Process = NULL;
+    ACCESS_MASK DesiredAccess = PROCESS_SET_INFORMATION;
+
+    if (!ProcessInformation || ProcessInformationLength == 0)
+    {
+        return STATUS_INVALID_PARAMETER;
+    }
+
+    if (PreviousMode == UserMode)
+    {
+        if ((ULONG_PTR)ProcessInformation >= (ULONG_PTR)MM_HIGHEST_USER_ADDRESS ||
+            ProcessInformationLength > ((ULONG_PTR)MM_HIGHEST_USER_ADDRESS - (ULONG_PTR)ProcessInformation))
+        {
+            return STATUS_ACCESS_VIOLATION;
+        }
+    }
+
+    if (ProcessHandle == NtCurrentProcess() || ProcessHandle == (HANDLE)-1)
+    {
+        Process = (PEPROCESS)PtGetCurrentProcess();
+        ObReferenceObject(Process);
+    }
+    else
+    {
+        Status = ObReferenceObjectByHandle(
+            ProcessHandle,
+            DesiredAccess,
+            PtEprocessType,
+            PreviousMode,
+            (PVOID*)&Process
+        );
+        if (!VEA_SUCCESS(Status))
+        {
+            return Status;
+        }
+    }
+
+    switch (ProcessInformationClass)
+    {
+        case ProcessBasePriority:
+        {
+            CHAR NewPriority = 0;
+
+            if (ProcessInformationLength != sizeof(CHAR))
+            {
+                Status = STATUS_INFO_LENGTH_MISMATCH;
+                break;
+            }
+
+            if (PreviousMode == UserMode)
+            {
+                _VEA_TRY
+                {
+                    NewPriority = *(PCHAR)ProcessInformation;
+                }
+                _VEA_EXCEPT(VEA_EXCEPTION_EXECUTE_HANDLER)
+                {
+                    Status = STATUS_ACCESS_VIOLATION;
+                }
+                _VEA_END
+                if (!VEA_SUCCESS(Status)) break;
+            }
+            else
+            {
+                NewPriority = *(PCHAR)ProcessInformation;
+            }
+
+            if (NewPriority < 1 || NewPriority > 31)
+            {
+                Status = STATUS_INVALID_PARAMETER;
+                break;
+            }
+
+            /* Naikkan prioritas di atas BasePriority saat ini butuh privilege */
+            if (NewPriority > Process->Pcb.BasePriority &&
+                !SfSinglePrivilegeCheck(SfIncreaseBasePriorityPrivilege, PreviousMode))
+            {
+                Status = STATUS_PRIVILEGE_NOT_HELD;
+                break;
+            }
+
+            Process->Pcb.BasePriority = (CHAR)NewPriority;
+            break;
+        }
+
+        case ProcessPriorityClass:
+        {
+            PROCESS_PRIORITY_CLASS PrioClass;
+            CHAR NewBase = 8;
+
+            if (ProcessInformationLength != sizeof(PROCESS_PRIORITY_CLASS))
+            {
+                Status = STATUS_INFO_LENGTH_MISMATCH;
+                break;
+            }
+
+            if (PreviousMode == UserMode)
+            {
+                _VEA_TRY
+                {
+                    RtlCopyMemory(&PrioClass, ProcessInformation, sizeof(PROCESS_PRIORITY_CLASS));
+                }
+                _VEA_EXCEPT(VEA_EXCEPTION_EXECUTE_HANDLER)
+                {
+                    Status = STATUS_ACCESS_VIOLATION;
+                }
+                _VEA_END
+                if (!VEA_SUCCESS(Status)) break;
+            }
+            else
+            {
+                RtlCopyMemory(&PrioClass, ProcessInformation, sizeof(PROCESS_PRIORITY_CLASS));
+            }
+
+            switch (PrioClass.PriorityClass)
+            {
+                case PROCESS_PRIORITY_CLASS_IDLE:         NewBase = 4;  break;
+                case PROCESS_PRIORITY_CLASS_BELOW_NORMAL: NewBase = 6;  break;
+                case PROCESS_PRIORITY_CLASS_NORMAL:       NewBase = 8;  break;
+                case PROCESS_PRIORITY_CLASS_ABOVE_NORMAL: NewBase = 10; break;
+                case PROCESS_PRIORITY_CLASS_HIGH:         NewBase = 13; break;
+                case PROCESS_PRIORITY_CLASS_REALTIME:     NewBase = 24; break;
+                default:
+                    Status = STATUS_INVALID_PARAMETER;
+                    break;
+            }
+            if (!VEA_SUCCESS(Status)) break;
+
+            if (NewBase > Process->Pcb.BasePriority &&
+                !SfSinglePrivilegeCheck(SfIncreaseBasePriorityPrivilege, PreviousMode))
+            {
+                Status = STATUS_PRIVILEGE_NOT_HELD;
+                break;
+            }
+
+            Process->Pcb.BasePriority = NewBase;
+            break;
+        }
+
+        case ProcessAccessToken:
+        {
+            PROCESS_ACCESS_TOKEN TokenInfo;
+            PVEA_TOKEN NewToken = NULL;
+
+            if (ProcessInformationLength != sizeof(PROCESS_ACCESS_TOKEN))
+            {
+                Status = STATUS_INFO_LENGTH_MISMATCH;
+                break;
+            }
+
+            if (!SfSinglePrivilegeCheck(SfAssignPrimaryTokenPrivilege, PreviousMode))
+            {
+                Status = STATUS_PRIVILEGE_NOT_HELD;
+                break;
+            }
+
+            if (PreviousMode == UserMode)
+            {
+                _VEA_TRY
+                {
+                    RtlCopyMemory(&TokenInfo, ProcessInformation, sizeof(PROCESS_ACCESS_TOKEN));
+                }
+                _VEA_EXCEPT(VEA_EXCEPTION_EXECUTE_HANDLER)
+                {
+                    Status = STATUS_ACCESS_VIOLATION;
+                }
+                _VEA_END
+                if (!VEA_SUCCESS(Status)) break;
+            }
+            else
+            {
+                RtlCopyMemory(&TokenInfo, ProcessInformation, sizeof(PROCESS_ACCESS_TOKEN));
+            }
+
+            /* Ganti primary token hanya aman sebelum proses punya banyak thread aktif */
+            if (Process->ActiveThreads > 1)
+            {
+                Status = STATUS_ACCESS_DENIED;
+                break;
+            }
+
+            Status = ObReferenceObjectByHandle(
+                TokenInfo.Token,
+                TOKEN_ASSIGN_PRIMARY,
+                SfTokenObjectType, 
+                PreviousMode,
+                (PVOID*)&NewToken
+            );
+            if (!VEA_SUCCESS(Status))
+            {
+                break;
+            }
+
+            PVEA_TOKEN OldToken = (PVEA_TOKEN)_InterlockedExchangePointer(
+                (PVOID*)&Process->Token,
+                NewToken
+            );
+            if (OldToken)
+            {
+                ObDereferenceObject(OldToken);
+            }
+            break;
+        }
+
+        case ProcessSessionId:
+        {
+            ULONG NewSessionId = 0;
+
+            if (ProcessInformationLength != sizeof(ULONG))
+            {
+                Status = STATUS_INFO_LENGTH_MISMATCH;
+                break;
+            }
+
+            if (!SfSinglePrivilegeCheck(SfTcbPrivilege, PreviousMode))
+            {
+                Status = STATUS_PRIVILEGE_NOT_HELD;
+                break;
+            }
+
+            if (PreviousMode == UserMode)
+            {
+                _VEA_TRY
+                {
+                    NewSessionId = *(PULONG)ProcessInformation;
+                }
+                _VEA_EXCEPT(VEA_EXCEPTION_EXECUTE_HANDLER)
+                {
+                    Status = STATUS_ACCESS_VIOLATION;
+                }
+                _VEA_END
+                if (!VEA_SUCCESS(Status)) break;
+            }
+            else
+            {
+                NewSessionId = *(PULONG)ProcessInformation;
+            }
+
+            if (Process->Peb)
+            {
+                KAPC_STATE ApcState;
+                BOOLEAN Attached = FALSE;
+
+                if (Process != (PEPROCESS)PtGetCurrentProcess())
+                {
+                    PtAttachProcess(&Process->Pcb);
+                    Attached = TRUE;
+                }
+
+                _VEA_TRY
+                {
+                    Process->Peb->SessionId = NewSessionId;
+                }
+                _VEA_EXCEPT(VEA_EXCEPTION_EXECUTE_HANDLER)
+                {
+                    Status = STATUS_ACCESS_VIOLATION;
+                }
+                _VEA_END
+
+                if (Attached)
+                {
+                    PtDetachProcess();
+                }
+            }
+            break;
+        }
+
+        case ProcessBreakOnTermination:
+        {
+            ULONG BreakOnTerm = 0;
+
+            if (ProcessInformationLength != sizeof(ULONG))
+            {
+                Status = STATUS_INFO_LENGTH_MISMATCH;
+                break;
+            }
+
+            if (!SfSinglePrivilegeCheck(SfDebugPrivilege, PreviousMode))
+            {
+                Status = STATUS_PRIVILEGE_NOT_HELD;
+                break;
+            }
+
+            if (PreviousMode == UserMode)
+            {
+                _VEA_TRY
+                {
+                    BreakOnTerm = *(PULONG)ProcessInformation;
+                }
+                _VEA_EXCEPT(VEA_EXCEPTION_EXECUTE_HANDLER)
+                {
+                    Status = STATUS_ACCESS_VIOLATION;
+                }
+                _VEA_END
+                if (!VEA_SUCCESS(Status)) break;
+            }
+            else
+            {
+                BreakOnTerm = *(PULONG)ProcessInformation;
+            }
+
+            Process->Settings.BreakOnTermination = (BreakOnTerm != 0);
+            break;
+        }
+
+        default:
+            Status = STATUS_INVALID_INFO_CLASS;
+            break;
     }
 
     ObDereferenceObject(Process);
@@ -1031,12 +1417,23 @@ VeaTerminateProcess(
     /* Jika mematikan proses sendiri, lepas ref object dulu karena tidak akan return */
     if (Process == CurrentProcess)
     {
-        ObDereferenceObject(Process);
+        POBJECT_HEADER Header = OBJECT_TO_OBJECT_HEADER(Process);
+        ULONG OldRefCount = Header->ReferenceCount;
+        ULONG NewRefCount = ObDereferenceObject(Process);
+
+        DPRINT("[PT] OldRefCount: %d, NewRefCount: %d\n", OldRefCount, NewRefCount);
+
         return PtpTerminateProcess(Process, ExitStatus);
     }
 
     Status = PtpTerminateProcess(Process, ExitStatus);
-    ObDereferenceObject(Process);
+    
+    POBJECT_HEADER Header = OBJECT_TO_OBJECT_HEADER(Process);
+    ULONG OldRefCount = Header->ReferenceCount;
+    ULONG NewRefCount = ObDereferenceObject(Process);
+
+    DPRINT("[PT] OldRefCount: %d, NewRefCount: %d\n", OldRefCount, NewRefCount);
+
     return Status;
 }
 
@@ -1063,12 +1460,12 @@ VeaOpenProcess(
 
     if (PreviousMode == UserMode)
     {
-        if (!ProcessHandle || (ULONG_PTR)ProcessHandle >= 0x80000000)
+        if (!ProcessHandle || (ULONG_PTR)ProcessHandle >= (ULONG_PTR)MM_HIGHEST_USER_ADDRESS)
         {
             return STATUS_ACCESS_VIOLATION;
         }
 
-        if (!ObjectAttributes || (ULONG_PTR)ObjectAttributes >= 0x80000000)
+        if (!ObjectAttributes || (ULONG_PTR)ObjectAttributes >= (ULONG_PTR)MM_HIGHEST_USER_ADDRESS)
         {
             return STATUS_ACCESS_VIOLATION;
         }
@@ -1085,7 +1482,7 @@ VeaOpenProcess(
             /* Salin ClientId jika disuplai */
             if (ClientId)
             {
-                if ((ULONG_PTR)ClientId >= 0x80000000)
+                if ((ULONG_PTR)ClientId >= (ULONG_PTR)MM_HIGHEST_USER_ADDRESS)
                 {
                     return STATUS_ACCESS_VIOLATION;
                 }
@@ -1215,6 +1612,7 @@ PtDeleteProcess(
     IN PVOID Object
 )
 {
+    DPRINT("PtDeleteProcess()\n");
     PEPROCESS Process = (PEPROCESS)Object;
     KIRQL OldIrql;
 
@@ -1261,6 +1659,11 @@ PtDeleteProcess(
     {
         MmDeleteProcessAddressSpace(Process);
         Process->VmDeleted = TRUE;
+    }
+
+    if (Process->ImageFileName[0] == 'e' && Process->ImageFileName[1] == 'x')
+    {
+        UlDumpPoolTracker();
     }
 }
 

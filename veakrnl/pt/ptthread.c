@@ -50,6 +50,9 @@ PtpTerminateThreadApc(
 {
     VEASTATUS ExitStatus = (VEASTATUS)(ULONG_PTR)(*SystemArgument1);
 
+    DPRINT("[APC/TERM] Thread %p (%s) executing PtpTerminateThreadApc!\n",
+       PtGetCurrentThread(), ((PEPROCESS)PtGetCurrentProcess())->ImageFileName);
+
     UNREFERENCED_PARAMETER(NormalRoutine);
     UNREFERENCED_PARAMETER(NormalContext);
     UNREFERENCED_PARAMETER(SystemArgument2);
@@ -200,7 +203,7 @@ PtpExitThread(
     ULONG_PTR Flags = PtpSaveAndDisableInterrupts();
 
     CurrentThread->ExitStatus = ExitStatus;
-    CurrentThread->Tcb.State = Terminated;
+    CurrentThread->Settings.DeadThread = TRUE;
 
     BOOLEAN WasInProcessList = !IsListEmpty(&CurrentThread->ThreadListEntry);
     if (WasInProcessList)
@@ -249,9 +252,18 @@ PtpExitThread(
         }
     }
 
+    DPRINT("[EXIT-1] Start PtpExitThread Tid=%p ProcRef=%ld ThdRef=%ld\n",
+           CurrentThread->Cid.UniqueThread,
+           OBJECT_TO_OBJECT_HEADER(ParentProcess)->ReferenceCount,
+           OBJECT_TO_OBJECT_HEADER(CurrentThread)->ReferenceCount);
+
     if (ProcessExiting)
     {
         KIRQL ListIrql;
+        HANDLE Pid;
+
+        /* Tahan referensi agar EPROCESS tidak di-free saat UlDestroyHandle */
+        ObReferenceObject(ParentProcess);
 
         PtpRemoveProcessFromJob(ParentProcess);
 
@@ -265,32 +277,45 @@ PtpExitThread(
         }
         KsReleaseDispatcherLock(ListIrql);
 
-        /* Hapus entry Process CID dari PtpCidTable agar tidak dangling */
-        if (ParentProcess->UniqueProcessId)
+        /* Simpan & nol-kan UniqueProcessId sebelum entry CID dihancurkan */
+        Pid = ParentProcess->UniqueProcessId;
+        ParentProcess->UniqueProcessId = NULL;
+        if (Pid)
         {
-            UlDestroyHandle(PtpCidTable, ParentProcess->UniqueProcessId);
-            ParentProcess->UniqueProcessId = NULL;
+            UlDestroyHandle(PtpCidTable, Pid);
         }
 
-        KsSignalDispatcherObject(&ParentProcess->Pcb.Dispatcher);
-    }
+        DPRINT("[EXIT-2] After Cid Destroy ProcRef=%ld\n",
+               OBJECT_TO_OBJECT_HEADER(ParentProcess)->ReferenceCount);
 
-    if (ParentProcess != NULL)
-    {
+        KsSignalDispatcherObject(&ParentProcess->Pcb.Dispatcher);
+
+        /* Pindah CR3 ke SystemProcess sebelum melepas ref terakhir ParentProcess */
+        if (ParentProcess != PtSystemProcess)
+        {
+            ULONG_PTR SwapFlags = PtpSaveAndDisableInterrupts();
+            CurrentThread->Tcb.ApcState.Process = &PtSystemProcess->Pcb;
+            __WriteCR3(PtSystemProcess->Pcb.DirectoryTableBase);
+            PtpRestoreInterrupts(SwapFlags);
+        }
+        
         ObDereferenceObject(ParentProcess);
     }
 
     /* Tahan 1 referensi untuk PtpReaperThreadRoutine sebelum CID table melepas referensinya */
     ObReferenceObject(CurrentThread);
-
     if (CurrentThread->Cid.UniqueThread)
     {
         UlDestroyHandle(PtpCidTable, CurrentThread->Cid.UniqueThread);
         CurrentThread->Cid.UniqueThread = NULL;
     }
 
+    DPRINT("[EXIT-3] Pushing to Reaper ThdRef=%ld\n",
+           OBJECT_TO_OBJECT_HEADER(CurrentThread)->ReferenceCount);
+
     Flags = PtpSaveAndDisableInterrupts();
     CurrentThread->Settings.DeadThread = TRUE;
+    CurrentThread->Tcb.State = Terminated;
     InsertTailList(&PtDeadThreadListHead, &CurrentThread->ThreadListEntry);
     PtYieldThread();
     PtpRestoreInterrupts(Flags);
@@ -569,8 +594,6 @@ PtpReaperThreadRoutine(
 
             PtpRestoreInterrupts(Flags);
 
-            DPRINT("Freeing DeadThread %p\n", DeadThread);
-
             // Bebaskan Kernel Stack (Aman karena CPU udah gak pake stack ini)
             if (DeadThread->Tcb.StackLimit)
             {
@@ -585,8 +608,10 @@ PtpReaperThreadRoutine(
                 // PtDequeueThreadCfs(&PtRunQueue[0], &DeadThread->Tcb);
             }
 
-            // Hancurkan / dereference object ETHREAD
-            ObDereferenceObject(DeadThread);
+            POBJECT_HEADER ThdHdr = OBJECT_TO_OBJECT_HEADER(DeadThread);
+            ULONG ThdRemRef = ObDereferenceObject(DeadThread);
+            DPRINT("[REAPER] DeadThread=%p ThdRemRef=%lu ThdReferenceCount=%lu\n",
+                DeadThread, ThdRemRef, ThdRemRef ? ThdHdr->ReferenceCount : 0);
         }
         else
         {
@@ -833,7 +858,7 @@ PtpCreateThread(
     PEPROCESS Process;
     PETHREAD Thread;
     HANDLE_TABLE_ENTRY CidEntry;
-    PTEB TebBase;
+    PTEB TebBase = NULL;
     ACCESS_STATE LocalAccessState;
     PACCESS_STATE AccessState = &LocalAccessState;
     AUX_ACCESS_DATA AuxData;
@@ -914,6 +939,7 @@ PtpCreateThread(
     }
 
     RtlZeroMemory(Thread, sizeof(*Thread));
+    Thread->Tcb.State = Terminated;
 
     // TODO:
     // ReactOS has Rundown Protection and then initialized here
@@ -927,6 +953,7 @@ PtpCreateThread(
     Thread->Cid.UniqueThread = UlCreateHandle(PtpCidTable, &CidEntry);
     if (!Thread->Cid.UniqueThread)
     {
+        ObDereferenceObject(Process);
         ObDereferenceObject(Thread);
         return STATUS_INSUFFICIENT_RESOURCES;
     }
@@ -958,6 +985,7 @@ PtpCreateThread(
         {
             // TODO:
             // UlReleaseRundownPrtotection()
+            ObDereferenceObject(Process);
             ObDereferenceObject(Thread);
             return Status;
         }
@@ -1008,57 +1036,13 @@ PtpCreateThread(
 
     if (!VEA_SUCCESS(Status))
     {
+        PtUninitThread(&Thread->Tcb);
         if (TebBase) MmDeleteTeb(Process, TebBase);
-
-        // TODO:
-        // ExReleaseRundownProtection()
-        
+        ObDereferenceObject(Process);
         ObDereferenceObject(Thread);
         return Status;
     }
 
-    KsEnterCriticalRegion();
-
-    if (Process->Settings.ProcessDelete) goto QuickWayHereBro;
-
-    if ((Thread->Settings.ThreadDelete) &&
-        (ThreadContext) && 
-        (Thread->ThreadProcess == Process))
-    {
-        goto QuickWayHereBro;
-    }
-
-    //
-    // Now it's all safe. APC must not be interrupting or delivering and then we can insert 
-    // out thread to Process List Entry. And then Thread can be started from here
-    //
-
-    InsertTailList(&Process->ThreadListHead, &Thread->ThreadListEntry);
-    Process->ActiveThreads++;
-
-    PtpStartThread(&Thread->Tcb);
-
-    KsLeaveCriticalRegion();
-
-    // TODO:
-    // Call Pt Routine Callback
-
-    ObReferenceObject(Thread);
-    ObReferenceObject(Thread);
-
-    if (CreateSuspended)
-    {
-        Thread->Tcb.SuspendCount = 1;
-        Thread->Tcb.State = Waiting; 
-    }
-    else
-    {
-        Thread->Tcb.SuspendCount = 0;
-        PtpReadyThread(&Thread->Tcb);
-    }
-
-    // TODO:
-    // Implement this
     Status = SfCreateAccessStateEx(NULL,
                                    ThreadContext ?
                                    (PEPROCESS)PtGetCurrentProcess() : Process,
@@ -1068,13 +1052,15 @@ PtpCreateThread(
                                    &PtEthreadType->GenericMapping);
     if (!VEA_SUCCESS(Status))
     {
+        PtUninitThread(&Thread->Tcb);
+        if (TebBase) MmDeleteTeb(Process, TebBase);
+        ObDereferenceObject(Process);
         ObDereferenceObject(Thread);
         return Status;
     }
 
-    //
-    // Can the Thread actually inserted with ObInsertObject although it doesn't have name?
-    //
+    ObReferenceObject(Thread);
+    ObReferenceObject(Thread);
 
     Status = ObInsertObject(
         Thread,
@@ -1087,60 +1073,79 @@ PtpCreateThread(
 
     SfDeleteAccessState(&LocalAccessState);
 
-    if (VEA_SUCCESS(Status))
+    if (!VEA_SUCCESS(Status))
     {
-        _VEA_TRY
-        {
-            if (ClientId) *ClientId = Thread->Cid;
-            *ThreadHandle = hThread;
-        }
-        _VEA_EXCEPT(VEA_EXCEPTION_EXECUTE_HANDLER)
-        {
-            // TODO:
-            // Implement this
-            /*
-             * 
-             *
-            PspSetCrossThreadFlag(Thread, CT_DEAD_THREAD_BIT);
+        PtUninitThread(&Thread->Tcb);
+        if (TebBase) MmDeleteTeb(Process, TebBase);
+        ObDereferenceObject(Process);
+        ObDereferenceObject(Thread);
+        ObDereferenceObject(Thread);
+        return Status;
+    }
 
-            if (CreateSuspended) KeResumeThread(&Thread->Tcb);
+    BOOLEAN OutputFault = FALSE;
+    _VEA_TRY
+    {
+        if (ClientId) *ClientId = Thread->Cid;
+        *ThreadHandle = hThread;
+    }
+    _VEA_EXCEPT(VEA_EXCEPTION_EXECUTE_HANDLER)
+    {
+        Status = GetExceptionCode();
+        OutputFault = TRUE;
+    }
+    _VEA_END;
 
-            KeReadyThread(&Thread->Tcb);
+    if (OutputFault)
+    {
+        ObCloseHandle(hThread, PreviousMode);
+        PtUninitThread(&Thread->Tcb);
+        if (TebBase) MmDeleteTeb(Process, TebBase);
+        ObDereferenceObject(Process);
+        ObDereferenceObject(Thread);
+        ObDereferenceObject(Thread);
+        return Status;
+    }
 
-            ObDereferenceObject(Thread);
+    KsEnterCriticalRegion();
 
-            ObCloseHandle(hThread, PreviousMode);
-             */
+    if (Process->Settings.ProcessDelete ||
+        (Thread->Settings.ThreadDelete &&
+         ThreadContext &&
+         Thread->ThreadProcess == Process))
+    {
+        KsLeaveCriticalRegion();
+        ObCloseHandle(hThread, PreviousMode);
+        PtUninitThread(&Thread->Tcb);
+        if (TebBase) MmDeleteTeb(Process, TebBase);
+        ObDereferenceObject(Process);
+        ObDereferenceObject(Thread);
+        ObDereferenceObject(Thread);
+        return STATUS_PROCESS_IS_TERMINATING;
+    }
 
-            _VEA_YIELD(return GetExceptionCode());
-        }
-        _VEA_END;
+    InsertTailList(&Process->ThreadListHead, &Thread->ThreadListEntry);
+    Process->ActiveThreads++;
+
+    PtpStartThread(&Thread->Tcb);
+
+    if (CreateSuspended)
+    {
+        Thread->Tcb.SuspendCount = 1;
+        Thread->Tcb.State = Waiting;
     }
     else
     {
-        // TODO:
-        // Implement this
-        /*
-         *  PspSetCrossThreadFlag(Thread, CT_DEAD_THREAD_BIT);
-         *  if (CreateSuspended) KeResumeThread(&Thread->Tcb);
-         */
+        Thread->Tcb.SuspendCount = 0;
+        PtpReadyThread(&Thread->Tcb);
     }
 
-    Thread->CreateTime.QuadPart = KsQuerySystemTime();
-
-    //SObDereferenceObject(Thread);
-
-    return Status;
-
-QuickWayHereBro:
     KsLeaveCriticalRegion();
 
-    PtUninitThread(&Thread->Tcb);
-
-    if (TebBase) MmDeleteTeb(Process, TebBase);
-
+    Thread->CreateTime.QuadPart = KsQuerySystemTime();
     ObDereferenceObject(Thread);
-    return STATUS_PROCESS_IS_TERMINATING;
+
+    return Status;
 }
 
 VEASTATUS
@@ -1158,14 +1163,11 @@ VeaCreateThread(
 {
     VEASTATUS Status = STATUS_SUCCESS;
     KPROCESSOR_MODE PreviousMode = KeGetPreviousMode();
-    HANDLE LocalThreadHandle = NULL;
-    CLIENT_ID LocalClientId;
     OBJECT_ATTRIBUTES LocalObjectAttributes;
     POBJECT_ATTRIBUTES CapturedObjectAttributes = NULL;
     KTRAP_FRAME LocalTrapFrame;
     INITIAL_TEB LocalInitialTeb;
 
-    RtlZeroMemory(&LocalClientId, sizeof(CLIENT_ID));
     RtlZeroMemory(&LocalTrapFrame, sizeof(KTRAP_FRAME));
     RtlZeroMemory(&LocalInitialTeb, sizeof(INITIAL_TEB));
 
@@ -1267,51 +1269,18 @@ VeaCreateThread(
     // 2. EKSEKUSI ENGINE UTAMA (PtpCreateThread)
     //
     Status = PtpCreateThread(
-        &LocalThreadHandle,
+        ThreadHandle,
         DesiredAccess,
         CapturedObjectAttributes,
         ProcessHandle,
         NULL,                                      // TargetProcess (Resolved via ProcessHandle)
-        &LocalClientId,
+        ClientId,
         ThreadContext ? &LocalTrapFrame : NULL,    // Pass Direct KTRAP_FRAME Pointer
         InitialTeb ? &LocalInitialTeb : NULL,      // INITIAL_TEB
         CreateSuspended,
         NULL,                                      // StartRoutine NULL untuk User Thread
         NULL                                       // StartContext NULL
     );
-
-    //
-    // 3. TULIS KEMBALI RESULT (ThreadHandle & ClientId) KE USER SPACE
-    //
-    if (VEA_SUCCESS(Status))
-    {
-        if (PreviousMode == UserMode)
-        {
-            _VEA_TRY
-            {
-                *ThreadHandle = LocalThreadHandle;
-                if (ClientId)
-                {
-                    *ClientId = LocalClientId;
-                }
-            }
-            _VEA_EXCEPT(1)
-            {
-                // Proteksi Kebocoran Handle (Rollback Cleanup)
-                ObCloseHandle(LocalThreadHandle, UserMode);
-                Status = STATUS_ACCESS_VIOLATION;
-            }
-            _VEA_END
-        }
-        else
-        {
-            *ThreadHandle = LocalThreadHandle;
-            if (ClientId)
-            {
-                *ClientId = LocalClientId;
-            }
-        }
-    }
 
     return Status;
 }
@@ -1479,6 +1448,356 @@ VeaResumeThread(
 
 VEASTATUS
 VEAPI
+VeaQueryInformationThread(
+    IN HANDLE ThreadHandle,
+    IN THREADINFOCLASS ThreadInformationClass,
+    OUT PVOID ThreadInformation,
+    IN ULONG ThreadInformationLength,
+    OUT PULONG ReturnLength OPTIONAL
+)
+{
+    VEASTATUS Status = STATUS_SUCCESS;
+    KPROCESSOR_MODE PreviousMode = KeGetPreviousMode();
+    PETHREAD Thread;
+    ULONG RequiredLength = 0;
+    THREAD_BASIC_INFORMATION BasicInformation;
+
+    if (!ThreadHandle || (!ThreadInformation && ThreadInformationLength))
+    {
+        return STATUS_INVALID_PARAMETER;
+    }
+
+    if (PreviousMode == UserMode)
+    {
+        ULONG_PTR HighestUserAddress = (ULONG_PTR)MM_HIGHEST_USER_ADDRESS;
+        ULONG_PTR InformationAddress = (ULONG_PTR)ThreadInformation;
+
+        if (ThreadInformationLength &&
+            (InformationAddress > HighestUserAddress ||
+             ThreadInformationLength - 1 > HighestUserAddress - InformationAddress))
+        {
+            return STATUS_ACCESS_VIOLATION;
+        }
+
+        if (ReturnLength &&
+            ((ULONG_PTR)ReturnLength > HighestUserAddress ||
+             sizeof(*ReturnLength) - 1 >
+                 HighestUserAddress - (ULONG_PTR)ReturnLength))
+        {
+            return STATUS_ACCESS_VIOLATION;
+        }
+    }
+
+    if (ThreadHandle == NtCurrentThread())
+    {
+        Thread = CONTAINING_RECORD(PtGetCurrentThread(), ETHREAD, Tcb);
+        ObReferenceObject(Thread);
+    }
+    else
+    {
+        Status = ObReferenceObjectByHandle(
+            ThreadHandle,
+            THREAD_QUERY_INFORMATION,
+            PtEthreadType,
+            PreviousMode,
+            (PVOID*)&Thread
+        );
+        if (!VEA_SUCCESS(Status))
+        {
+            return Status;
+        }
+    }
+
+    switch (ThreadInformationClass)
+    {
+        case ThreadBasicInformation:
+        {
+            RequiredLength = sizeof(BasicInformation);
+            if (ThreadInformationLength < RequiredLength)
+            {
+                Status = STATUS_INFO_LENGTH_MISMATCH;
+                break;
+            }
+
+            BasicInformation.ExitStatus = Thread->ExitStatus;
+            BasicInformation.TebBaseAddress = Thread->Tcb.Teb;
+            BasicInformation.ClientId = Thread->Cid;
+            BasicInformation.AffinityMask = 1;
+            BasicInformation.Priority = Thread->Tcb.Priority;
+            BasicInformation.BasePriority = Thread->ThreadProcess->Pcb.BasePriority;
+            break;
+        }
+
+        default:
+            Status = STATUS_INVALID_INFO_CLASS;
+            break;
+    }
+
+    if (VEA_SUCCESS(Status) && RequiredLength)
+    {
+        if (PreviousMode == UserMode)
+        {
+            _VEA_TRY
+            {
+                RtlCopyMemory(ThreadInformation, &BasicInformation, RequiredLength);
+            }
+            _VEA_EXCEPT(VEA_EXCEPTION_EXECUTE_HANDLER)
+            {
+                Status = STATUS_ACCESS_VIOLATION;
+            }
+            _VEA_END
+        }
+        else
+        {
+            RtlCopyMemory(ThreadInformation, &BasicInformation, RequiredLength);
+        }
+    }
+
+    if (ReturnLength)
+    {
+        if (PreviousMode == UserMode)
+        {
+            _VEA_TRY
+            {
+                *ReturnLength = RequiredLength;
+            }
+            _VEA_EXCEPT(VEA_EXCEPTION_EXECUTE_HANDLER)
+            {
+                Status = STATUS_ACCESS_VIOLATION;
+            }
+            _VEA_END
+        }
+        else
+        {
+            *ReturnLength = RequiredLength;
+        }
+    }
+
+    ObDereferenceObject(Thread);
+    return Status;
+}
+
+VEASTATUS
+VEAPI
+VeaSetInformationThread(
+    IN HANDLE          ThreadHandle,
+    IN THREADINFOCLASS ThreadInformationClass,
+    IN PVOID           ThreadInformation,
+    IN ULONG           ThreadInformationLength
+)
+{
+    VEASTATUS Status = STATUS_SUCCESS;
+    KPROCESSOR_MODE PreviousMode = KeGetPreviousMode();
+    PETHREAD Thread = NULL;
+    ACCESS_MASK DesiredAccess = THREAD_SET_INFORMATION;
+
+    if (!ThreadHandle || (!ThreadInformation && ThreadInformationLength > 0))
+    {
+        return STATUS_INVALID_PARAMETER;
+    }
+
+    if (PreviousMode == UserMode)
+    {
+        ULONG_PTR HighestUserAddress = (ULONG_PTR)MM_HIGHEST_USER_ADDRESS;
+        ULONG_PTR InformationAddress = (ULONG_PTR)ThreadInformation;
+
+        if (ThreadInformationLength > 0 &&
+            (InformationAddress > HighestUserAddress ||
+             ThreadInformationLength - 1 > HighestUserAddress - InformationAddress))
+        {
+            return STATUS_ACCESS_VIOLATION;
+        }
+    }
+
+    if (ThreadInformationClass == ThreadImpersonationToken)
+    {
+        DesiredAccess = THREAD_SET_THREAD_TOKEN;
+    }
+
+    if (ThreadHandle == NtCurrentThread() || ThreadHandle == (HANDLE)-2)
+    {
+        Thread = CONTAINING_RECORD(PtGetCurrentThread(), ETHREAD, Tcb);
+        ObReferenceObject(Thread);
+    }
+    else
+    {
+        Status = ObReferenceObjectByHandle(
+            ThreadHandle,
+            DesiredAccess,
+            PtEthreadType,
+            PreviousMode,
+            (PVOID *)&Thread
+        );
+        if (!VEA_SUCCESS(Status))
+        {
+            return Status;
+        }
+    }
+
+    switch (ThreadInformationClass)
+    {
+        case ThreadPriority:
+        {
+            CHAR NewPriority = 0;
+
+            if (ThreadInformationLength != sizeof(CHAR))
+            {
+                Status = STATUS_INFO_LENGTH_MISMATCH;
+                break;
+            }
+
+            if (PreviousMode == UserMode)
+            {
+                _VEA_TRY
+                {
+                    NewPriority = *(PCHAR)ThreadInformation;
+                }
+                _VEA_EXCEPT(VEA_EXCEPTION_EXECUTE_HANDLER)
+                {
+                    Status = STATUS_ACCESS_VIOLATION;
+                }
+                _VEA_END;
+                if (!VEA_SUCCESS(Status)) break;
+            }
+            else
+            {
+                NewPriority = *(PCHAR)ThreadInformation;
+            }
+
+            if (NewPriority < 1 || NewPriority > 31)
+            {
+                Status = STATUS_INVALID_PARAMETER;
+                break;
+            }
+
+            if (NewPriority > Thread->Tcb.Priority &&
+                !SfSinglePrivilegeCheck(SfIncreaseBasePriorityPrivilege, PreviousMode))
+            {
+                Status = STATUS_PRIVILEGE_NOT_HELD;
+                break;
+            }
+
+            Thread->Tcb.Priority = (CHAR)NewPriority;
+            break;
+        }
+
+        case ThreadBasePriority:
+        {
+            LONG Increment = 0;
+
+            if (ThreadInformationLength != sizeof(LONG))
+            {
+                Status = STATUS_INFO_LENGTH_MISMATCH;
+                break;
+            }
+
+            if (PreviousMode == UserMode)
+            {
+                _VEA_TRY
+                {
+                    Increment = *(PLONG)ThreadInformation;
+                }
+                _VEA_EXCEPT(VEA_EXCEPTION_EXECUTE_HANDLER)
+                {
+                    Status = STATUS_ACCESS_VIOLATION;
+                }
+                _VEA_END;
+                if (!VEA_SUCCESS(Status)) break;
+            }
+            else
+            {
+                Increment = *(PLONG)ThreadInformation;
+            }
+
+            if (Increment > 2 &&
+                !SfSinglePrivilegeCheck(SfIncreaseBasePriorityPrivilege, PreviousMode))
+            {
+                Status = STATUS_PRIVILEGE_NOT_HELD;
+                break;
+            }
+
+            LONG NewBase = (LONG)Thread->ThreadProcess->Pcb.BasePriority + Increment;
+            if (NewBase < 1)  NewBase = 1;
+            if (NewBase > 31) NewBase = 31;
+
+            Thread->Tcb.Priority     = (CHAR)NewBase;
+            break;
+        }
+
+        case ThreadImpersonationToken:
+        {
+            HANDLE TokenHandle = NULL;
+
+            if (ThreadInformationLength != sizeof(HANDLE))
+            {
+                Status = STATUS_INFO_LENGTH_MISMATCH;
+                break;
+            }
+
+            if (PreviousMode == UserMode)
+            {
+                _VEA_TRY
+                {
+                    TokenHandle = *(PHANDLE)ThreadInformation;
+                }
+                _VEA_EXCEPT(VEA_EXCEPTION_EXECUTE_HANDLER)
+                {
+                    Status = STATUS_ACCESS_VIOLATION;
+                }
+                _VEA_END;
+                if (!VEA_SUCCESS(Status)) break;
+            }
+            else
+            {
+                TokenHandle = *(PHANDLE)ThreadInformation;
+            }
+
+            if (TokenHandle == NULL)
+            {
+                /* RevertToSelf: lepas impersonation token aktif */
+                SfRevertToSelf(Thread);
+                Status = STATUS_SUCCESS;
+            }
+            else
+            {
+                /* SetThreadToken: pasang impersonation token spesifik ke thread */
+                PVEA_TOKEN NewImpToken = NULL;
+
+                Status = ObReferenceObjectByHandle(
+                    TokenHandle,
+                    TOKEN_IMPERSONATE,
+                    SfTokenObjectType,
+                    PreviousMode,
+                    (PVOID *)&NewImpToken
+                );
+                if (!VEA_SUCCESS(Status))
+                {
+                    break;
+                }
+
+                if (Thread->ActiveImpersonationInfo && Thread->ImpersonationToken != NULL)
+                {
+                    ObDereferenceObject(Thread->ImpersonationToken);
+                }
+
+                Thread->ImpersonationToken      = NewImpToken;
+                Thread->ImpersonationLevel      = NewImpToken->ImpersonationLevel;
+                Thread->ActiveImpersonationInfo = TRUE;
+            }
+            break;
+        }
+
+        default:
+            Status = STATUS_INVALID_INFO_CLASS;
+            break;
+    }
+
+    ObDereferenceObject(Thread);
+    return Status;
+}
+
+VEASTATUS
+VEAPI
 VeaTerminateThread(
     IN HANDLE ThreadHandle,
     IN VEASTATUS ExitStatus
@@ -1541,10 +1860,23 @@ PtDeleteThread(
     IN PVOID Object
 )
 {
+    DPRINT("PtDeleteThread()\n");
+
     PETHREAD Thread = (PETHREAD)Object;
     if (!Thread)
     {
         return;
+    }
+
+    if (Thread == (PETHREAD)PtGetCurrentThread() || Thread->Tcb.State != Terminated)
+    {
+        KsBugCheckEx(
+            CRITICAL_PROCESS_DIED,
+            0xDEAD71D,
+            (ULONG_PTR)Thread,
+            (ULONG_PTR)Thread->Tcb.State,
+            (ULONG_PTR)__builtin_return_address(0)
+        );
     }
 
     for (ULONG i = 0; i < MAX_CPU; i++)
@@ -1591,6 +1923,13 @@ PtDeleteThread(
     {
         UlDestroyHandle(PtpCidTable, Thread->Cid.UniqueThread);
         Thread->Cid.UniqueThread = NULL;
+    }
+
+    if (Thread->ThreadProcess != NULL) /* atau Thread->Process */
+    {
+        PEPROCESS Process = Thread->ThreadProcess;
+        Thread->ThreadProcess = NULL;
+        ObDereferenceObject(Process);
     }
 }
 
