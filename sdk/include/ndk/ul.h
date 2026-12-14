@@ -40,6 +40,43 @@ VEAPI
 UlFreePoolWithTag(PVOID P, ULONG Tag);
 
 VOID
+VEAFAST
+UlInitializeFastMutex(
+    OUT PFAST_MUTEX FastMutex
+);
+
+VOID
+VEAFAST
+UlAcquireFastMutex(
+    IN OUT PFAST_MUTEX FastMutex
+);
+
+/* Unsafe variants require APCs to be disabled by the caller. */
+VOID
+VEAFAST
+UlAcquireFastMutexUnsafe(
+    IN OUT PFAST_MUTEX FastMutex
+);
+
+BOOLEAN
+VEAFAST
+UlTryToAcquireFastMutex(
+    IN OUT PFAST_MUTEX FastMutex
+);
+
+VOID
+VEAFAST
+UlReleaseFastMutex(
+    IN OUT PFAST_MUTEX FastMutex
+);
+
+VOID
+VEAFAST
+UlReleaseFastMutexUnsafe(
+    IN OUT PFAST_MUTEX FastMutex
+);
+
+VOID
 VEAPI
 UlpInitializeWorkerThreads(VOID);
 
@@ -423,5 +460,9 @@ VeaPulseEvent(
     IN HANDLE EventHandle,
     OUT PLONG PreviousState OPTIONAL
 );
+
+VOID 
+VEAPI 
+UlDumpPoolTracker(VOID);
 
 /* EOF */

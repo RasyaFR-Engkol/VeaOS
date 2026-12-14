@@ -133,4 +133,11 @@ VeaReadPort(
     OUT PULONG BytesRead
 );
 
+VEASTATUS
+VEAPI
+VeaImpersonateClientOfPort(
+    IN HANDLE              PortHandle,
+    IN PKPC_MESSAGE_HEADER Message
+);
+
 /* EOF */

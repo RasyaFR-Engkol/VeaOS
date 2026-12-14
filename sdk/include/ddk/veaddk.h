@@ -21,6 +21,12 @@ VEA_EXPORT VEASTATUS VEAPI ObioCreateNewDevice( PDRIVER_OBJECT DriverObject, ULO
 VEA_EXPORT VOID KdPrintf(const char *Format, ...);
 VEA_EXPORT PVOID VEAPI UlAllocatePoolWithTag(POOL_TYPE PoolType, ULONG NumberOfBytes, ULONG Tag);
 VEA_EXPORT VOID VEAPI UlFreePoolWithTag(PVOID P, ULONG Tag);
+VEA_EXPORT VOID VEAFAST UlInitializeFastMutex( OUT PFAST_MUTEX FastMutex );
+VEA_EXPORT VOID VEAFAST UlAcquireFastMutex( IN OUT PFAST_MUTEX FastMutex );
+VEA_EXPORT VOID VEAFAST UlAcquireFastMutexUnsafe( IN OUT PFAST_MUTEX FastMutex );
+VEA_EXPORT BOOLEAN VEAFAST UlTryToAcquireFastMutex( IN OUT PFAST_MUTEX FastMutex );
+VEA_EXPORT VOID VEAFAST UlReleaseFastMutex( IN OUT PFAST_MUTEX FastMutex );
+VEA_EXPORT VOID VEAFAST UlReleaseFastMutexUnsafe( IN OUT PFAST_MUTEX FastMutex );
 VEA_EXPORT PVOID VEAPI UlAllocatePoolZero(POOL_TYPE PoolType, ULONG NumberOfBytes, ULONG Tag);
 VEA_EXPORT BOOLEAN VEAPI RtlUnicodeStringToAnsiString( PANSI_STRING DestinationString, const UNICODE_STRING *SourceString, BOOLEAN AllocateDestinationString );
 VEA_EXPORT VOID VEAPI RtlInitAnsiString( PANSI_STRING DestinationString, const PCHAR SourceString );

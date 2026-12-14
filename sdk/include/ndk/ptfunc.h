@@ -206,6 +206,16 @@ VeaQueryInformationProcess(
 
 VEASTATUS
 VEAPI
+VeaQueryInformationThread(
+    IN HANDLE ThreadHandle,
+    IN THREADINFOCLASS ThreadInformationClass,
+    OUT PVOID ThreadInformation,
+    IN ULONG ThreadInformationLength,
+    OUT PULONG ReturnLength OPTIONAL
+);
+
+VEASTATUS
+VEAPI
 VeaCreateThread(
     OUT PHANDLE ThreadHandle,
     IN ACCESS_MASK DesiredAccess,
@@ -391,6 +401,24 @@ VEAPI
 VeaDelayExecution(
     IN BOOLEAN        Alertable,
     IN PLARGE_INTEGER DelayInterval
+);
+
+VEASTATUS
+VEAPI
+VeaSetInformationProcess(
+    IN HANDLE ProcessHandle,
+    IN PROCESSINFOCLASS ProcessInformationClass,
+    IN PVOID ProcessInformation,
+    IN ULONG ProcessInformationLength
+);
+
+VEASTATUS
+VEAPI
+VeaSetInformationThread(
+    IN HANDLE          ThreadHandle,
+    IN THREADINFOCLASS ThreadInformationClass,
+    IN PVOID           ThreadInformation,
+    IN ULONG           ThreadInformationLength
 );
 
 /* EOF */

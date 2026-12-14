@@ -98,3 +98,10 @@ RegFlushKey(
     IN HKEY hKey
 );
 
+BOOL
+VEAPI
+RevertToSelf(
+    VOID
+);
+
+/* EOF */

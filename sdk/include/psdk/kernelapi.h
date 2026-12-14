@@ -268,4 +268,80 @@ ResetEvent(
     IN HANDLE hEvent
 );
 
+ULONG
+WINAPI
+SetFilePointer(
+    IN     HANDLE hFile,
+    IN     LONG   lDistanceToMove,
+    IN OUT PLONG  lpDistanceToMoveHigh OPTIONAL,
+    IN     ULONG  dwMoveMethod
+);
+
+HANDLE
+WINAPI
+FindFirstFileA(
+    IN  PCSTR             lpFileName,
+    OUT PWIN32_FIND_DATAA lpFindFileData
+);
+
+BOOL
+WINAPI
+FindNextFileA(
+    IN  HANDLE            hFindFile,
+    OUT PWIN32_FIND_DATAA lpFindFileData
+);
+
+BOOL
+WINAPI
+FindClose(
+    IN OUT HANDLE hFindFile
+);
+
+SIZE_T
+WINAPI
+GlobalSize(
+    IN HGLOBAL hMem
+);
+
+BOOL
+WINAPI
+GlobalUnlock(
+    IN HGLOBAL hMem
+);
+
+PVOID
+WINAPI
+GlobalLock(
+    IN HGLOBAL hMem
+);
+
+HGLOBAL
+WINAPI
+GlobalAlloc(
+    IN UINT   uFlags,
+    IN SIZE_T dwBytes
+);
+
+HGLOBAL
+WINAPI
+GlobalFree(
+    IN HGLOBAL hMem
+);
+
+BOOL
+VEAPI
+CreateProcessAsUserA(
+    IN     HANDLE                hToken,
+    IN     PSTR                  lpApplicationName,
+    IN     PSTR                  lpCommandLine,
+    IN     LPSECURITY_ATTRIBUTES lpProcessAttributes,
+    IN     LPSECURITY_ATTRIBUTES lpThreadAttributes,
+    IN     BOOL                  bInheritHandles,
+    IN     DWORD                 dwCreationFlags,
+    IN     PVOID                 lpEnvironment,
+    IN     PSTR                  lpCurrentDirectory,
+    IN     LPSTARTUPINFOA        lpStartupInfo,
+    OUT    LPPROCESS_INFORMATION lpProcessInformation
+);
+
 /* EOF */

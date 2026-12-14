@@ -314,6 +314,17 @@ HCURSOR WINAPI CreateCursor(
     IN CONST VOID *pvXORPlane
 );
 BOOL    WINAPI DestroyCursor(IN HCURSOR hCursor);
+HICON   WINAPI CreateIcon(
+    IN HINSTANCE hInstance,
+    IN INT nWidth,
+    IN INT nHeight,
+    IN BYTE cPlanes,
+    IN BYTE cBitsPixel,
+    IN CONST BYTE *lpbANDbits,
+    IN CONST BYTE *lpbXORbits
+);
+BOOL    WINAPI DestroyIcon(IN HICON hIcon);
+BOOL    WINAPI DrawIcon(IN HDC hdc, IN INT X, IN INT Y, IN HICON hIcon);
 BOOL    WINAPI GetCursorPos(OUT LPPOINT lpPoint);
 BOOL    WINAPI SetCursorPos(IN INT X, IN INT Y);
 INT     WINAPI ShowCursor(IN BOOL bShow);
@@ -479,6 +490,13 @@ FrameRect(
 
 BOOL
 WINAPI
+DrawFocusRect(
+    IN HDC hdc,
+    IN CONST RECT *lprc
+);
+
+BOOL
+WINAPI
 Rectangle(
     IN HDC hdc,
     IN INT nLeftRect,
@@ -567,6 +585,10 @@ WINAPI
 SetCapture(
     IN HWND hWnd
 );
+
+HWND
+WINAPI
+GetCapture(VOID);
 
 BOOL
 WINAPI
@@ -795,6 +817,198 @@ UINT
 IsDlgButtonChecked(
     IN HWND hDlg,
     IN INT  nIDButton
+);
+
+BOOL
+WINAPI
+TrackPopupMenu(
+    IN HMENU       hMenu,
+    IN UINT        uFlags,
+    IN INT         x,
+    IN INT         y,
+    IN INT         nReserved,
+    IN HWND        hWnd,
+    IN const RECT *prcRect
+);
+
+BOOL
+WINAPI
+SetMenu(
+    IN HWND  hWnd,
+    IN HMENU hMenu
+);
+
+INT
+WINAPI
+GetMenuItemCount(
+    IN HMENU hMenu
+);
+
+DWORD
+WINAPI
+CheckMenuItem(
+    IN HMENU hMenu,
+    IN UINT  uIDCheckItem,
+    IN UINT  uCheck
+);
+
+BOOL
+WINAPI
+EnableMenuItem(
+    IN HMENU hMenu,
+    IN UINT  uIDEnableItem,
+    IN UINT  uEnable
+);
+
+BOOL
+WINAPI
+InsertMenuA(
+    IN HMENU    hMenu,
+    IN UINT     uPosition,
+    IN UINT     uFlags,
+    IN UINT_PTR uIDNewItem,
+    IN PSTR   lpNewItem
+);
+
+BOOL
+WINAPI
+AppendMenuA(
+    IN HMENU    hMenu,
+    IN UINT     uFlags,
+    IN UINT_PTR uIDNewItem,
+    IN PSTR   lpNewItem
+);
+
+BOOL
+WINAPI
+DestroyMenu(
+    IN HMENU hMenu
+);
+
+
+HMENU
+WINAPI
+CreatePopupMenu(VOID);
+
+HMENU
+WINAPI
+CreateMenu(VOID);
+
+HMENU
+WINAPI
+GetMenu(
+    IN HWND hWnd
+);
+
+INT
+WINAPI
+SetScrollInfo(
+    IN HWND          hWnd,
+    IN INT           fnBar,
+    IN LPCSCROLLINFO lpsi,
+    IN BOOL          fRedraw
+);
+
+BOOL
+WINAPI
+GetScrollInfo(
+    IN     HWND         hWnd,
+    IN     INT          fnBar,
+    IN OUT LPSCROLLINFO lpsi
+);
+
+INT
+WINAPI
+SetScrollPos(
+    IN HWND hWnd,
+    IN INT  nBar,
+    IN INT  nPos,
+    IN BOOL bRedraw
+);
+
+INT
+WINAPI
+GetScrollPos(
+    IN HWND hWnd,
+    IN INT  nBar
+);
+
+BOOL
+WINAPI
+SetScrollRange(
+    IN HWND hWnd,
+    IN INT  nBar,
+    IN INT  nMinPos,
+    IN INT  nMaxPos,
+    IN BOOL bRedraw
+);
+
+BOOL
+WINAPI
+GetScrollRange(
+    IN  HWND  hWnd,
+    IN  INT   nBar,
+    OUT PINT lpMinPos,
+    OUT PINT lpMaxPos
+);
+
+BOOL
+WINAPI
+EnableScrollBar(
+    IN HWND hWnd,
+    IN UINT wSBflags,
+    IN UINT wArrows
+);
+
+HWND
+WINAPI
+GetParent(
+    IN HWND hWnd
+);
+
+BOOL
+WINAPI
+ShowScrollBar(
+    IN HWND hWnd,
+    IN INT wBar,
+    IN BOOL bShow
+);
+
+BOOL
+WINAPI
+IsClipboardFormatAvailable(
+    IN UINT uFormat
+);
+
+HANDLE
+WINAPI
+GetClipboardData(
+    IN UINT uFormat
+);
+
+HANDLE
+WINAPI
+SetClipboardData(
+    IN UINT   uFormat,
+    IN HANDLE hMem
+);
+
+BOOL
+WINAPI
+EmptyClipboard(
+    VOID
+);
+
+BOOL
+WINAPI
+CloseClipboard(
+    VOID
+);
+
+BOOL
+WINAPI
+OpenClipboard(
+    IN HWND hWndNewOwner
 );
 
 #ifdef __cplusplus

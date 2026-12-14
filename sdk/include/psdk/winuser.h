@@ -50,6 +50,7 @@ DEFINE_HANDLE(DHPDEV);
 typedef LONG_PTR LRESULT, LSTATUS;
 typedef ULONG_PTR WPARAM;
 typedef LONG_PTR  LPARAM;
+typedef INT BOOL;
 
 typedef LRESULT (CALLBACK *WNDPROC)(
     HWND      hWnd,
@@ -103,7 +104,11 @@ typedef LRESULT (CALLBACK *WNDPROC)(
 #define WM_MOUSEFIRST 512
 #define WM_TIMER 275
 #define WM_DRAWITEM         0x002B
+#define WM_GETDLGCODE       0x0087
+#define WM_HSCROLL      0x0114
+#define WM_VSCROLL      0x0115
 #define WM_USER 0x0400
+#define WM_CAPTURECHANGED 533
 #define WM_SHELLHOOKMESSAGE         0xC001
 
 #define WS_OVERLAPPED           0x00000000L
@@ -113,11 +118,14 @@ typedef LRESULT (CALLBACK *WNDPROC)(
 #define WS_POPUP                0x80000000L
 #define WS_CHILD                0x40000000L
 #define WS_THICKFRAME           0x00040000L
+#define WS_VSCROLL              0x00200000L
+#define WS_HSCROLL              0x00100000L
 #define WS_VISIBLE              0x10000000L
 #define WS_DISABLED             0x08000000L
 #define WS_CAPTION              0x00C00000L
 #define WS_BORDER               0x00800000L
 #define WS_SYSMENU              0x00080000L
+#define WS_OVERLAPPEDWINDOW     0x00CF0000L
 
 #define CS_VREDRAW          0x0001
 #define CS_HREDRAW          0x0002
@@ -304,6 +312,7 @@ typedef struct tagCREATESTRUCTA
 #define MAKEWORD(a,b)       ((WORD)(((BYTE)(a))|(((WORD)((BYTE)(b)))<<8)))
 #define MAKELONG(a,b)       ((LONG)(((WORD)(a))|(((DWORD)((WORD)(b)))<<16)))
 #define MAKEWPARAM(l, h)    ((WPARAM)(((USHORT)(l)) | ((ULONG)((USHORT)(h)) << 16)))
+#define MAKELPARAM(l, h)      ((LPARAM)(DWORD)MAKELONG(l, h))
 #define MAKELRESULT(l,h)    ((LRESULT)(DWORD)MAKELONG(l,h))
 
 #ifndef MAKEINTRESOURCEA
@@ -377,6 +386,7 @@ typedef struct tagCREATESTRUCTA
 #define HTNOWHERE           0
 #define HTCLIENT            1
 #define HTCAPTION           2
+#define HTMENU              5
 #define HTMINBUTTON         8
 #define HTMAXBUTTON         9
 #define HTCLOSE             20
@@ -517,6 +527,7 @@ typedef struct tagCREATESTRUCTA
 #define FW_BLACK	FW_HEAVY
 
 /* Non-Client & Size/Move Messages */
+#define WM_SETREDRAW            0x000B
 #define WM_SETCURSOR            0x0020
 #define WM_NCCREATE             0x0081
 #define WM_NCDESTROY            0x0082
@@ -537,22 +548,30 @@ typedef struct tagCREATESTRUCTA
 #define WM_EXITSIZEMOVE         0x0232
 
 /* WM_NCHITTEST Return Codes */
-#define HTNOWHERE               0
-#define HTCLIENT                1
-#define HTCAPTION               2
-#define HTSYSMENU               3
-#define HTMINBUTTON             8
-#define HTMAXBUTTON             9
-#define HTLEFT                  10
-#define HTRIGHT                 11
-#define HTTOP                   12
-#define HTTOPLEFT               13
-#define HTTOPRIGHT              14
-#define HTBOTTOM                15
-#define HTBOTTOMLEFT            16
-#define HTBOTTOMRIGHT           17
-#define HTBORDER                18
-#define HTCLOSE                 20
+#define HTERROR             (-2)
+#define HTTRANSPARENT       (-1)
+#define HTNOWHERE           0
+#define HTCLIENT            1
+#define HTCAPTION           2
+#define HTSYSMENU           3
+#define HTGROWBOX           4
+#define HTSIZE              HTGROWBOX
+#define HTMENU              5
+#define HTHSCROLL           6
+#define HTVSCROLL           7
+#define HTMINBUTTON         8
+#define HTREDUCE            HTMINBUTTON
+#define HTMAXBUTTON         9
+#define HTZOOM              HTMAXBUTTON
+#define HTLEFT              10
+#define HTRIGHT             11
+#define HTTOP               12
+#define HTTOPLEFT           13
+#define HTTOPRIGHT          14
+#define HTBOTTOM            15
+#define HTBOTTOMLEFT        16
+#define HTBOTTOMRIGHT       17
+#define HTBORDER            18
 
 #define CAPTION_BTN_NONE    0
 #define CAPTION_BTN_MIN     1
@@ -583,6 +602,7 @@ typedef struct tagCREATESTRUCTA
 #define ODS_FOCUS           0x0010
 #define ODS_DEFAULT         0x0020
 #define ODS_HOTLIGHT        0x0040
+#define ODS_COMBOBOXEDIT    0x1000
 
 typedef struct tagRECT {
     LONG left;
@@ -895,7 +915,7 @@ typedef ACCESS_MASK REGSAM;
 #define EM_SETSEL       0x00B1
 #define EM_REPLACESEL   0x00C2
 
-#define HTTRANSPARENT (-1)
+
 
 //
 // BM 
@@ -921,6 +941,7 @@ typedef ACCESS_MASK REGSAM;
 #define BST_FOCUS           0x0008
 
 #define WC_DIALOG           "#32770"
+#define WC_MENU             "#32768"
 
 /* Dialog Messages & Styles */
 #define DM_GETDEFID         (WM_USER + 0)
@@ -982,5 +1003,403 @@ typedef const DLGITEMTEMPLATE *LPCDLGITEMTEMPLATE;
 #define DM_SETDEFID         (WM_USER + 1)
 #define DM_REPOSITION       (WM_USER + 2)
 #define DC_HASDEFID         0x534B
+
+#define VEA_SHORTCUT_MAGIC          0x54534556  /* "VEST" (Vea Shortcut) */
+#define VEA_SHORTCUT_VERSION_1      0x00010000  /* v1.0 */
+
+/* Target Subsystem / Tipe Eksekusi */
+#define VS_SUBSYSTEM_NATIVE         0   /* Native VeaOS ELF */
+#define VS_SUBSYSTEM_WIN32          1   /* Win32-compat ANSI App */
+#define VS_SUBSYSTEM_LINUX          2   /* liblinux.so ELF */
+#define VS_SUBSYSTEM_SHELL_OPEN     3   /* Buka dokumen/folder pakai default handler */
+
+/* Tag untuk VS_EXTENSION (bisa ditambah terus di masa depan) */
+#define VS_EXT_TAG_NONE             0x0000
+#define VS_EXT_TAG_ICON             0x0001  /* Custom path ikon & index */
+#define VS_EXT_TAG_HOTKEY           0x0002  /* Global shortcut key */
+#define VS_EXT_TAG_ENV_OVERRIDE     0x0003  /* Custom env vars khusus app ini */
+#define VS_EXT_TAG_SECURITY         0x0004  /* Run as Administrator / RID tertentu */
+
+typedef struct _VS_EXTENSION
+{
+    USHORT Tag;         /* Jenis ekstensi (VS_EXT_TAG_*) */
+    USHORT Flags;       /* Flag khusus ekstensi ini (0 jika tidak ada) */
+    ULONG  Size;        /* Ukuran total blok ini DALAM BYTE (termasuk header VS_EXTENSION) */
+    /* Data payload menyusul tepat setelah field Size (Size - sizeof(VS_EXTENSION) byte) */
+} VS_EXTENSION, *PVS_EXTENSION;
+
+typedef struct _VS_EXT_ICON_DATA
+{
+    VS_EXTENSION Header;            /* Tag = VS_EXT_TAG_ICON, Size = sizeof(VS_EXT_ICON_DATA) */
+    INT          IconIndex;
+    CHAR         IconPath[MAX_PATH];
+} VS_EXT_ICON_DATA, *PVS_EXT_ICON_DATA;
+
+typedef struct _VEA_SHORTCUT
+{
+    ULONG  Magic;                   /* Wajib VEA_SHORTCUT_MAGIC ("VEST") */
+    ULONG  Version;                 /* Versi format (VEA_SHORTCUT_VERSION_1) */
+    USHORT HeaderSize;              /* sizeof(VEA_SHORTCUT) untuk validasi versi */
+    USHORT Subsystem;               /* VS_SUBSYSTEM_* */
+    ULONG  ShowCommand;             /* SW_SHOWNORMAL (1), SW_SHOWMAXIMIZED (3), dll */
+    ULONG  Flags;                   /* Bitmask opsi dasar */
+
+    CHAR   DisplayName[64];         /* Nama yang tampil di Start Menu / Desktop */
+    CHAR   TargetPath[MAX_PATH];    /* Misal: "D1P1:\\VeaOS\\explorer.elf" */
+    CHAR   WorkingDir[MAX_PATH];    /* Misal: "D1P1:\\VeaOS" */
+    CHAR   Arguments[192];          /* Argumen CLI opsional */
+
+    ULONG  ExtensionOffset;         /* Offset dari awal file ke VS_EXTENSION pertama (0 = tidak ada) */
+    ULONG  ExtensionCount;          /* Jumlah blok VS_EXTENSION yang menyusul */
+} VEA_SHORTCUT, *PVEA_SHORTCUT;
+
+#define INVALID_SET_FILE_POINTER ((ULONG)-1)
+
+#define FILE_BEGIN	0
+#define FILE_CURRENT	1
+#define FILE_END	2
+
+typedef struct _WIN32_FIND_DATA
+{
+    DWORD dwFileAttributes;
+    FILETIME ftCreationTime;
+    FILETIME ftLastAccessTime;
+    FILETIME ftLastWriteTime;
+    DWORD nFileSizeHigh;
+    DWORD nFileSizeLow;
+    DWORD dwReserved0;
+    DWORD dwReserved1;
+    CHAR cFileName[MAX_PATH];
+    CHAR cAlternateFileName[14];
+} WIN32_FIND_DATA, *PWIN32_FIND_DATA, *LPWIN32_FIND_DATA,
+  WIN32_FIND_DATAA, *PWIN32_FIND_DATAA, *LPWIN32_FIND_DATAA;
+
+#define FILE_FLAG_WRITE_THROUGH                 0x80000000
+#define FILE_FLAG_OVERLAPPED                    0x40000000
+#define FILE_FLAG_NO_BUFFERING                  0x20000000
+#define FILE_FLAG_RANDOM_ACCESS                 0x10000000
+#define FILE_FLAG_SEQUENTIAL_SCAN               0x08000000
+#define FILE_FLAG_DELETE_ON_CLOSE               0x04000000
+#define FILE_FLAG_BACKUP_SEMANTICS              0x02000000
+#define FILE_FLAG_POSIX_SEMANTICS               0x01000000
+#define FILE_FLAG_OPEN_REPARSE_POINT            0x00200000
+#define FILE_FLAG_OPEN_NO_RECALL                0x00100000
+
+#define MF_STRING       0x00000000L
+#define MF_UNCHECKED    0x00000000L
+#define MF_GRAYED       0x00000001L
+#define MF_DISABLED     0x00000002L
+#define MF_CHECKED      0x00000008L
+#define MF_POPUP        0x00000010L
+#define MF_MENUBREAK    0x00000040L
+#define MF_OWNERDRAW    0x00000100L
+#define MF_SEPARATOR    0x00000800L
+
+#define MF_BYPOSITION   0x00000400L
+#define MF_BYCOMMAND    0x00000000L
+
+typedef struct _MENU_ITEM
+{
+    ULONG           Flags;          /* MF_STRING, MF_SEPARATOR, MF_GRAYED, MF_CHECKED, MF_POPUP */
+    UINT_PTR        Id;             /* Command ID (wParam di WM_COMMAND) atau nilai HMENU kalau MF_POPUP */
+    HMENU           hSubMenu;       /* Handle submenu kalau Flags & MF_POPUP, NULL kalau item biasa */
+    PSTR            Text;           /* String label item (dialokasikan via WND_POOL_ALLOC, NULL kalau separator) */
+    ULONG           TextLen;        /* Panjang karakter Text (tanpa '\0') */
+    HICON           hIcon;          /* Opsional: ikon kecil 16x16 di sebelah kiri teks (biar sinkron sama HICON!) */
+    ULONG_PTR       ItemData;       /* Custom user data (dwItemData) */
+    RECT            ItemRect;       /* Koordinat hasil kalkulasi layout (dipakai saat paint & hit-test mouse) */
+} MENU_ITEM, *PMENU_ITEM;
+
+/* TrackPopupMenu Flags */
+#define TPM_LEFTBUTTON      0x0000L
+#define TPM_RIGHTBUTTON     0x0002L
+#define TPM_LEFTALIGN       0x0000L
+#define TPM_CENTERALIGN     0x0004L
+#define TPM_RIGHTALIGN      0x0008L
+#define TPM_TOPALIGN        0x0000L
+#define TPM_VCENTERALIGN    0x0010L
+#define TPM_BOTTOMALIGN     0x0020L
+#define TPM_HORIZONTAL      0x0000L
+#define TPM_VERTICAL        0x0040L
+#define TPM_NONOTIFY        0x0080L
+#define TPM_RETURNCMD       0x0100L
+
+/* Scrollbar Styles */
+#define SBS_HORZ                    0x0000L
+#define SBS_VERT                    0x0001L
+#define SBS_TOPALIGN                0x0002L
+#define SBS_LEFTALIGN               0x0002L
+#define SBS_BOTTOMALIGN             0x0004L
+#define SBS_RIGHTALIGN              0x0004L
+#define SBS_SIZEBOXTOPLEFTALIGN     0x0002L
+#define SBS_SIZEBOXBOTTOMRIGHTALIGN 0x0004L
+#define SBS_SIZEBOX                 0x0008L
+#define SBS_SIZEGRIP                0x0010L
+
+/* Scrollbar Constants */
+#define SB_HORZ             0
+#define SB_VERT             1
+#define SB_CTL              2
+#define SB_BOTH             3
+
+/* Scrollbar Commands (wParam LOWORD di WM_HSCROLL / WM_VSCROLL) */
+#define SB_LINEUP           0
+#define SB_LINELEFT         0
+#define SB_LINEDOWN         1
+#define SB_LINERIGHT        1
+#define SB_PAGEUP           2
+#define SB_PAGELEFT         2
+#define SB_PAGEDOWN         3
+#define SB_PAGERIGHT        3
+#define SB_THUMBPOSITION    4
+#define SB_THUMBTRACK       5
+#define SB_TOP              6
+#define SB_LEFT             6
+#define SB_BOTTOM           7
+#define SB_RIGHT            7
+#define SB_ENDSCROLL        8
+
+/* Scrollbar Messages */
+#define SBM_SETPOS          0x00E0
+#define SBM_GETPOS          0x00E1
+#define SBM_SETRANGE        0x00E2
+#define SBM_SETRANGEREDRAW  0x00E6
+#define SBM_GETRANGE        0x00E3
+#define SBM_ENABLE_ARROWS   0x00E4
+#define SBM_SETSCROLLINFO   0x00E9
+#define SBM_GETSCROLLINFO   0x00EA
+
+/* SCROLLINFO fMask */
+#define SIF_RANGE           0x0001
+#define SIF_PAGE            0x0002
+#define SIF_POS             0x0004
+#define SIF_DISABLENOSCROLL 0x0008
+#define SIF_TRACKPOS        0x0010
+#define SIF_ALL             (SIF_RANGE | SIF_PAGE | SIF_POS | SIF_TRACKPOS)
+
+/* EnableScrollBar flags */
+#define ESB_ENABLE_BOTH     0x0000
+#define ESB_DISABLE_BOTH    0x0003
+#define ESB_DISABLE_LEFT    0x0001
+#define ESB_DISABLE_RIGHT   0x0002
+#define ESB_DISABLE_UP      0x0001
+#define ESB_DISABLE_DOWN    0x0002
+
+typedef struct tagSCROLLINFO
+{
+    UINT cbSize;
+    UINT fMask;
+    int  nMin;
+    int  nMax;
+    UINT nPage;
+    int  nPos;
+    int  nTrackPos;
+} SCROLLINFO, *LPSCROLLINFO;
+typedef const SCROLLINFO *LPCSCROLLINFO;
+
+#define WHEEL_DELTA             120
+#define GET_WHEEL_DELTA_WPARAM(wp)  ((SHORT)HIWORD(wp))
+#define GET_KEYSTATE_WPARAM(wp)     (LOWORD(wp))
+
+#define SB_HORZ                     0
+#define SB_VERT                     1
+#define SB_CTL                      2
+#define SB_BOTH                     3
+
+#define SIF_RANGE                   0x0001
+#define SIF_PAGE                    0x0002
+#define SIF_POS                     0x0004
+#define SIF_DISABLENOSCROLL         0x0008
+#define SIF_TRACKPOS                0x0010
+#define SIF_ALL                     (SIF_RANGE | SIF_PAGE | SIF_POS | SIF_TRACKPOS)
+
+#define ESB_ENABLE_BOTH             0x0000
+#define ESB_DISABLE_LTUP            0x0001
+#define ESB_DISABLE_RTDN            0x0002
+#define ESB_DISABLE_BOTH            0x0003
+#define ESB_DISABLE_LEFT            0x0001
+#define ESB_DISABLE_RIGHT           0x0002
+#define ESB_DISABLE_UP              0x0001
+#define ESB_DISABLE_DOWN            0x0002
+
+typedef struct tagSCROLLINFO {
+    UINT cbSize;
+    UINT fMask;
+    int  nMin;
+    int  nMax;
+    UINT nPage;
+    int  nPos;
+    int  nTrackPos;
+} SCROLLINFO, *LPSCROLLINFO;
+typedef const SCROLLINFO *LPCSCROLLINFO;
+
+#define WND_SCROLLBAR_SIZE 16
+
+/* ===== Window class ===== */
+#define WC_LISTBOXA             "LISTBOX"
+#define LB_CTLCODE              0L
+
+/* ===== Return values ===== */
+#define LB_OKAY                 0
+#define LB_ERR                  (-1)
+#define LB_ERRSPACE             (-2)
+
+/* ===== Notification codes (WM_COMMAND, HIWORD(wParam)) ===== */
+#define LBN_ERRSPACE            (-2)
+#define LBN_SELCHANGE           1
+#define LBN_DBLCLK              2
+#define LBN_SELCANCEL           3
+#define LBN_SETFOCUS            4
+#define LBN_KILLFOCUS           5
+
+/* ===== Listbox styles ===== */
+#define LBS_NOTIFY              0x0001L
+#define LBS_SORT                0x0002L
+#define LBS_NOREDRAW            0x0004L
+#define LBS_MULTIPLESEL         0x0008L
+#define LBS_OWNERDRAWFIXED      0x0010L
+#define LBS_OWNERDRAWVARIABLE   0x0020L
+#define LBS_HASSTRINGS          0x0040L
+#define LBS_USETABSTOPS         0x0080L
+#define LBS_NOINTEGRALHEIGHT    0x0100L
+#define LBS_MULTICOLUMN         0x0200L
+#define LBS_WANTKEYBOARDINPUT   0x0400L
+#define LBS_EXTENDEDSEL         0x0800L
+#define LBS_DISABLENOSCROLL     0x1000L
+#define LBS_NODATA              0x2000L
+#define LBS_NOSEL               0x4000L
+#define LBS_COMBOBOX            0x8000L
+#define LBS_STANDARD            (LBS_NOTIFY | LBS_SORT | WS_VSCROLL | WS_BORDER)
+
+/* ===== Listbox messages ===== */
+#define LB_ADDSTRING            0x0180
+#define LB_INSERTSTRING         0x0181
+#define LB_DELETESTRING         0x0182
+#define LB_SELITEMRANGEEX       0x0183
+#define LB_RESETCONTENT         0x0184
+#define LB_SETSEL               0x0185
+#define LB_SETCURSEL            0x0186
+#define LB_GETSEL               0x0187
+#define LB_GETCURSEL            0x0188
+#define LB_GETTEXT              0x0189
+#define LB_GETTEXTLEN           0x018A
+#define LB_GETCOUNT             0x018B
+#define LB_SELECTSTRING         0x018C
+#define LB_DIR                  0x018D
+#define LB_GETTOPINDEX          0x018E
+#define LB_FINDSTRING           0x018F
+#define LB_GETSELCOUNT          0x0190
+#define LB_GETSELITEMS          0x0191
+#define LB_SETTABSTOPS          0x0192
+#define LB_GETHORIZONTALEXTENT  0x0193
+#define LB_SETHORIZONTALEXTENT  0x0194
+#define LB_SETCOLUMNWIDTH       0x0195
+#define LB_ADDFILE              0x0196
+#define LB_SETTOPINDEX          0x0197
+#define LB_GETITEMRECT          0x0198
+#define LB_GETITEMDATA          0x0199
+#define LB_SETITEMDATA          0x019A
+#define LB_SELITEMRANGE         0x019B
+#define LB_SETANCHORINDEX       0x019C
+#define LB_GETANCHORINDEX       0x019D
+#define LB_SETCARETINDEX        0x019E
+#define LB_GETCARETINDEX        0x019F
+#define LB_SETITEMHEIGHT        0x01A0
+#define LB_GETITEMHEIGHT        0x01A1
+#define LB_FINDSTRINGEXACT      0x01A2
+#define LB_SETLOCALE            0x01A5
+#define LB_GETLOCALE            0x01A6
+#define LB_SETCOUNT             0x01A7
+#define LB_INITSTORAGE          0x01A8
+#define LB_ITEMFROMPOINT        0x01A9
+#define LB_MULTIPLEADDSTRING    0x01B1
+#define LB_GETLISTBOXINFO       0x01B2
+#define LB_MSGMAX               0x01B3   /* WINVER >= 0x0501 */
+
+/* ===== Pesan ke parent window (owner-draw, dll.) ===== */
+#define WM_DRAWITEM             0x002B
+#define WM_MEASUREITEM          0x002C
+#define WM_DELETEITEM           0x002D
+#define WM_VKEYTOITEM           0x002E   /* LBS_WANTKEYBOARDINPUT */
+#define WM_CHARTOITEM           0x002F   /* LBS_WANTKEYBOARDINPUT */
+#define WM_COMPAREITEM          0x0039   /* LBS_SORT + owner-draw */
+
+/* Nilai CtlType pada DRAWITEMSTRUCT / MEASUREITEMSTRUCT / DELETEITEMSTRUCT */
+#define ODT_LISTBOX             2
+
+/* ===== Flag DlgDirList / DlgDirListComboBox / LB_DIR ===== */
+#define DDL_READWRITE           0x0000
+#define DDL_READONLY            0x0001
+#define DDL_HIDDEN              0x0002
+#define DDL_SYSTEM              0x0004
+#define DDL_DIRECTORY           0x0010
+#define DDL_ARCHIVE             0x0020
+#define DDL_POSTMSGS            0x2000
+#define DDL_DRIVES              0x4000
+#define DDL_EXCLUSIVE           0x8000
+
+#define DLGC_WANTARROWS         0x0001
+#define DLGC_WANTCHARS          0x0080
+
+/* ===== WM_MEASUREITEM (lParam -> MEASUREITEMSTRUCT*) ===== */
+typedef struct tagMEASUREITEMSTRUCT {
+    UINT      CtlType;      /* ODT_LISTBOX */
+    UINT      CtlID;
+    UINT      itemID;       /* index item (hanya relevan untuk OWNERDRAWVARIABLE) */
+    UINT      itemWidth;
+    UINT      itemHeight;   /* isi dengan tinggi item dalam piksel */
+    ULONG_PTR itemData;
+} MEASUREITEMSTRUCT, *PMEASUREITEMSTRUCT, *LPMEASUREITEMSTRUCT;
+
+/* ===== WM_COMPAREITEM (lParam -> COMPAREITEMSTRUCT*) ===== */
+typedef struct tagCOMPAREITEMSTRUCT {
+    UINT      CtlType;
+    UINT      CtlID;
+    HWND      hwndItem;
+    UINT      itemID1;
+    ULONG_PTR itemData1;
+    UINT      itemID2;
+    ULONG_PTR itemData2;
+    DWORD     dwLocaleId;
+} COMPAREITEMSTRUCT, *PCOMPAREITEMSTRUCT, *LPCOMPAREITEMSTRUCT;
+
+/* ===== WM_DELETEITEM (lParam -> DELETEITEMSTRUCT*) ===== */
+typedef struct tagDELETEITEMSTRUCT {
+    UINT      CtlType;
+    UINT      CtlID;
+    UINT      itemID;
+    HWND      hwndItem;
+    ULONG_PTR itemData;
+} DELETEITEMSTRUCT, *PDELETEITEMSTRUCT, *LPDELETEITEMSTRUCT;
+
+#define WM_LBUTTONDBLCLK        0x0203
+#define WM_RBUTTONDBLCLK        0x0206
+#define WM_MBUTTONDBLCLK        0x0209
+
+/* Non-client double-click (buat diterjemahin di msg.c lewat WM_NCHITTEST) */
+#define WM_NCLBUTTONDBLCLK      0x00A3
+#define WM_NCRBUTTONDBLCLK      0x00A6
+#define WM_NCMBUTTONDBLCLK      0x00A9
+
+/* ===== Clipboard formats ===== */
+#define CF_TEXT                 1
+#define CF_BITMAP               2
+#define CF_OEMTEXT              7
+#define CF_UNICODETEXT          13
+
+/* ===== Edit / Clipboard messages ===== */
+#define WM_CUT                  0x0300
+#define WM_COPY                 0x0301
+#define WM_PASTE                0x0302
+#define WM_CLEAR                0x0303
+#define WM_UNDO                 0x0304
+#define WM_CLIPBOARDUPDATE      0x031D
+
+/* ===== GlobalAlloc flags (untuk kompatibilitas Win32 clipboard) ===== */
+#define GMEM_FIXED              0x0000
+#define GMEM_MOVEABLE           0x0002
+#define GMEM_ZEROINIT           0x0040
+#define GHND                    (GMEM_MOVEABLE | GMEM_ZEROINIT)
+#define GPTR                    (GMEM_FIXED | GMEM_ZEROINIT)
 
 /* EOF */

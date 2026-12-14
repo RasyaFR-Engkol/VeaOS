@@ -21,4 +21,18 @@ ExitProcess(
     IN UINT uExitCode
 );
 
+BOOL
+VEAPI
+TerminateProcess(
+    IN HANDLE hProcess,
+    IN UINT uExitCode
+);
+
+BOOL
+VEAPI
+TerminateThread(
+    IN HANDLE hThread,
+    IN DWORD dwExitCode
+);
+
 /* EOF */

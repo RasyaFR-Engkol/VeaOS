@@ -138,6 +138,28 @@ HCURSOR VEAPI VzUserGetCursor(VOID);
 BOOLEAN VEAPI VzUserDestroyCursor(IN HCURSOR hCursor);
 SHORT VEAPI VzUserGetKeyState(IN INT nVirtKey);
 HWND VEAPI VzUserGetFocus(VOID);
+BOOLEAN VEAPI VzGdiDrawFocusRect(IN HDC hdc, IN CONST PRECT lprc);
+HICON VEAPI VzUserCreateIcon(IN HINSTANCE hInstance, IN INT nWidth, IN INT nHeight, IN BYTE cPlanes, IN BYTE cBitsPixel, IN CONST BYTE *lpbANDbits, IN CONST BYTE *lpbXORbits);
+BOOLEAN VEAPI VzUserDestroyIcon(IN HICON hIcon);
+BOOLEAN VEAPI VzUserDrawIcon(IN HDC hdc, IN INT X, IN INT Y, IN HICON hIcon);
+HMENU VEAPI VzUserCreateMenu(IN BOOLEAN IsPopup);
+BOOLEAN VEAPI VzUserDestroyMenu(IN HMENU hMenu);
+BOOLEAN VEAPI VzUserInsertMenuItemA(IN HMENU hMenu, IN ULONG Position, IN BOOLEAN ByPosition, IN ULONG Flags, IN UINT_PTR IdOrSubMenu, IN PCSTR Text, IN HICON hIcon);
+BOOLEAN VEAPI VzUserModifyMenuFlags(IN HMENU hMenu, IN UINT ItemIdOrPos, IN BOOLEAN ByPosition, IN ULONG ClearMask, IN ULONG SetMask);
+ULONG VEAPI VzUserGetMenuItemCount(IN HMENU hMenu);
+BOOLEAN VEAPI VzUserGetMenuItemData(IN HMENU hMenu, IN ULONG Index, IN OUT PMENU_ITEM OutItem);
+BOOLEAN VEAPI VzUserSetMenu(IN HWND hWnd, IN HMENU hMenu);
+INT VEAPI VzUserSetScrollInfo(IN HWND hWnd, IN INT fnBar, IN LPCSCROLLINFO lpsi, IN BOOLEAN fRedraw);
+BOOLEAN VEAPI VzUserGetScrollInfo(IN HWND hWnd, IN INT fnBar, IN OUT LPSCROLLINFO lpsi);
+BOOLEAN VEAPI VzUserShowScrollBar(IN HWND hWnd, IN INT wBar, IN BOOLEAN bShow);
+BOOLEAN VEAPI VzUserEnableScrollBar(IN HWND hWnd, IN UINT wSBflags, IN UINT wArrows);
+HWND VEAPI VzUserGetCapture(VOID);
+BOOLEAN VEAPI VzUserOpenClipboard(IN HWND hWndNewOwner);
+BOOLEAN VEAPI VzUserCloseClipboard(VOID);
+BOOLEAN VEAPI VzUserEmptyClipboard(VOID);
+BOOLEAN VEAPI VzUserSetClipboardData(IN UINT uFormat, IN PVOID UserData, IN SIZE_T Size);
+BOOLEAN VEAPI VzUserGetClipboardData(IN UINT uFormat, OUT PVOID UserOutBuf, IN SIZE_T BufSize, OUT PSIZE_T OutDataSize);
+BOOLEAN VEAPI VzUserIsClipboardFormatAvailable(IN UINT uFormat);
 #ifdef __cplusplus
 }
 #endif

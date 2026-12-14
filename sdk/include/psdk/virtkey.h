@@ -100,6 +100,8 @@
 #define MK_LBUTTON                  0x0001
 #define MK_RBUTTON                  0x0002
 #define MK_MBUTTON                  0x0010
+#define MK_SHIFT                    0x0004
+#define MK_CONTROL                  0x0008
 #endif
 
 #ifndef WM_MOUSEMOVE
@@ -111,4 +113,5 @@
 #define WM_MBUTTONDOWN              0x0207
 #define WM_MBUTTONUP                0x0208
 #define WM_MOUSEWHEEL               0x020A
+#define WM_MOUSEHWHEEL              526
 #endif

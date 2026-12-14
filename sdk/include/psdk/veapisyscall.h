@@ -43,6 +43,7 @@ ULONG VEAPI VeaGdiSetPixel(IN HDC hdc, IN INT X, IN INT Y, IN ULONG ColorARGB);
 ULONG VEAPI VeaGdiGetPixel(IN HDC hdc, IN INT X, IN INT Y);
 BOOLEAN VEAPI VeaGdiLineTo(IN HDC hdc, IN INT X1, IN INT Y1, IN INT X2, IN INT Y2, IN ULONG ColorARGB);
 BOOLEAN VEAPI VeaGdiInvertRect(IN HDC hdc, IN CONST PRECT lprc);
+BOOLEAN VEAPI VeaGdiDrawFocusRect(IN HDC hdc, IN CONST PRECT lprc);
 BOOLEAN VEAPI VeaGdiGradientFill(IN HDC hdc, IN CONST PRECT lprc, IN ULONG ColorStartARGB, IN ULONG ColorEndARGB, IN BOOLEAN Vertical);
 BOOLEAN VEAPI VeaGdiTransparentBlt(IN HDC hdc, IN INT DstX, IN INT DstY, IN ULONG Width, IN ULONG Height, IN CONST PULONG Pixels, IN ULONG SourceWidth, IN ULONG SourceHeight, IN INT SrcX, IN INT SrcY, IN ULONG TransparentColorRGB);
 BOOLEAN VEAPI VeaGdiAlphaBlend(IN HDC hdc, IN INT DstX, IN INT DstY, IN ULONG Width, IN ULONG Height, IN CONST PULONG Pixels, IN ULONG SourceWidth, IN ULONG SourceHeight, IN INT SrcX, IN INT SrcY, IN UCHAR Alpha);
@@ -198,6 +199,10 @@ VEAPI
 VeaUserSetCapture(
     IN HWND hWnd
 );
+
+HWND
+VEAPI
+VeaUserGetCapture(VOID);
 
 BOOLEAN
 VEAPI
@@ -673,6 +678,33 @@ VeaUserDestroyCursor(
     IN HCURSOR hCursor
 );
 
+HICON
+VEAPI
+VeaUserCreateIcon(
+    IN HINSTANCE hInstance,
+    IN INT nWidth,
+    IN INT nHeight,
+    IN BYTE cPlanes,
+    IN BYTE cBitsPixel,
+    IN CONST BYTE *lpbANDbits,
+    IN CONST BYTE *lpbXORbits
+);
+
+BOOLEAN
+VEAPI
+VeaUserDestroyIcon(
+    IN HICON hIcon
+);
+
+BOOLEAN
+VEAPI
+VeaUserDrawIcon(
+    IN HDC hdc,
+    IN INT X,
+    IN INT Y,
+    IN HICON hIcon
+);
+
 HCURSOR
 VEAPI
 VeaUserGetCursor(VOID);
@@ -705,5 +737,124 @@ VEAPI
 VeaUserGetAsyncKeyState(
     IN INT vKey
 );
+
+HMENU
+VEAPI
+VeaUserCreateMenu(
+    IN BOOLEAN IsPopup
+);
+
+BOOLEAN
+VEAPI
+VeaUserDestroyMenu(
+    IN HMENU hMenu
+);
+
+BOOLEAN
+VEAPI
+VeaUserInsertMenuItemA(
+    IN HMENU    hMenu,
+    IN ULONG    Position,
+    IN BOOLEAN  ByPosition,
+    IN ULONG    Flags,
+    IN UINT_PTR IdOrSubMenu,
+    IN PCSTR    Text,
+    IN HICON    hIcon
+);
+
+BOOLEAN
+VEAPI
+VeaUserModifyMenuFlags(
+    IN HMENU   hMenu,
+    IN UINT    ItemIdOrPos,
+    IN BOOLEAN ByPosition,
+    IN ULONG   ClearMask,
+    IN ULONG   SetMask
+);
+
+ULONG
+VEAPI
+VeaUserGetMenuItemCount(
+    IN HMENU hMenu
+);
+
+BOOLEAN
+VEAPI
+VeaUserGetMenuItemData(
+    IN     HMENU      hMenu,
+    IN     ULONG      Index,
+    IN OUT PMENU_ITEM OutItem
+);
+
+BOOLEAN
+VEAPI
+VeaUserSetMenu(
+    IN HWND  hWnd,
+    IN HMENU hMenu
+);
+
+INT
+VEAPI
+VeaUserSetScrollInfo(
+    IN HWND          hWnd,
+    IN INT           fnBar,
+    IN LPCSCROLLINFO lpsi,
+    IN BOOLEAN       fRedraw
+);
+
+BOOLEAN
+VEAPI
+VeaUserGetScrollInfo(
+    IN     HWND         hWnd,
+    IN     INT          fnBar,
+    IN OUT LPSCROLLINFO lpsi
+);
+
+BOOLEAN
+VEAPI
+VeaUserShowScrollBar(
+    IN HWND    hWnd,
+    IN INT     wBar,
+    IN BOOLEAN bShow
+);
+
+BOOLEAN
+VEAPI
+VeaUserEnableScrollBar(
+    IN HWND hWnd,
+    IN UINT wSBflags,
+    IN UINT wArrows
+);
+
+BOOLEAN 
+VEAPI 
+VeaUserOpenClipboard(IN HWND hWndNewOwner);
+
+BOOLEAN 
+VEAPI 
+VeaUserCloseClipboard(VOID);
+
+BOOLEAN 
+VEAPI 
+VeaUserEmptyClipboard(VOID);
+
+BOOLEAN 
+VEAPI 
+VeaUserSetClipboardData(
+    IN UINT uFormat, 
+    IN PVOID UserData, 
+    IN SIZE_T Size);
+
+BOOLEAN 
+VEAPI 
+VeaUserGetClipboardData(
+    IN UINT uFormat, 
+    OUT PVOID UserOutBuf, 
+    IN SIZE_T BufSize, 
+    OUT PSIZE_T OutDataSize);
+
+BOOLEAN 
+VEAPI 
+VeaUserIsClipboardFormatAvailable(IN UINT uFormat);
 
 /* EOF */

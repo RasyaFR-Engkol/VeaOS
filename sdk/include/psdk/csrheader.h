@@ -33,6 +33,16 @@ typedef struct _BASE_EXIT_PROCESS_MSG {
     ULONG ExitCode;
 } BASE_EXIT_PROCESS_MSG, *PBASE_EXIT_PROCESS_MSG;
 
+typedef struct _BASE_TERMINATE_PROCESS_MSG {
+    HANDLE ProcessId;
+    ULONG ExitCode;
+} BASE_TERMINATE_PROCESS_MSG, *PBASE_TERMINATE_PROCESS_MSG;
+
+typedef struct _BASE_TERMINATE_THREAD_MSG {
+    CLIENT_ID ClientId;
+    ULONG ExitCode;
+} BASE_TERMINATE_THREAD_MSG, *PBASE_TERMINATE_THREAD_MSG;
+
 VEASTATUS
 VEAPI
 CsrClientCallServer(
@@ -51,6 +61,9 @@ typedef enum _BASE_MESSAGE_TYPE {
     BasepCreateProcess = 0,
     BasepCreateThread  = 1,
     BasepExitProcess   = 2,
+    BasepDisconnect    = 3,
+    BasepTerminateProcess = 4,
+    BasepTerminateThread  = 5,
     BasepMaxApiNumber
 } BASE_MESSAGE_TYPE;
 

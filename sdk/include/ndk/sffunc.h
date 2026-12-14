@@ -99,11 +99,85 @@ VeaCreateToken(
     IN PTOKEN_SOURCE TokenSource
 );
 
+VEASTATUS
+VEAPI
+VeaOpenProcessToken(
+    IN HANDLE ProcessHandle,
+    IN ACCESS_MASK DesiredAccess,
+    OUT PHANDLE TokenHandle
+);
+
+VEASTATUS
+VEAPI
+VeaOpenThreadToken(
+    IN HANDLE ThreadHandle,
+    IN ACCESS_MASK DesiredAccess,
+    IN BOOLEAN OpenAsSelf,
+    OUT PHANDLE TokenHandle
+);
+
+VEASTATUS
+VEAPI
+VeaQueryInformationToken(
+    IN HANDLE TokenHandle,
+    IN TOKEN_INFORMATION_CLASS TokenInformationClass,
+    OUT PVOID TokenInformation,
+    IN ULONG TokenInformationLength,
+    OUT PULONG ReturnLength OPTIONAL
+);
+
+VEASTATUS
+VEAPI
+VeaDuplicateToken(
+    IN HANDLE ExistingTokenHandle,
+    IN ACCESS_MASK DesiredAccess,
+    IN POBJECT_ATTRIBUTES ObjectAttributes OPTIONAL,
+    IN BOOLEAN EffectiveOnly,
+    IN TOKEN_TYPE TokenType,
+    OUT PHANDLE NewTokenHandle
+);
+
 VOID
 VEAPI
 SfMapGenericMask(
     PULONG AccessMask,
     PGENERIC_MAPPING GenericMapping
+);
+
+VOID
+VEAPI
+SfDeleteClientSecurity(
+    IN PSECURITY_CLIENT_CONTEXT ClientContext
+);
+
+VOID
+VEAPI
+SfRevertToSelf(
+    IN PETHREAD Thread OPTIONAL
+);
+
+VEASTATUS
+VEAPI
+SfImpersonateClient(
+    IN PSECURITY_CLIENT_CONTEXT ClientContext,
+    IN PETHREAD ServerThread OPTIONAL
+);
+
+VEASTATUS
+VEAPI
+SfCreateClientSecurity(
+    IN  PETHREAD                     ClientThread,
+    IN  PSECURITY_QUALITY_OF_SERVICE SecurityQos,
+    IN  BOOLEAN                      RemoteSession,
+    OUT PSECURITY_CLIENT_CONTEXT     ClientContext
+);
+
+PVEA_TOKEN
+VEAPI
+SfGetEffectiveToken(
+    IN  PETHREAD                      Thread,
+    OUT PSECURITY_IMPERSONATION_LEVEL OutLevel OPTIONAL,
+    OUT PBOOLEAN                      OutIsImpersonation OPTIONAL
 );
 
 /* EOF */
