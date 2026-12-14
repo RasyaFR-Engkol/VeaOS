@@ -296,6 +296,83 @@ BaseSearchExecutablePath(
 
 BOOL
 VEAPI
+CreateProcessAsUserA(
+    IN     HANDLE                hToken,
+    IN     PSTR                  lpApplicationName,
+    IN     PSTR                  lpCommandLine,
+    IN     LPSECURITY_ATTRIBUTES lpProcessAttributes,
+    IN     LPSECURITY_ATTRIBUTES lpThreadAttributes,
+    IN     BOOL                  bInheritHandles,
+    IN     DWORD                 dwCreationFlags,
+    IN     PVOID                 lpEnvironment,
+    IN     PSTR                  lpCurrentDirectory,
+    IN     LPSTARTUPINFOA        lpStartupInfo,
+    OUT    LPPROCESS_INFORMATION lpProcessInformation
+)
+{
+    PROCESS_INFORMATION LocalPi;
+    PROCESS_ACCESS_TOKEN AccessToken;
+    VEASTATUS Status;
+    BOOL CallerWantedSuspended = ((dwCreationFlags & CREATE_SUSPENDED) != 0);
+
+    if (!lpProcessInformation)
+    {
+        SetLastError(ERROR_INVALID_PARAMETER);
+        return FALSE;
+    }
+
+    RtlZeroMemory(&LocalPi, sizeof(LocalPi));
+
+    /* 1. Buat proses dalam keadaan SUSPENDED agar belum jalan pakai token parent */
+    if (!CreateProcessA(
+            lpApplicationName,
+            lpCommandLine,
+            lpProcessAttributes,
+            lpThreadAttributes,
+            bInheritHandles,
+            dwCreationFlags | CREATE_SUSPENDED,
+            lpEnvironment,
+            lpCurrentDirectory,
+            lpStartupInfo,
+            &LocalPi))
+    {
+        return FALSE;
+    }
+
+    /* 2. Ganti Primary Token proses baru jika hToken diberikan */
+    if (hToken != NULL)
+    {
+        AccessToken.Token  = hToken;
+        AccessToken.Thread = LocalPi.hThread;
+
+        Status = VzSetInformationProcess(
+            LocalPi.hProcess,
+            ProcessAccessToken,
+            &AccessToken,
+            sizeof(AccessToken)
+        );
+        if (!VEA_SUCCESS(Status))
+        {
+            VzTerminateProcess(LocalPi.hProcess, Status);
+            VzClose(LocalPi.hThread);
+            VzClose(LocalPi.hProcess);
+            BaseSetLastVeaError(Status);
+            return FALSE;
+        }
+    }
+
+    /* 3. Jalankan thread utama jika caller tidak meminta CREATE_SUSPENDED */
+    if (!CallerWantedSuspended)
+    {
+        VzResumeThread(LocalPi.hThread, NULL);
+    }
+
+    *lpProcessInformation = LocalPi;
+    return TRUE;
+}
+
+BOOL
+VEAPI
 CreateProcessA(
     IN PSTR lpApplicationName,
     IN PSTR lpCommandLine,
@@ -341,23 +418,10 @@ CreateProcessA(
     RtlInitAnsiString(&CmdLine, lpCommandLine ? lpCommandLine : lpApplicationName);
     RtlInitAnsiString(&CurDir, lpCurrentDirectory);
 
-    if (lpApplicationName != NULL)
-    {
-        if (!VEA_SUCCESS(RtlNormalizePath((PCHAR)lpApplicationName, NormalizedAppName)))
-        {
-            SetLastError(ERROR_PATH_NOT_FOUND);
-            return FALSE;
-        }
-        RtlInitAnsiString(&ImagePath, NormalizedAppName);
-    }
-
     if (!EffectiveEnv && NtCurrentPeb() && NtCurrentPeb()->ProcessParameters)
     {
         EffectiveEnv = NtCurrentPeb()->ProcessParameters->Environment;
     }
-
-    RtlInitAnsiString(&CmdLine, lpCommandLine ? lpCommandLine : lpApplicationName);
-    RtlInitAnsiString(&CurDir, lpCurrentDirectory);
 
     if (lpApplicationName != NULL)
     {
@@ -491,6 +555,120 @@ ExitThread(
     while (TRUE)
     {
     }
+}
+
+BOOL
+WINAPI
+TerminateProcess(
+    IN HANDLE hProcess,
+    IN UINT uExitCode
+)
+{
+    CSR_KPC_MESSAGE CsrMsg;
+    PBASE_TERMINATE_PROCESS_MSG TerminateMsg;
+    PROCESS_BASIC_INFORMATION ProcessInfo;
+    VEASTATUS Status;
+
+    if (!hProcess)
+    {
+        BaseSetLastVeaError(STATUS_INVALID_HANDLE);
+        return FALSE;
+    }
+
+    Status = VzQueryInformationProcess(
+        hProcess,
+        ProcessBasicInformation,
+        &ProcessInfo,
+        sizeof(ProcessInfo),
+        NULL
+    );
+    if (!VEA_SUCCESS(Status))
+    {
+        BaseSetLastVeaError(Status);
+        return FALSE;
+    }
+
+    RtlZeroMemory(&CsrMsg, sizeof(CsrMsg));
+    TerminateMsg = (PBASE_TERMINATE_PROCESS_MSG)CsrMsg.Data;
+    TerminateMsg->ProcessId = (HANDLE)ProcessInfo.UniqueProcessId;
+    TerminateMsg->ExitCode = uExitCode;
+
+    Status = CsrClientCallServer(
+        &CsrMsg.Header,
+        CSR_MAKE_API_NUMBER(CSR_SERVER_BASE, BasepTerminateProcess),
+        sizeof(BASE_TERMINATE_PROCESS_MSG)
+    );
+    if (!VEA_SUCCESS(Status))
+    {
+        BaseSetLastVeaError(Status);
+        return FALSE;
+    }
+
+    Status = VzTerminateProcess(hProcess, (VEASTATUS)uExitCode);
+    if (!VEA_SUCCESS(Status))
+    {
+        BaseSetLastVeaError(Status);
+        return FALSE;
+    }
+
+    return TRUE;
+}
+
+BOOL
+WINAPI
+TerminateThread(
+    IN HANDLE hThread,
+    IN DWORD dwExitCode
+)
+{
+    CSR_KPC_MESSAGE CsrMsg;
+    PBASE_TERMINATE_THREAD_MSG TerminateMsg;
+    THREAD_BASIC_INFORMATION ThreadInfo;
+    VEASTATUS Status;
+
+    if (!hThread)
+    {
+        BaseSetLastVeaError(STATUS_INVALID_HANDLE);
+        return FALSE;
+    }
+
+    Status = VzQueryInformationThread(
+        hThread,
+        ThreadBasicInformation,
+        &ThreadInfo,
+        sizeof(ThreadInfo),
+        NULL
+    );
+    if (!VEA_SUCCESS(Status))
+    {
+        BaseSetLastVeaError(Status);
+        return FALSE;
+    }
+
+    RtlZeroMemory(&CsrMsg, sizeof(CsrMsg));
+    TerminateMsg = (PBASE_TERMINATE_THREAD_MSG)CsrMsg.Data;
+    TerminateMsg->ClientId = ThreadInfo.ClientId;
+    TerminateMsg->ExitCode = dwExitCode;
+
+    Status = CsrClientCallServer(
+        &CsrMsg.Header,
+        CSR_MAKE_API_NUMBER(CSR_SERVER_BASE, BasepTerminateThread),
+        sizeof(BASE_TERMINATE_THREAD_MSG)
+    );
+    if (!VEA_SUCCESS(Status))
+    {
+        BaseSetLastVeaError(Status);
+        return FALSE;
+    }
+
+    Status = VzTerminateThread(hThread, (VEASTATUS)dwExitCode);
+    if (!VEA_SUCCESS(Status))
+    {
+        BaseSetLastVeaError(Status);
+        return FALSE;
+    }
+
+    return TRUE;
 }
 
 HANDLE
