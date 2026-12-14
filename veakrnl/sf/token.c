@@ -101,7 +101,7 @@ SfCreateSystemGenericToken(VOID)
 
     Token->PrivilegeMask     = 0xFFFFFFFF;
     Token->PrivilegesPresent = 0xFFFFFFFFFFFFFFFFULL;
-    Token->PrivilegesEnabled = 0xFFFFFFFFFFFFFFFFULL; /* Atau 0 jika ingin wajib di-enable manual lewat VeaAdjustPrivilegesToken */
+    Token->PrivilegesEnabled = 0xFFFFFFFFFFFFFFFFULL; 
 
     Token->DefaultDacl = SfCreateDefaultSystemDacl();
 
@@ -454,6 +454,130 @@ SfGetEffectiveToken(
     return Proc ? Proc->Token : NULL;
 }
 
+static
+BOOLEAN
+SfpTokenHasPrivilege(
+    IN PVEA_TOKEN Token,
+    IN LUID Privilege
+)
+{
+    ULONGLONG PrivilegeBit;
+
+    if (!Token ||
+        Privilege.HighPart != 0 ||
+        Privilege.LowPart < SF_MIN_WELL_KNOWN_PRIVILEGE ||
+        Privilege.LowPart > SF_MAXIMUM_PRIVILEGE_LIMIT)
+    {
+        return FALSE;
+    }
+
+    PrivilegeBit = SF_PRIVILEGE_BIT(Privilege.LowPart);
+    return ((Token->PrivilegesPresent & PrivilegeBit) != 0 &&
+            (Token->PrivilegesEnabled & PrivilegeBit) != 0);
+}
+
+static
+BOOLEAN
+SfpTokenHasOnlyCallerGroups(
+    IN PVEA_TOKEN Token,
+    IN PVEA_TOKEN CallerToken
+)
+{
+    if ((Token->GroupCount != 0 && !Token->SupplementaryGroups) ||
+        (CallerToken->GroupCount != 0 && !CallerToken->SupplementaryGroups))
+    {
+        return FALSE;
+    }
+
+    for (ULONG i = 0; i < Token->GroupCount; i++)
+    {
+        BOOLEAN Found = FALSE;
+
+        if (!Token->SupplementaryGroups[i])
+        {
+            return FALSE;
+        }
+
+        for (ULONG j = 0; j < CallerToken->GroupCount; j++)
+        {
+            if (CallerToken->SupplementaryGroups[j] &&
+                SfEqualSid(Token->SupplementaryGroups[i], CallerToken->SupplementaryGroups[j]))
+            {
+                Found = TRUE;
+                break;
+            }
+        }
+
+        if (!Found)
+        {
+            return FALSE;
+        }
+    }
+
+    return TRUE;
+}
+
+VEASTATUS
+VEAPI
+SfValidateImpersonationToken(
+    IN PVEA_TOKEN ImpersonationToken,
+    IN PETHREAD SubjectThread OPTIONAL
+)
+{
+    PEPROCESS CallerProcess;
+    PVEA_TOKEN CallerToken;
+    BOOLEAN IsCallerToken;
+
+    if (!ImpersonationToken)
+    {
+        return STATUS_INVALID_PARAMETER;
+    }
+
+    if (ImpersonationToken->TokenType != TokenImpersonation)
+    {
+        return STATUS_BAD_TOKEN_TYPE;
+    }
+
+    if (ImpersonationToken->ImpersonationLevel < SecurityImpersonation ||
+        ImpersonationToken->ImpersonationLevel > SecurityDelegation)
+    {
+        return STATUS_BAD_IMPERSONATION_LEVEL;
+    }
+
+    if (KeGetPreviousMode() == KernelMode)
+    {
+        return STATUS_SUCCESS;
+    }
+
+    if (!SubjectThread)
+    {
+        SubjectThread = (PETHREAD)PtGetCurrentThread();
+    }
+
+    CallerProcess = (PEPROCESS)SubjectThread->Tcb.ApcState.Process;
+    CallerToken = CallerProcess ? CallerProcess->Token : NULL;
+    if (!CallerToken)
+    {
+        return STATUS_NO_TOKEN;
+    }
+
+    IsCallerToken =
+        SfEqualSid(&ImpersonationToken->UserSid, &CallerToken->UserSid) &&
+        ImpersonationToken->AuthenticationId.LowPart == CallerToken->AuthenticationId.LowPart &&
+        ImpersonationToken->AuthenticationId.HighPart == CallerToken->AuthenticationId.HighPart &&
+        (ImpersonationToken->PrivilegeMask & ~CallerToken->PrivilegeMask) == 0 &&
+        (ImpersonationToken->PrivilegesPresent & ~CallerToken->PrivilegesPresent) == 0 &&
+        (ImpersonationToken->PrivilegesEnabled & ~CallerToken->PrivilegesEnabled) == 0 &&
+        SfpTokenHasOnlyCallerGroups(ImpersonationToken, CallerToken);
+
+    if (!IsCallerToken && !SfpTokenHasPrivilege(CallerToken, SfImpersonatePrivilege))
+    {
+        return STATUS_PRIVILEGE_NOT_HELD;
+    }
+
+    return STATUS_SUCCESS;
+}
+
 VEASTATUS
 VEAPI
 SfCreateClientSecurity(
@@ -480,6 +604,10 @@ SfCreateClientSecurity(
     if (SecurityQos != NULL)
     {
         LocalQos = *SecurityQos;
+        if (LocalQos.Length != sizeof(SECURITY_QUALITY_OF_SERVICE))
+        {
+            return STATUS_INVALID_PARAMETER;
+        }
     }
     else
     {
@@ -489,9 +617,16 @@ SfCreateClientSecurity(
         LocalQos.EffectiveOnly       = FALSE;
     }
 
-    if (LocalQos.ImpersonationLevel > SecurityDelegation)
+    if (LocalQos.ImpersonationLevel < SecurityAnonymous ||
+        LocalQos.ImpersonationLevel > SecurityDelegation)
     {
         return STATUS_BAD_IMPERSONATION_LEVEL;
+    }
+
+    if (LocalQos.ContextTrackingMode != SECURITY_STATIC_TRACKING &&
+        LocalQos.ContextTrackingMode != SECURITY_DYNAMIC_TRACKING)
+    {
+        return STATUS_INVALID_PARAMETER;
     }
 
     EffectiveToken = SfGetEffectiveToken(ClientThread, &CurrentLevel, &IsImp);
@@ -508,21 +643,22 @@ SfCreateClientSecurity(
 
     ClientContext->SecurityQos = LocalQos;
     ClientContext->DirectAccessEffectiveOnly = LocalQos.EffectiveOnly;
-
-    if (LocalQos.ContextTrackingMode == SECURITY_DYNAMIC_TRACKING)
+    ClientContext->DirectlyAccessClientToken = FALSE;
+    ClientContext->ClientToken = SfDuplicateToken(EffectiveToken);
+    if (!ClientContext->ClientToken)
     {
-        /* Dynamic: simpan referensi thread/process client untuk di-resolve saat request datang */
-        ClientContext->DirectlyAccessClientToken = TRUE;
-        ClientContext->ClientToken = EffectiveToken;
-        ObReferenceObject(EffectiveToken);
+        RtlZeroMemory(ClientContext, sizeof(*ClientContext));
+        return STATUS_INSUFFICIENT_RESOURCES;
     }
-    else
+
+    ClientContext->ClientToken->TokenType = TokenImpersonation;
+    ClientContext->ClientToken->ImpersonationLevel = LocalQos.ImpersonationLevel;
+    if (LocalQos.EffectiveOnly)
     {
-        /* Static: snapshot token client saat koneksi dibuat */
-        ClientContext->DirectlyAccessClientToken = FALSE;
-        ClientContext->ClientToken = EffectiveToken;
-        ObReferenceObject(EffectiveToken);
-        /* Catatan: kalau sudah ada SfpDuplicateToken, bisa duplicate jadi TokenImpersonation di sini */
+        ClientContext->ClientToken->PrivilegesPresent &=
+            ClientContext->ClientToken->PrivilegesEnabled;
+        ClientContext->ClientToken->PrivilegesEnabled =
+            ClientContext->ClientToken->PrivilegesPresent;
     }
 
     return STATUS_SUCCESS;
@@ -556,6 +692,19 @@ SfImpersonateClient(
     if (!TokenToUse)
     {
         return STATUS_NO_TOKEN;
+    }
+
+    if (ClientContext->SecurityQos.ImpersonationLevel < SecurityImpersonation ||
+        ClientContext->SecurityQos.ImpersonationLevel > SecurityDelegation ||
+        ClientContext->SecurityQos.ImpersonationLevel > TokenToUse->ImpersonationLevel)
+    {
+        return STATUS_BAD_IMPERSONATION_LEVEL;
+    }
+
+    VEASTATUS Status = SfValidateImpersonationToken(TokenToUse, ServerThread);
+    if (!VEA_SUCCESS(Status))
+    {
+        return Status;
     }
 
     ObReferenceObject(TokenToUse);

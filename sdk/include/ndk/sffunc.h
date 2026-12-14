@@ -180,4 +180,11 @@ SfGetEffectiveToken(
     OUT PBOOLEAN                      OutIsImpersonation OPTIONAL
 );
 
+VEASTATUS
+VEAPI
+SfValidateImpersonationToken(
+    IN PVEA_TOKEN ImpersonationToken,
+    IN PETHREAD SubjectThread OPTIONAL
+);
+
 /* EOF */
