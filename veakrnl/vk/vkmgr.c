@@ -359,8 +359,6 @@ VkpLoadAndMountHiveFromFile(
     FILE_STANDARD_INFORMATION FileInfo;
     VEASTATUS Status;
 
-    KdPrintf("[Vk] Loading hive '%s' -> '%s'\n", FilePath, MountPath);
-
     RtlInitAnsiString(&FilePathStr, FilePath);
     RtlZeroMemory(&ObjAttr, sizeof(OBJECT_ATTRIBUTES));
     RtlZeroMemory(&IoStatus, sizeof(IoStatus));
@@ -375,8 +373,7 @@ VkpLoadAndMountHiveFromFile(
         FILE_SHARE_READ,
         FILE_SYNCHRONOUS_IO_NONALERT
     );
-    KdPrintf("[Vk] VeaOpenFile: status=0x%X ioStatus=0x%X information=%u handle=%p\n",
-             Status, IoStatus.Status, IoStatus.Information, FileHandle);
+
     if (!VEA_SUCCESS(Status))
     {
         KdPrintf("[Vk] ERROR: Failed to open hive file %s (Status: 0x%X)\n", FilePath, Status);
@@ -605,10 +602,7 @@ VkpFlushHive(
     // Bersihkan DirtyVector setelah seluruh perubahan committed ke disk
     RtlZeroMemory(Hive->DirtyVector, Hive->DirtyVectorSize * sizeof(ULONG));
     Hive->IsDirty = FALSE;
-
-    KdPrintf("[Vk] Flushed hive '%s' (Seq=%u)\n",
-             Hive->HiveFilePath.Buffer, Hive->Header->PrimarySequence);
-
+    
     return STATUS_SUCCESS;
 }
 

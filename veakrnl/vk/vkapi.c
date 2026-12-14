@@ -1203,8 +1203,6 @@ VeaInitializeKey(IN ULONG Flags)
                      Status, VkSamHive);
                 return Status;
             }
-
-            ObDumpObjectTree();
         }
 
         //
