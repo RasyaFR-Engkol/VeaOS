@@ -306,6 +306,94 @@ BaseSrvExitProcess(
     KdPrintf("[BASESRV] ExitProcess: PID=0x%X keluar normal (ExitCode=0x%X)\n\r",
              Process->ProcessId, Process->ExitCode);
 
+    CsrpRemoveProcess(Process->ProcessId);
+
+    return STATUS_SUCCESS;
+}
+
+static VEASTATUS
+VEAPI
+BaseSrvTerminateProcess(
+    IN PCSR_PROCESS Process,
+    IN OUT PCSR_KPC_MESSAGE Request,
+    OUT PBOOLEAN Reply
+)
+{
+    PBASE_TERMINATE_PROCESS_MSG Msg = (PBASE_TERMINATE_PROCESS_MSG)Request->Data;
+    PCSR_PROCESS TargetProcess;
+
+    *Reply = TRUE;
+
+    if (Request->Header.DataLength < CSR_PAYLOAD_MIN_SIZE(BASE_TERMINATE_PROCESS_MSG))
+    {
+        return STATUS_INVALID_PARAMETER;
+    }
+
+    if (!Process || !Msg->ProcessId)
+    {
+        return STATUS_INVALID_PARAMETER;
+    }
+
+    TargetProcess = CsrLocateProcessById(Msg->ProcessId);
+    if (TargetProcess)
+    {
+        TargetProcess->ExitCode = Msg->ExitCode;
+        TargetProcess->Flags |= CSR_PROCESS_TERMINATED;
+        KdPrintf("[BASESRV] TerminateProcess: PID=0x%X (ExitCode=0x%X)\n\r",
+                 Msg->ProcessId, Msg->ExitCode);
+        CsrpRemoveProcess(Msg->ProcessId);
+    }
+
+    return STATUS_SUCCESS;
+}
+
+static VEASTATUS
+VEAPI
+BaseSrvTerminateThread(
+    IN PCSR_PROCESS Process,
+    IN OUT PCSR_KPC_MESSAGE Request,
+    OUT PBOOLEAN Reply
+)
+{
+    PBASE_TERMINATE_THREAD_MSG Msg = (PBASE_TERMINATE_THREAD_MSG)Request->Data;
+    PCSR_PROCESS TargetProcess;
+    PLIST_ENTRY Entry;
+
+    *Reply = TRUE;
+
+    if (Request->Header.DataLength < CSR_PAYLOAD_MIN_SIZE(BASE_TERMINATE_THREAD_MSG))
+    {
+        return STATUS_INVALID_PARAMETER;
+    }
+
+    if (!Process || !Msg->ClientId.UniqueProcess || !Msg->ClientId.UniqueThread)
+    {
+        return STATUS_INVALID_PARAMETER;
+    }
+
+    TargetProcess = CsrLocateProcessById(Msg->ClientId.UniqueProcess);
+    if (!TargetProcess)
+    {
+        return STATUS_SUCCESS;
+    }
+
+    for (Entry = TargetProcess->ThreadList.Flink;
+         Entry != &TargetProcess->ThreadList;
+         Entry = Entry->Flink)
+    {
+        PCSR_THREAD Thread = CONTAINING_RECORD(Entry, CSR_THREAD, Link);
+        if (Thread->ClientId.UniqueThread == Msg->ClientId.UniqueThread)
+        {
+            RemoveEntryList(&Thread->Link);
+            if (Thread->ThreadHandle)
+            {
+                VzClose(Thread->ThreadHandle);
+            }
+            RtlFreeHeap(RtlGetProcessHeap(), 0, Thread);
+            break;
+        }
+    }
+
     return STATUS_SUCCESS;
 }
 
@@ -346,7 +434,10 @@ BaseSrvDisconnect(
 static CONST PCSR_API_ROUTINE BaseSrvApiTable[BasepMaxApiNumber] = {
     BaseSrvCreateProcess,
     BaseSrvCreateThread,
-    BaseSrvExitProcess
+    BaseSrvExitProcess,
+    NULL,
+    BaseSrvTerminateProcess,
+    BaseSrvTerminateThread
 };
 
 VEASTATUS

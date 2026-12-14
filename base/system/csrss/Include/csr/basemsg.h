@@ -12,5 +12,7 @@ typedef enum _BASE_MESSAGE_TYPE {
     BasepCreateThread  = 1,
     BasepExitProcess   = 2,
     BasepDisconnect    = 3,
+    BasepTerminateProcess = 4,
+    BasepTerminateThread  = 5,
     BasepMaxApiNumber
 } BASE_MESSAGE_TYPE;
