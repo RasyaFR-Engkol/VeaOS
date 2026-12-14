@@ -1,5 +1,7 @@
 #include <veakrnl.h>
 
+static volatile LONG KspBugCheckInProgress = 0;
+
 VOID
 VEAPI
 KsGetAndPrintBugMessage(IN ULONG BugCheckCode)
@@ -270,6 +272,10 @@ KsBugCheckEx(
 
     __Stop();
     KeRaiseIrql(HIGH_LEVEL);
+    if (_InterlockedCompareExchange(&KspBugCheckInProgress, 1, 0) != 0)
+    {
+        for (;;){ __Halt(); }
+    }
     
     // Pastikan buffer bersih sebelum diformat
     RtlZeroMemory(Buffer, sizeof(Buffer));
