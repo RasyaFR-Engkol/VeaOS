@@ -294,7 +294,7 @@ LdrpMapKnownDll(
 
     if (!VEA_SUCCESS(Status))
     {
-        KdPrintf("[LDR/KNOWN] VzMapViewOfSection '%s' gagal: 0x%08X\n", SectionPath, Status);
+        KdPrintf("[LDR/KNOWN] VzMapViewOfSection '%s' failed: 0x%08X\n", SectionPath, Status);
         return Status;
     }
 
@@ -311,7 +311,6 @@ LdrpMapKnownDll(
     LdrpSetModuleName(Mod, Name);
     LdrpInsertModule(Mod);
 
-    KdPrintf("[LDR/KNOWN] Mapped '%s' @ %p\n", SectionPath, Base);
     *OutModule = Mod;
     return STATUS_SUCCESS;
 }
