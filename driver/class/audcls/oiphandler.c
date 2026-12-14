@@ -296,10 +296,48 @@ Aud_ObIntHandler(
                             DevExt->State = AUD_STATE_PAUSED;
                         }
                     } else if (NewState == AUD_STATE_STOPPED) {
+                        AUD_MINIPORT_POSITION MpPos;
+                        ULONG StopOffset = DevExt->WriteOffset;
+                        VEASTATUS PositionStatus;
+
+                        RtlZeroMemory(&MpPos, sizeof(MpPos));
+                        Status = Aud_SendMiniportIoctl(
+                            DevExt,
+                            IOCTL_AUDMP_GET_POSITION,
+                            NULL,
+                            0,
+                            &MpPos,
+                            sizeof(MpPos),
+                            NULL
+                        );
+                        if (!VEA_SUCCESS(Status)) {
+                            break;
+                        }
+
+                        if (DevExt->Caps.BufferSize > 0) {
+                            StopOffset = MpPos.PlayOffset % DevExt->Caps.BufferSize;
+                        }
+
                         Status = Aud_SendMiniportIoctl(DevExt, IOCTL_AUDMP_STOP, NULL, 0, NULL, 0, NULL);
                         if (VEA_SUCCESS(Status)) {
                             DevExt->State = AUD_STATE_STOPPED;
-                            DevExt->WriteOffset = 0;
+                            RtlZeroMemory(&MpPos, sizeof(MpPos));
+                            PositionStatus = Aud_SendMiniportIoctl(
+                                DevExt,
+                                IOCTL_AUDMP_GET_POSITION,
+                                NULL,
+                                0,
+                                &MpPos,
+                                sizeof(MpPos),
+                                NULL
+                            );
+                            if (VEA_SUCCESS(PositionStatus) && DevExt->Caps.BufferSize > 0) {
+                                StopOffset = MpPos.PlayOffset % DevExt->Caps.BufferSize;
+                            } else if (!VEA_SUCCESS(PositionStatus)) {
+                                DPRINT("AUDCLS: GET_POSITION after STOP failed: 0x%08X\n",
+                                       PositionStatus);
+                            }
+                            DevExt->WriteOffset = StopOffset;
                         }
                     } else {
                         Status = STATUS_INVALID_PARAMETER;
