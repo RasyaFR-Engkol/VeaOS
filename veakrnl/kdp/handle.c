@@ -15,6 +15,55 @@
  * REVISION   : Creating file handle.c
  * --------------------------------------------------------------------- */
 
+/* PRIVATE ****************************************************************/
+
+static BOOLEAN
+KdpCommandEquals(
+    IN PCHAR String,
+    IN PCHAR Command
+)
+{
+    ULONG CommandLength;
+    ULONG InputLength = 0;
+    ULONG TailIndex;
+
+    if (!String || !Command)
+    {
+        return FALSE;
+    }
+
+    CommandLength = (ULONG)RtlRawStringLength(Command);
+
+    /* Hitung panjang token pertama */
+    while (String[InputLength] != '\0' &&
+           String[InputLength] != ' ' &&
+           String[InputLength] != '\t')
+    {
+        InputLength++;
+    }
+
+    if (InputLength != CommandLength)
+    {
+        return FALSE;
+    }
+
+    /* Abaikan spasi/tab di akhir, tapi tolak kalau masih ada argumen lain */
+    TailIndex = InputLength;
+    while (String[TailIndex] == ' ' || String[TailIndex] == '\t')
+    {
+        TailIndex++;
+    }
+
+    if (String[TailIndex] != '\0')
+    {
+        return FALSE;
+    }
+
+    return (RtlRawStringCompareN(String, Command, CommandLength) == 0);
+}
+
+/* PUBLIC *****************************************************************/
+
 VOID
 VEAPI
 KdpDumpRegisters(PKTRAP_FRAME Frame)
@@ -45,27 +94,27 @@ KdpProcessInput(
 )
 {
     /* Continue */
-    if (RtlRawStringCompareN(String, "ok", 2) == 0 || 
-        RtlRawStringCompareN(String, "c", 1) == 0)
+    if (KdpCommandEquals(String, "ok") ||
+    KdpCommandEquals(String, "c"))
     {
         if (KdpLastStatus == DEBUG_BREAK_BUG_CHECK)
         {
             KdPrintf("Debugger error: Can't proceed after bug check.\n");
             return FALSE;
         }
-        
-        return TRUE; 
+
+        return TRUE;
     }
 
     /* Regs */
-    if (RtlRawStringCompareN(String, "regs", 4) == 0)
+    if (KdpCommandEquals(String, "regs"))
     {
         KdpDumpRegisters(Frame);
-        return FALSE; 
+        return FALSE;
     }
 
     /* Helpme */
-    if (RtlRawStringCompareN(String, "helpme", 6) == 0)
+    if (KdpCommandEquals(String, "helpme"))
     {
         KdPrintf("\nVeaKDProtocol Commands:\n");
         KdPrintf("  ok / c   - Resume execution\n");
@@ -77,7 +126,7 @@ KdpProcessInput(
     }
 
     /* Reboot (TODO: Put this at debugging power utility)*/
-    if (RtlRawStringCompareN(String, "reboot", 6) == 0)
+    if (KdpCommandEquals(String, "reboot"))
     {
         /* TODO: We should call HctPowerRoutine. Maybe we could back via ACPI? */
         outb(0x64, 0xFE);
@@ -86,7 +135,7 @@ KdpProcessInput(
     }
 
     /* Dump */
-    if (RtlRawStringCompareN(String, "dump", 4) == 0)
+    if (KdpCommandEquals(String, "dump"))
     {
         KdPrintf("DumpInfo: \n");
         KdPrintf("Use dump to dump some info about Kernel Subsystem\n");
