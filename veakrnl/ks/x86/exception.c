@@ -58,6 +58,21 @@ KsiDispatchException(
     BOOLEAN IsUserMode = ((TrapFrame->SegCs & 3) == 3);
     ULONG Cr2 = 0;
 
+    if (Vector == 1)
+    {
+        ULONG Dr6 = 0, Cr3 = 0;
+        __asm__ volatile("mov %%dr6, %0\n\tmov %%cr3, %1" : "=r"(Dr6), "=r"(Cr3));
+        if (Dr6 & 0x1)
+        {
+            ULONG Caller = (TrapFrame->Ebp >= 0x80000000UL && TrapFrame->Ebp < 0xFFFFF000UL)
+                        ? *(PULONG)(TrapFrame->Ebp + 4) : 0;
+            DPRINT("[WATCH/PTE] Hit! EIP=0x%08X Caller=0x%08X CR3=0x%08X\n",
+                TrapFrame->Eip, Caller, Cr3);
+            __asm__ volatile("mov %0, %%dr6" :: "r"(0UL));
+            return;
+        }
+    }
+
     /* 1. Tangani Page Fault (Demand Paging & COW) untuk User maupun Kernel */
     if (Vector == KS_EXCEPTION_PAGE_FAULT)
     {
@@ -88,6 +103,47 @@ KsiDispatchException(
                Cr2,
                TrapFrame->ErrCode,
                ExitStatus);
+
+        ULONG TopStack = 0;
+        _VEA_TRY
+        {
+            if (TrapFrame->HardwareEsp < (ULONG_PTR)MM_HIGHEST_USER_ADDRESS)
+            {
+                TopStack = *(PULONG)TrapFrame->HardwareEsp;
+            }
+        }
+        _VEA_EXCEPT(VEA_EXCEPTION_EXECUTE_HANDLER)
+        {
+            TopStack = 0xDEADDEAD;
+        }
+        _VEA_END;
+
+        DPRINT("[EX/USER] EAX=0x%08X EBX=0x%08X EBP=0x%08X ESP=0x%08X [ESP]=0x%08X\n",
+               TrapFrame->Eax, TrapFrame->Ebx, TrapFrame->Ebp,
+               TrapFrame->HardwareEsp, TopStack);
+
+        if (Vector == 14 && TrapFrame->Eip == 0 && TrapFrame->HardwareEsp < 0xC0000000)
+        {
+            ULONG StackVa = TrapFrame->HardwareEsp;
+            PMMPDE Pde = MiAddressToPde(StackVa);
+            if (Pde->Hard.Valid)
+            {
+                PMMPTE Pte = MiAddressToPte(StackVa);
+                ULONG Pfn = Pte->Hard.PageFrameNumber;
+                DPRINT("[EX/STACK-DIAG] VA=0x%08X PTE=0x%08X (V=%u W=%u D=%u PFN=%u) PIP(State=%u Ref=%u Share=%u)\n",
+                    StackVa,
+                    Pte->Long,
+                    Pte->Hard.Valid,
+                    Pte->Hard.Write,
+                    Pte->Hard.Dirty,
+                    Pfn,
+                    (Pfn < MmTotalPages) ? MmPipDatabase[Pfn].State : 0xFF,
+                    (Pfn < MmTotalPages) ? MmPipDatabase[Pfn].ReferenceCount : 0xFFFF,
+                    (Pfn < MmTotalPages) ? MmPipDatabase[Pfn].ShareCount : 0xFFFF);
+            }
+        }
+
+        asm volatile ("int $3");
 
         VzTerminateProcess(NtCurrentProcess(), ExitStatus);
         return;

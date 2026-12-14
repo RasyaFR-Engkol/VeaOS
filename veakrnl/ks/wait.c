@@ -225,29 +225,40 @@ KsiWaitTimeoutDpcRoutine(
 )
 {
     PKSI_WAIT_TIMER_CTX TimerCtx = (PKSI_WAIT_TIMER_CTX)DeferredContext;
+    PKTHREAD Thread;
     KIRQL OldIrql;
 
     UNREFERENCED_PARAMETER(Dpc);
     UNREFERENCED_PARAMETER(SystemArgument1);
     UNREFERENCED_PARAMETER(SystemArgument2);
 
-    if (!TimerCtx || !TimerCtx->Thread)
+    if (!TimerCtx)
     {
         return;
     }
 
-    OldIrql = KsAcquireDispatcherLock();
-    TimerCtx->Expired = TRUE;
-
-    if (TimerCtx->Thread->State == Waiting &&
-        TimerCtx->Thread->WaitStatus == STATUS_PENDING)
+    Thread = TimerCtx->Thread;
+    if (!Thread)
     {
-        KsiRemoveThreadWaitBlocks(TimerCtx->Thread);
-        TimerCtx->Thread->WaitStatus = STATUS_TIMEOUT;
-        PtWakeThread(TimerCtx->Thread);
+        __MemoryBarrier();
+        TimerCtx->Expired = TRUE;
+        return;
+    }
+
+    OldIrql = KsAcquireDispatcherLock();
+
+    if (Thread->State == Waiting &&
+        Thread->WaitStatus == STATUS_PENDING)
+    {
+        KsiRemoveThreadWaitBlocks(Thread);
+        Thread->WaitStatus = STATUS_TIMEOUT;
+        PtWakeThread(Thread);
     }
 
     KsReleaseDispatcherLock(OldIrql);
+
+    __MemoryBarrier();
+    TimerCtx->Expired = TRUE;
 }
 
 static BOOLEAN
@@ -471,11 +482,12 @@ CleanupTimer:
     {
         if (!KsCancelTimer(&CurrentThread->Timer))
         {
-            /* Timer sudah sempat fire; tunggu DPC selesai agar TimerCtx di stack aman */
+            /* Timer DPC may still be using TimerCtx on this stack. */
             while (!TimerCtx.Expired)
             {
                 __YieldProcessor();
             }
+            __MemoryBarrier();
         }
     }
 
