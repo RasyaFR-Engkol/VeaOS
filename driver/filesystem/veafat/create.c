@@ -85,7 +85,7 @@ FatGetOrCreateVolumeFcb(IN PFAT32_DEVICE_EXTENSION Vcb)
         PVEAFAT_FCB CurrFcb = CONTAINING_RECORD(Entry, VEAFAT_FCB, FcbListEntry);
         if (CurrFcb->IsVolumeFcb)
         {
-            FatReferenceFcb(CurrFcb);
+            CurrFcb->RefCount++;
             KsReleaseSpinLock(&Vcb->FcbListLock, OldIrql);
             return CurrFcb;
         }
@@ -137,7 +137,7 @@ FatGetOrCreateRootFcb(
         PVEAFAT_FCB CurrFcb = CONTAINING_RECORD(Entry, VEAFAT_FCB, FcbListEntry);
         if (!CurrFcb->IsVolumeFcb && CurrFcb->FirstCluster == Vcb->RootDirStartCluster)
         {
-            FatReferenceFcb(CurrFcb);
+            CurrFcb->RefCount++;
             KsReleaseSpinLock(&Vcb->FcbListLock, OldIrql);
             return CurrFcb;
         }
@@ -270,9 +270,6 @@ FatLocateFcbEx(
     }
 
     ULONG TargetCluster = MERGE_CLUSTER_HI_N_LO(FoundEntry.FirstClusterHigh, FoundEntry.FirstClusterLow);
-
-    DPRINT("[VEAFAT] Locate '%Z': FirstCluster=%u, FileSize=%u, Attr=0x%02X\n",
-            FileName, TargetCluster, FoundEntry.FileSize, FoundEntry.Attributes);
 
     if (FoundEntry.FileSize > 0 && TargetCluster < 2)
     {

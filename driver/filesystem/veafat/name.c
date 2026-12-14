@@ -494,7 +494,9 @@ FatMjDirectoryControl(
     ULONG BufferLength          = Stack->Parameters.QueryDirectory.Length;
     PANSI_STRING SearchPattern  = Stack->Parameters.QueryDirectory.FileName;
     FILE_INFORMATION_CLASS InfoClass = Stack->Parameters.QueryDirectory.FileInformationClass;
-    PUCHAR UserBuffer           = Oip->UserBuffer ? (PUCHAR)Oip->UserBuffer : (PUCHAR)Oip->AssociatedOip.SystemBuffer;
+    PUCHAR UserBuffer = ((Oip->Flags & OIP_BUFFERED_IO) && Oip->AssociatedOip.SystemBuffer)
+                    ? (PUCHAR)Oip->AssociatedOip.SystemBuffer
+                    : (PUCHAR)Oip->UserBuffer;
 
     if (Vcb->IsCdo || Stack->MinorFunction != OIP_MN_QUERY_DIRECTORY ||
         !FileObject || !FileObject->FsContext || !FileObject->FsContext2 || !UserBuffer)
