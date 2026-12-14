@@ -7,6 +7,12 @@ export ObioCreateNewDevice
 export KdPrintf
 export UlAllocatePoolWithTag
 export UlFreePoolWithTag
+export UlInitializeFastMutex
+export UlAcquireFastMutex
+export UlAcquireFastMutexUnsafe
+export UlTryToAcquireFastMutex
+export UlReleaseFastMutex
+export UlReleaseFastMutexUnsafe
 export UlAllocatePoolZero
 export RtlUnicodeStringToAnsiString
 export RtlInitAnsiString
