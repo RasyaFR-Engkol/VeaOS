@@ -58,8 +58,7 @@ PmPartitionInt(
         case OIP_MJ_DEVICE_CONTROL:
         {
             DPRINT("Device Control\n");
-            Status = PmDeviceControl(Oip, OipStack, DeviceExtension);
-            goto CompleteRequest;
+            return PmDeviceControl(Oip, OipStack, DeviceExtension);
         }
 
         case OIP_MJ_PNP:

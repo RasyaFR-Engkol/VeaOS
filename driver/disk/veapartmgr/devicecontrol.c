@@ -25,6 +25,7 @@ PmDeviceControl(
 {
     ULONG IoControlCode = OipStack->Parameters.DeviceControl.IoControlCode;
     ULONG OutputLength = OipStack->Parameters.DeviceControl.OutputBufferLength;
+    VEASTATUS Status;
 
     switch (IoControlCode)
     {
@@ -33,9 +34,11 @@ PmDeviceControl(
             DPRINT("IOCTL_DISK_GET_DRIVE_GEOMETRY\n");
             if (OutputLength < sizeof(DISK_GEOMETRY))
             {
-                Oip->StatusInformation.Status = STATUS_BUFFER_TOO_SMALL;
+                Status = STATUS_BUFFER_TOO_SMALL;
+                Oip->StatusInformation.Status = Status;
                 Oip->StatusInformation.Information = 0;
-                return STATUS_BUFFER_TOO_SMALL;
+                ObioCompleteRequest(Oip);
+                return Status;
             }
 
             PVOID TargetBuffer = Oip->AssociatedOip.SystemBuffer
@@ -44,22 +47,24 @@ PmDeviceControl(
 
             if (TargetBuffer == NULL)
             {
-                Oip->StatusInformation.Status = STATUS_INVALID_PARAMETER;
+                Status = STATUS_INVALID_PARAMETER;
+                Oip->StatusInformation.Status = Status;
                 Oip->StatusInformation.Information = 0;
-                return STATUS_INVALID_PARAMETER;
+                ObioCompleteRequest(Oip);
+                return Status;
             }
 
-            // Copy cached DISK_GEOMETRY ke SystemBuffer (atau UserBuffer jika non-buffered)
             RtlCopyMemory(TargetBuffer, &DevExt->DiskGeometry, sizeof(DISK_GEOMETRY));
 
-            Oip->StatusInformation.Status = STATUS_SUCCESS;
+            Status = STATUS_SUCCESS;
+            Oip->StatusInformation.Status = Status;
             Oip->StatusInformation.Information = sizeof(DISK_GEOMETRY);
-            return STATUS_SUCCESS;
+            ObioCompleteRequest(Oip);
+            return Status;
         }
 
         default:
         {
-            // Kalau ada IOCTL lain yang gak di-handle PDO, lempar ke lower device (NVMe)
             ObioSkipCurrentOipStackLocation(Oip);
             return ObioCallObject(DevExt->LowerDeviceObject, Oip);
         }
