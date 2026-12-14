@@ -115,8 +115,7 @@ SmpApiLoop(
     UCHAR RequestBuffer[512];
     PKPC_MESSAGE_HEADER RequestMsg = (PKPC_MESSAGE_HEADER)RequestBuffer;
 
-    (VOID)Context;
-    KdPrintf("[SMSS/KPC] Listen thread /SmApiPort aktif...\n");
+    UNREFERENCED_PARAMETER(Context);
 
     while (TRUE)
     {

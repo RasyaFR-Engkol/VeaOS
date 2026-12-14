@@ -92,8 +92,6 @@ SmpPreloadSingleKnownDll(
 
     if (!VEA_SUCCESS(Status))
     {
-        KdPrintf("[SMSS/KnownDLLs] Lewati %s (file tidak ditemukan: 0x%08X)\n",
-                 DiskPath, Status);
         return Status;
     }
 
@@ -120,14 +118,13 @@ SmpPreloadSingleKnownDll(
 
     if (!VEA_SUCCESS(Status))
     {
-        KdPrintf("[SMSS/KnownDLLs] VzCreateSection gagal untuk %s: 0x%08X\n",
+        KdPrintf("[SMSS/KnownDLLs] VzCreateSection failed %s: 0x%08X\n",
                  SectionObjPath, Status);
         return Status;
     }
 
     VzClose(SectionHandle);
 
-    KdPrintf("[SMSS/KnownDLLs] Cached: %s -> %s\n", DiskPath, SectionObjPath);
     return STATUS_SUCCESS;
 }
 
@@ -161,8 +158,6 @@ SmpLoadKnownDllsFromRegistry(
         DirBuf[ResultLen] = '\0';
         RtlCopyMemory(SmpKnownDllDiskDir, DirBuf, ResultLen + 1);
     }
-
-    KdPrintf("[SMSS/KnownDLLs] DllDirectory = %s\n", SmpKnownDllDiskDir);
 
     /* 2. Enumerasi seluruh entry .so di dalam key KnownDLLs
      * Sesuaikan signature VzEnumerateValueKey dengan modul Vk kamu */

@@ -82,15 +82,12 @@ SmpStartSubsystem(
     /* Beri kesempatan CSRSS membuka /VeaApiPort & /SbApiPort sebelum UI jalan */
     VzYieldExecution();
 
-    KdPrintf("[SMSS] Menunggu CSRSS & VEAPI siap...\n");
     VzWaitForSingleObject(gGuiSubsystemReadyEvent, FALSE, NULL);
-
-    KdPrintf("[SMSS] Step 4: Meluncurkan Logon UI %s...\n\r", UiPath);
 
     Status = SmpExecuteImage(UiPath, UiPath, Environment, FALSE, &UiInfo);
     if (!VEA_SUCCESS(Status))
     {
-        KdPrintf("[SMSS] Peringatan: Gagal meluncurkan UI (%s): 0x%08X\n\r", UiPath, Status);
+        KdPrintf("[SMSS] Warn: Failed to launch UI (%s): 0x%x\n\r", UiPath, Status);
         return Status;
     }
 

@@ -200,15 +200,6 @@ SmpInspectEnvironment(
         KdPrintf("[SMSS] Warning: envp NULL!\n");
         return;
     }
-
-    KdPrintf("[SMSS] Environment Block:\n");
-    while (*Cursor != '\0')
-    {
-        ULONG Len = 0;
-        KdPrintf("  -> %s\n", Cursor);
-        while (Cursor[Len] != '\0') Len++;
-        Cursor += (Len + 1);
-    }
 }
 
 VEASTATUS
@@ -325,7 +316,7 @@ SmpBuildSystemEnvironment(
     }
     else
     {
-        KdPrintf("[SMSS/Env] Key Environment belum ada di VeaKey (0x%08X), pakai fallback.\n", Status);
+        KdPrintf("[SMSS/Env] Key environment isn't exist. Using fallback: 0x%x.\n", Status);
         SmpAppendEnvEntry(SmpDefaultEnvironment, (ULONG)EnvMaxSize, "Path", "D1P1:/;/SystemRoot;/SystemRoot/drivers");
     }
 
