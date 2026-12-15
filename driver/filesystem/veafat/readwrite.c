@@ -576,13 +576,22 @@ FatMjWrite(
     PFILE_OBJECT FileObject     = Stack->FileObject ? Stack->FileObject : Oip->OriginalFileObject;
     ULONG Length                = Stack->Parameters.ReadWrite.Length;
     LARGE_INTEGER ByteOffset    = Stack->Parameters.ReadWrite.Offset;
-    PUCHAR UserBuffer           = (PUCHAR)Oip->UserBuffer;
+    PUCHAR UserBuffer           = NULL;
     PVEAFAT_FCB Fcb;
     VEASTATUS Status            = STATUS_SUCCESS;
 
-    if (!UserBuffer)
+    if (Oip->MdlAddress != NULL && Oip->MdlAddress->MappedSystemVa != NULL)
+    {
+        UserBuffer = (PUCHAR)Oip->MdlAddress->MappedSystemVa;
+    }
+    else if ((Oip->Flags & OIP_BUFFERED_IO) &&
+             Oip->AssociatedOip.SystemBuffer != NULL)
     {
         UserBuffer = (PUCHAR)Oip->AssociatedOip.SystemBuffer;
+    }
+    else
+    {
+        UserBuffer = (PUCHAR)Oip->UserBuffer;
     }
 
     if (Vcb->IsCdo || !FileObject || !FileObject->FsContext || (!UserBuffer && Length > 0))

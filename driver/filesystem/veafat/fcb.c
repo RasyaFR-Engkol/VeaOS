@@ -51,7 +51,7 @@ FatDereferenceFcb(
     {
         if (Fcb->FileName.Buffer)
         {
-            UlFreePoolWithTag(Fcb->FileName.Buffer, VEAFAT_POOL_TAG);
+            RtlFreeAnsiString(&Fcb->FileName);
         }
         UlFreePoolWithTag(Fcb, VEAFAT_POOL_TAG);
     }

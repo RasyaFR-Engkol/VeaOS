@@ -730,7 +730,7 @@ FatMjClose(
         {
             if (Ccb->DirectorySearchFilter.Buffer)
             {
-                UlFreePoolWithTag(Ccb->DirectorySearchFilter.Buffer, VEAFAT_POOL_TAG);
+                RtlFreeAnsiString(&Ccb->DirectorySearchFilter);
             }
             UlFreePoolWithTag(Ccb, VEAFAT_POOL_TAG);
             FileObject->FsContext2 = NULL;

@@ -8,6 +8,7 @@
  ----- Effective since 10-2026 til FOREVER ------------------------------- */
 
 #include "veafat.h"
+#include <ndk/ptfunc.h>
 
 /* Revision History ------------------------------------------------------
  * DATE       : 17-10-2026
@@ -54,6 +55,12 @@ FatReadDiskSectors(
 
     if (!Oip) return STATUS_INSUFFICIENT_RESOURCES;
 
+    Oip->RequestorThread = (struct _ETHREAD*)PtGetCurrentThread();
+    if (Oip->RequestorThread)
+    {
+        ObReferenceObject(Oip->RequestorThread);
+    }
+
     // 4. Lempar OIP ke target storage driver
     Status = ObioCallObject(TargetDevice, Oip);
 
@@ -97,6 +104,12 @@ FatWriteDiskSectors(
     );
 
     if (!Oip) return STATUS_INSUFFICIENT_RESOURCES;
+
+    Oip->RequestorThread = (struct _ETHREAD*)PtGetCurrentThread();
+    if (Oip->RequestorThread)
+    {
+        ObReferenceObject(Oip->RequestorThread);
+    }
 
     Status = ObioCallObject(TargetDevice, Oip);
 
@@ -375,8 +388,8 @@ FatMjFsCtl(
 
             Vpb->DeviceObject = Vdo;
             Vpb->Flags |= VPB_MOUNTED;
-            Vdo->Flags &= ~DO_BUFFERED_IO;
-            Vdo->Flags |= DO_DIRECT_IO;
+            Vdo->Flags &= ~DO_DIRECT_IO;
+            Vdo->Flags |= DO_BUFFERED_IO;
             Vdo->Flags &= ~DO_DEVICE_INITIALIZING;
 
             DPRINT("FAT32: Volume successfully mounted! DataLBA: %u, Clusters: %u\n", 
