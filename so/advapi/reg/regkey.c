@@ -102,6 +102,91 @@ AdvpNormalizeSubKey(
     return TRUE;
 }
 
+static BOOLEAN
+AdvpSidToStringA(
+    IN  PVEA_SID  Sid,
+    OUT PCHAR OutBuf,
+    IN  ULONG OutBufSize
+)
+{
+    if (!Sid || !OutBuf || OutBufSize < 32)
+        return FALSE;
+
+    /* Format: S-<Revision>-<Authority>-<MachineID>-<UserID> */
+    /* Untuk Rasya -> "S-83-5-21-1000" (atau jika Revision == 'S', tetap unik & deterministik) */
+    VEASTATUS Status = RtlStringCbPrintfA(
+        OutBuf,
+        OutBufSize,
+        "S-%u-%u-%u-%u",
+        (ULONG)Sid->Revision,
+        (ULONG)Sid->Authority,
+        Sid->MachineID,
+        Sid->UserID
+    );
+
+    return VEA_SUCCESS(Status);
+}
+
+static BOOLEAN
+AdvpGetCurrentUserRegistryPath(
+    OUT PCHAR OutPath,
+    IN  ULONG OutPathSize,
+    OUT PBOOLEAN IsImpersonating OPTIONAL
+)
+{
+    HANDLE hToken = NULL;
+    BOOLEAN Impersonating = FALSE;
+    VEASTATUS Status;
+
+    if (IsImpersonating)
+        *IsImpersonating = FALSE;
+
+    /* 1. Cek Thread Token dulu (jika sedang impersonating client) */
+    Status = VzOpenThreadToken(NtCurrentThread(), TOKEN_QUERY, TRUE, &hToken);
+    if (VEA_SUCCESS(Status) && hToken != NULL)
+    {
+        Impersonating = TRUE;
+    }
+    else
+    {
+        /* 2. Fallback ke Process Primary Token */
+        Status = VzOpenProcessToken(NtCurrentProcess(), TOKEN_QUERY, &hToken);
+        if (!VEA_SUCCESS(Status) || hToken == NULL)
+            return FALSE;
+    }
+
+    UCHAR TokenInfoBuf[128];
+    ULONG ReturnLength = 0;
+    RtlZeroMemory(TokenInfoBuf, sizeof(TokenInfoBuf));
+
+    Status = VzQueryInformationToken(
+        hToken,
+        TokenUser,
+        TokenInfoBuf,
+        sizeof(TokenInfoBuf),
+        &ReturnLength
+    );
+    VeaClose(hToken);
+
+    if (!VEA_SUCCESS(Status))
+        return FALSE;
+
+    PTOKEN_USER TokenUserInfo = (PTOKEN_USER)TokenInfoBuf;
+    CHAR SidString[96];
+    if (!AdvpSidToStringA(TokenUserInfo->User.Sid, SidString, sizeof(SidString)))
+        return FALSE;
+
+    /* SYSTEM (S-1-5-18) selalu pakai .DEFAULT */
+    if (RtlRawStringCompare(SidString, "S-1-5-18") == 0)
+        return FALSE;
+
+    RtlStringCbPrintfA(OutPath, OutPathSize, "/REGISTRY/USER/%s", SidString);
+    if (IsImpersonating)
+        *IsImpersonating = Impersonating;
+
+    return TRUE;
+}
+
 static VEASTATUS
 AdvpOpenRootPath(
     IN  PSTR  RootPath,
@@ -136,9 +221,6 @@ AdvpResolveBaseKey(
         return ERROR_SUCCESS;
     }
 
-    PHANDLE CachedSlot = NULL;
-    PSTR    TargetPath = NULL;
-
     switch ((ULONG_PTR)hKey)
     {
         case (ULONG_PTR)HKEY_LOCAL_MACHINE:
@@ -150,28 +232,57 @@ AdvpResolveBaseKey(
             return ERROR_SUCCESS;
 
         case (ULONG_PTR)HKEY_CURRENT_USER:
-            CachedSlot = &gHkcuRootHandle;
-            TargetPath = "/REGISTRY/USER/.DEFAULT";
-            break;
+        {
+            CHAR UserKeyPath[128];
+            BOOLEAN Impersonating = FALSE;
+
+            /* Jika sudah di-cache dan tidak sedang impersonating, pakai cache */
+            if (gHkcuRootHandle != NULL && !Impersonating)
+            {
+                *RealHandle = gHkcuRootHandle;
+                return ERROR_SUCCESS;
+            }
+
+            if (AdvpGetCurrentUserRegistryPath(UserKeyPath, sizeof(UserKeyPath), &Impersonating))
+            {
+                HANDLE hUserKey = NULL;
+                VEASTATUS Status = AdvpOpenRootPath(UserKeyPath, &hUserKey);
+                if (VEA_SUCCESS(Status))
+                {
+                    if (!Impersonating)
+                    {
+                        gHkcuRootHandle = hUserKey;
+                    }
+                    *RealHandle = hUserKey;
+                    return ERROR_SUCCESS;
+                }
+            }
+
+            /* Fallback ke .DEFAULT jika hive user belum di-mount atau proses SYSTEM */
+            if (gHkcuRootHandle == NULL)
+            {
+                VEASTATUS Status = AdvpOpenRootPath("/REGISTRY/USER/.DEFAULT", &gHkcuRootHandle);
+                if (!VEA_SUCCESS(Status))
+                    return AdvpStatusToWin32(Status);
+            }
+
+            *RealHandle = gHkcuRootHandle;
+            return ERROR_SUCCESS;
+        }
 
         case (ULONG_PTR)HKEY_CLASSES_ROOT:
-            CachedSlot = &gHkcrRootHandle;
-            TargetPath = "/REGISTRY/MACHINE/SOFTWARE/Classes";
-            break;
+            if (gHkcrRootHandle == NULL)
+            {
+                VEASTATUS Status = AdvpOpenRootPath("/REGISTRY/MACHINE/SOFTWARE/Classes", &gHkcrRootHandle);
+                if (!VEA_SUCCESS(Status))
+                    return AdvpStatusToWin32(Status);
+            }
+            *RealHandle = gHkcrRootHandle;
+            return ERROR_SUCCESS;
 
         default:
             return ERROR_INVALID_HANDLE;
     }
-
-    if (*CachedSlot == NULL)
-    {
-        VEASTATUS Status = AdvpOpenRootPath(TargetPath, CachedSlot);
-        if (!VEA_SUCCESS(Status))
-            return AdvpStatusToWin32(Status);
-    }
-
-    *RealHandle = *CachedSlot;
-    return ERROR_SUCCESS;
 }
 
 /* PUBLIC *****************************************************************/
@@ -559,6 +670,124 @@ RegFlushKey(
         return ERROR_INVALID_HANDLE;
 
     VEASTATUS Status = VeaFlushKey(BaseHandle);
+    return AdvpStatusToWin32(Status);
+}
+
+LSTATUS
+VEAPI
+RegDisablePredefinedCache(VOID)
+{
+    if (gHkcuRootHandle != NULL)
+    {
+        VeaClose(gHkcuRootHandle);
+        gHkcuRootHandle = NULL;
+    }
+    return ERROR_SUCCESS;
+}
+
+LSTATUS
+VEAPI
+RegOpenCurrentUser(
+    IN  REGSAM samDesired,
+    OUT PHKEY  phkResult
+)
+{
+    if (!phkResult)
+        return ERROR_INVALID_PARAMETER;
+
+    *phkResult = NULL;
+
+    CHAR UserKeyPath[128];
+    if (!AdvpGetCurrentUserRegistryPath(UserKeyPath, sizeof(UserKeyPath), NULL))
+    {
+        RtlStringCbPrintfA(UserKeyPath, sizeof(UserKeyPath), "/REGISTRY/USER/.DEFAULT");
+    }
+
+    ANSI_STRING PathStr;
+    OBJECT_ATTRIBUTES ObjAttr;
+    RtlInitAnsiString(&PathStr, UserKeyPath);
+    InitializeObjectAttributes(&ObjAttr, &PathStr, 0, NULL, NULL);
+
+    HANDLE hUserKey = NULL;
+    VEASTATUS Status = VeaOpenVeaKey(&hUserKey, samDesired, &ObjAttr);
+    if (!VEA_SUCCESS(Status))
+        return AdvpStatusToWin32(Status);
+
+    *phkResult = (HKEY)hUserKey;
+    return ERROR_SUCCESS;
+}
+
+LSTATUS
+VEAPI
+RegLoadKeyA(
+    IN HKEY  hKey,
+    IN PCSTR lpSubKey,
+    IN PCSTR lpFile
+)
+{
+    if (!lpSubKey || lpSubKey[0] == '\0' || !lpFile || lpFile[0] == '\0')
+        return ERROR_INVALID_PARAMETER;
+
+    PSTR BasePrefix = NULL;
+    if (hKey == HKEY_USERS)
+        BasePrefix = "/REGISTRY/USER";
+    else if (hKey == HKEY_LOCAL_MACHINE)
+        BasePrefix = "/REGISTRY/MACHINE";
+    else
+        return ERROR_INVALID_HANDLE;
+
+    CHAR NormSubKey[128];
+    USHORT NormLen = 0;
+    if (!AdvpNormalizeSubKey((PSTR)lpSubKey, NormSubKey, sizeof(NormSubKey), &NormLen) || NormLen == 0)
+        return ERROR_INVALID_PARAMETER;
+
+    CHAR FullTargetPath[256];
+    RtlStringCbPrintfA(FullTargetPath, sizeof(FullTargetPath), "%s/%s", BasePrefix, NormSubKey);
+
+    ANSI_STRING TargetStr, FileStr;
+    OBJECT_ATTRIBUTES TargetAttr, FileAttr;
+    RtlInitAnsiString(&TargetStr, FullTargetPath);
+    RtlInitAnsiString(&FileStr, (PCHAR)lpFile);
+
+    InitializeObjectAttributes(&TargetAttr, &TargetStr, 0, NULL, NULL);
+    InitializeObjectAttributes(&FileAttr, &FileStr, 0, NULL, NULL);
+
+    VEASTATUS Status = VzLoadKey(&TargetAttr, &FileAttr);
+    return AdvpStatusToWin32(Status);
+}
+
+LSTATUS
+VEAPI
+RegUnLoadKeyA(
+    IN HKEY  hKey,
+    IN PCSTR lpSubKey
+)
+{
+    if (!lpSubKey || lpSubKey[0] == '\0')
+        return ERROR_INVALID_PARAMETER;
+
+    PSTR BasePrefix = NULL;
+    if (hKey == HKEY_USERS)
+        BasePrefix = "/REGISTRY/USER";
+    else if (hKey == HKEY_LOCAL_MACHINE)
+        BasePrefix = "/REGISTRY/MACHINE";
+    else
+        return ERROR_INVALID_HANDLE;
+
+    CHAR NormSubKey[128];
+    USHORT NormLen = 0;
+    if (!AdvpNormalizeSubKey((PSTR)lpSubKey, NormSubKey, sizeof(NormSubKey), &NormLen) || NormLen == 0)
+        return ERROR_INVALID_PARAMETER;
+
+    CHAR FullTargetPath[256];
+    RtlStringCbPrintfA(FullTargetPath, sizeof(FullTargetPath), "%s/%s", BasePrefix, NormSubKey);
+
+    ANSI_STRING TargetStr;
+    OBJECT_ATTRIBUTES TargetAttr;
+    RtlInitAnsiString(&TargetStr, FullTargetPath);
+    InitializeObjectAttributes(&TargetAttr, &TargetStr, 0, NULL, NULL);
+
+    VEASTATUS Status = VzUnloadKey(&TargetAttr);
     return AdvpStatusToWin32(Status);
 }
 

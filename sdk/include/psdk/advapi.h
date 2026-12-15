@@ -104,4 +104,30 @@ RevertToSelf(
     VOID
 );
 
+LSTATUS
+VEAPI
+RegLoadKeyA(
+    IN HKEY  hKey,        /* Biasanya HKEY_USERS atau HKEY_LOCAL_MACHINE */
+    IN PCSTR lpSubKey,    /* Nama mount point, misal "S-1-5-21-...-1000" */
+    IN PCSTR lpFile       /* Path file hive, misal "D1P1:/Users/Rasya/VEAUSER.DAT" */
+);
+
+LSTATUS
+VEAPI
+RegUnLoadKeyA(
+    IN HKEY  hKey,
+    IN PCSTR lpSubKey
+);
+
+LSTATUS
+VEAPI
+RegOpenCurrentUser(
+    IN  REGSAM samDesired,
+    OUT PHKEY  phkResult
+);
+
+LSTATUS
+VEAPI
+RegDisablePredefinedCache(VOID);
+
 /* EOF */
