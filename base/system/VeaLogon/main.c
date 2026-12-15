@@ -25,6 +25,9 @@
 #define SERVICES_PATH           "D1P1:/VeaOS/services.elf"
 #define SERVICES_READY_EVENT    "/BaseNamedObjects/ServicesReady"
 #define VEALOGON_NOTIFY_CLASS   "VeaLogonNotifyClass"
+#define VEA_USERS_ROOT_DIR      "D1P1:/Users"
+#define VEA_DEFAULT_HIVE_PATH   "D1P1:/Users/Default/VEAUSER.DAT"
+#define VEA_PROFILE_LIST_KEY    "/REGISTRY/MACHINE/SOFTWARE/VeaTeam/VeaOS/CurrentVersion/ProfileList"
 
 static HDESK   ghDeskDefault       = NULL;
 static HDESK   ghDeskWinlogon      = NULL;
@@ -36,6 +39,9 @@ static HANDLE  ghUserToken         = NULL;
 static BOOLEAN gbIntentionalLogoff = FALSE;
 static BOOLEAN gbSessionLocked     = FALSE;
 static CHAR    gszActiveUser[64]   = { 0 };
+static CHAR    gszActiveUserSid[96]     = { 0 };
+static CHAR    gszActiveProfileDir[260] = { 0 };
+static BOOLEAN gbUserProfileLoaded      = FALSE;
 static BOOLEAN gbStartupSoundPlayed = FALSE;
 
 /* Forward declarations dari kode lamamu */
@@ -43,6 +49,215 @@ static BOOLEAN LogonLaunchUserShell(IN PCHAR ImagePath, IN HANDLE UserToken);
 static VOID    LogonPerformShutdown(VOID);
 
 #define DEFAULT_SYSTEM_DIR  "D1P1:/VeaOS/"
+
+/* PRIVATE ****************************************************************/
+
+static
+VOID
+LogonEnableRestorePrivilege(VOID)
+{
+    HANDLE hToken = NULL;
+    TOKEN_PRIVILEGES Tp;
+
+    if (!VEA_SUCCESS(VzOpenProcessToken(NtCurrentProcess(), TOKEN_ADJUST_PRIVILEGES | TOKEN_QUERY, &hToken)))
+    {
+        KdPrintf("[VeaLogon] WARNING: Failed to open own process token\n");
+        return;
+    }
+
+    RtlZeroMemory(&Tp, sizeof(Tp));
+    Tp.PrivilegeCount = 1;
+    Tp.Privileges[0].Luid.LowPart  = SF_RESTORE_PRIVILEGE;
+    Tp.Privileges[0].Luid.HighPart = 0;
+    Tp.Privileges[0].Attributes    = SE_PRIVILEGE_ENABLED;
+
+    VEASTATUS Status = VzAdjustPrivilegesToken(hToken, FALSE, &Tp, sizeof(Tp), NULL, NULL);
+    VeaClose(hToken);
+
+    if (!VEA_SUCCESS(Status))
+    {
+        KdPrintf("[VeaLogon] WARNING: Failed to enable SeRestorePrivilege (0x%08X)\n", Status);
+    }
+}
+
+static
+BOOLEAN
+LogonSidToString(
+    IN  PVEA_SID Sid,
+    OUT PCHAR    OutBuf,
+    IN  ULONG    OutBufSize
+)
+{
+    if (!Sid || !OutBuf || OutBufSize < 32)
+        return FALSE;
+
+    /* Format: S-<Revision>-<Authority>-<MachineID>-<UserID> */
+    /* Untuk Rasya -> "S-83-5-21-1000" (atau jika Revision == 'S', tetap unik & deterministik) */
+    VEASTATUS Status = RtlStringCbPrintfA(
+        OutBuf,
+        OutBufSize,
+        "S-%u-%u-%u-%u",
+        (ULONG)Sid->Revision,
+        (ULONG)Sid->Authority,
+        Sid->MachineID,
+        Sid->UserID
+    );
+
+    return VEA_SUCCESS(Status);
+}
+
+static
+BOOLEAN
+LogonLoadUserProfile(
+    IN  HANDLE hUserToken,
+    IN  PCSTR  UserName,
+    OUT PCHAR  OutProfileDir,
+    IN  ULONG  OutProfileDirSize,
+    OUT PCHAR  OutSidString,
+    IN  ULONG  OutSidStringSize
+)
+{
+    UCHAR TokenInfoBuf[128];
+    ULONG ReturnLength = 0;
+    VEASTATUS Status;
+
+    RtlZeroMemory(TokenInfoBuf, sizeof(TokenInfoBuf));
+    Status = VzQueryInformationToken(hUserToken, TokenUser,
+                                     TokenInfoBuf, sizeof(TokenInfoBuf), &ReturnLength);
+    if (!VEA_SUCCESS(Status))
+    {
+        KdPrintf("[VeaLogon] VzQueryInformationToken(TokenUser) failed: 0x%08X\n", Status);
+        return FALSE;
+    }
+
+    PULONG Raw = (PULONG)TokenInfoBuf;
+    KdPrintf("[VeaLogon] TokenUser Raw: [0]=0x%08X [1]=0x%08X [2]=0x%08X [3]=0x%08X (RetLen=%u)\n",
+             Raw[0], Raw[1], Raw[2], Raw[3], ReturnLength);
+
+    PTOKEN_USER TokenUserInfo = (PTOKEN_USER)TokenInfoBuf;
+    if (TokenUserInfo->User.Sid != NULL)
+    {
+        PUCHAR sb = (PUCHAR)TokenUserInfo->User.Sid;
+        KdPrintf("[VeaLogon] SID Bytes: %02X %02X %02X %02X %02X %02X %02X %02X | %08X\n",
+                 sb[0], sb[1], sb[2], sb[3], sb[4], sb[5], sb[6], sb[7], *(PULONG)(sb + 8));
+    }
+
+    if (!LogonSidToString(TokenUserInfo->User.Sid, OutSidString, OutSidStringSize))
+    {
+        KdPrintf("[VeaLogon] LogonSidToString failed!\n");
+        return FALSE;
+    }
+
+    /* Cek / buat key ProfileList/<SID> di SOFTWARE.VKEY */
+    CHAR ProfileKeyPath[256];
+    RtlStringCbPrintfA(ProfileKeyPath, sizeof(ProfileKeyPath), "%s/%s",
+                       VEA_PROFILE_LIST_KEY, OutSidString);
+
+    ANSI_STRING KeyPathStr, ValNameStr;
+    OBJECT_ATTRIBUTES ObjAttr;
+    HANDLE hProfileKey = NULL;
+    ULONG Disposition = 0;
+
+    RtlInitAnsiString(&KeyPathStr, ProfileKeyPath);
+    InitializeObjectAttributes(&ObjAttr, &KeyPathStr, 0, NULL, NULL);
+
+    Status = VzCreateKey(&hProfileKey, KEY_ALL_ACCESS, &ObjAttr, 0, NULL,
+                         REG_OPTION_NON_VOLATILE, &Disposition);
+    if (!VEA_SUCCESS(Status))
+    {
+        KdPrintf("[VeaLogon] Failed to open/create ProfileList key (0x%08X)\n", Status);
+        return FALSE;
+    }
+
+    RtlInitAnsiString(&ValNameStr, "ProfileImagePath");
+    ULONG ValType = 0, ValLen = 0;
+    RtlZeroMemory(OutProfileDir, OutProfileDirSize);
+
+    Status = VzQueryValueKey(hProfileKey, &ValNameStr, &ValType,
+                             OutProfileDir, OutProfileDirSize - 1, &ValLen);
+
+    if (!VEA_SUCCESS(Status) || OutProfileDir[0] == '\0')
+    {
+        /* Pertama kali user ini login: buat folder & clone dari Default */
+        RtlStringCbPrintfA(OutProfileDir, OutProfileDirSize, "%s/%s",
+                           VEA_USERS_ROOT_DIR, UserName);
+
+        CreateDirectoryA(VEA_USERS_ROOT_DIR, NULL);
+        CreateDirectoryA(OutProfileDir, NULL);
+
+        CHAR SubDir[260];
+        static const PCSTR SubFolders[] = { "Desktop", "Documents", "Downloads", "AppData", "AppData/Temp" };
+        for (ULONG i = 0; i < 5; i++)
+        {
+            RtlStringCbPrintfA(SubDir, sizeof(SubDir), "%s/%s", OutProfileDir, SubFolders[i]);
+            CreateDirectoryA(SubDir, NULL);
+        }
+
+        CHAR TargetHive[260];
+        RtlStringCbPrintfA(TargetHive, sizeof(TargetHive), "%s/VEAUSER.DAT", OutProfileDir);
+
+        if (!CopyFileA(VEA_DEFAULT_HIVE_PATH, TargetHive, FALSE))
+        {
+            KdPrintf("[VeaLogon] CopyFileA failed: %s -> %s\n",
+                     VEA_DEFAULT_HIVE_PATH, TargetHive);
+            VeaClose(hProfileKey);
+            return FALSE;
+        }
+
+        VzSetValueKey(hProfileKey, &ValNameStr, 0, FILE_KEY_STRING,
+                      OutProfileDir, (ULONG)RtlRawStringLength(OutProfileDir) + 1);
+    }
+
+    VeaClose(hProfileKey);
+
+    /* Mount VEAUSER.DAT ke /REGISTRY/USER/<SID> */
+    CHAR MountTarget[160];
+    CHAR HiveSource[260];
+    ANSI_STRING MountStr, SourceStr;
+    OBJECT_ATTRIBUTES MountAttr, SourceAttr;
+
+    RtlStringCbPrintfA(MountTarget, sizeof(MountTarget), "/REGISTRY/USER/%s", OutSidString);
+    RtlStringCbPrintfA(HiveSource, sizeof(HiveSource), "%s/VEAUSER.DAT", OutProfileDir);
+
+    RtlInitAnsiString(&MountStr, MountTarget);
+    RtlInitAnsiString(&SourceStr, HiveSource);
+    InitializeObjectAttributes(&MountAttr, &MountStr, 0, NULL, NULL);
+    InitializeObjectAttributes(&SourceAttr, &SourceStr, 0, NULL, NULL);
+
+    Status = VzLoadKey(&MountAttr, &SourceAttr);
+    if (!VEA_SUCCESS(Status))
+    {
+        KdPrintf("[VeaLogon] VzLoadKey('%s' -> '%s') failed: 0x%08X\n",
+                 HiveSource, MountTarget, Status);
+        return FALSE;
+    }
+
+    KdPrintf("[VeaLogon] Profile mounted: %s -> %s\n", HiveSource, MountTarget);
+    return TRUE;
+}
+
+static
+VOID
+LogonUnloadUserProfile(VOID)
+{
+    if (gbUserProfileLoaded && gszActiveUserSid[0] != '\0')
+    {
+        CHAR MountTarget[160];
+        ANSI_STRING MountStr;
+        OBJECT_ATTRIBUTES MountAttr;
+
+        RtlStringCbPrintfA(MountTarget, sizeof(MountTarget), "/REGISTRY/USER/%s", gszActiveUserSid);
+        RtlInitAnsiString(&MountStr, MountTarget);
+        InitializeObjectAttributes(&MountAttr, &MountStr, 0, NULL, NULL);
+
+        VEASTATUS Status = VzUnloadKey(&MountAttr);
+        KdPrintf("[VeaLogon] Profile unloaded (%s) -> 0x%08X\n", MountTarget, Status);
+    }
+
+    gbUserProfileLoaded = FALSE;
+    RtlZeroMemory(gszActiveUserSid, sizeof(gszActiveUserSid));
+    RtlZeroMemory(gszActiveProfileDir, sizeof(gszActiveProfileDir));
+}
 
 static
 VOID
@@ -66,7 +281,24 @@ LogonResolveShellPath(
         RtlCopyRawStringN(RawShell, DEFAULT_SHELL_PATH, sizeof(RawShell) - 1);
     }
 
-    RtlCopyRawStringN(ShellPath, RawShell, BufferSize - 1); 
+    BOOLEAN HasPath = FALSE;
+    for (ULONG i = 0; RawShell[i] != '\0'; i++)
+    {
+        if (RawShell[i] == ':' || RawShell[i] == '/' || RawShell[i] == '\\')
+        {
+            HasPath = TRUE;
+            break;
+        }
+    }
+
+    if (!HasPath && RawShell[0] != '\0')
+    {
+        RtlStringCbPrintfA(ShellPath, BufferSize, "%s%s", DEFAULT_SYSTEM_DIR, RawShell);
+    }
+    else
+    {
+        RtlCopyRawStringN(ShellPath, RawShell, BufferSize - 1);
+    }
 }
 
 static
@@ -292,6 +524,15 @@ LogonHandleSubmittedCredentials(
     gbSessionLocked     = FALSE;
     RtlCopyRawStringN(gszActiveUser, UserName, sizeof(gszActiveUser) - 1);
 
+    gbUserProfileLoaded = LogonLoadUserProfile(
+        ghUserToken,
+        gszActiveUser,
+        gszActiveProfileDir,
+        sizeof(gszActiveProfileDir),
+        gszActiveUserSid,
+        sizeof(gszActiveUserSid)
+    );
+
     if (ghDeskDefault != NULL)
     {
         SwitchDesktop(ghDeskDefault);
@@ -303,6 +544,7 @@ LogonHandleSubmittedCredentials(
     if (!LogonLaunchUserShell(ShellPath, ghUserToken))
     {
         DPRINT("[VeaLogon] LogonLaunchUserShell FAILED!\n");
+        LogonUnloadUserProfile();
         VeaClose(ghUserToken);
         ghUserToken = NULL;
         RtlZeroMemory(gszActiveUser, sizeof(gszActiveUser));
@@ -359,13 +601,37 @@ LogonSpawnOnDefaultDesktop(
 {
     STARTUPINFOA si;
     PROCESS_INFORMATION pi;
+    CHAR EnvBlock[1024];
+    PCHAR EnvPtr = NULL;
+    PCSTR CurrentDir = NULL;
     BOOL Created;
-
-    UNREFERENCED_PARAMETER(UserToken);
 
     if (OutProcessHandle != NULL)
     {
         *OutProcessHandle = NULL;
+    }
+
+    if (gszActiveProfileDir[0] != '\0' && gszActiveUser[0] != '\0')
+    {
+        RtlZeroMemory(EnvBlock, sizeof(EnvBlock));
+        ULONG Pos = 0;
+
+        Pos += (ULONG)RtlStringCbPrintfA(EnvBlock + Pos, sizeof(EnvBlock) - Pos,
+                                         "SYSTEMROOT=D1P1:/VeaOS") + 1;
+        Pos += (ULONG)RtlStringCbPrintfA(EnvBlock + Pos, sizeof(EnvBlock) - Pos,
+                                         "PATH=D1P1:/VeaOS;D1P1:/VeaOS/SystemReserved") + 1;
+        Pos += (ULONG)RtlStringCbPrintfA(EnvBlock + Pos, sizeof(EnvBlock) - Pos,
+                                         "USERNAME=%s", gszActiveUser) + 1;
+        Pos += (ULONG)RtlStringCbPrintfA(EnvBlock + Pos, sizeof(EnvBlock) - Pos,
+                                         "USERPROFILE=%s", gszActiveProfileDir) + 1;
+        Pos += (ULONG)RtlStringCbPrintfA(EnvBlock + Pos, sizeof(EnvBlock) - Pos,
+                                         "TEMP=%s/AppData/Temp", gszActiveProfileDir) + 1;
+        Pos += (ULONG)RtlStringCbPrintfA(EnvBlock + Pos, sizeof(EnvBlock) - Pos,
+                                         "TMP=%s/AppData/Temp", gszActiveProfileDir) + 1;
+        EnvBlock[Pos] = '\0';
+
+        EnvPtr     = EnvBlock;
+        CurrentDir = gszActiveProfileDir;
     }
 
     RtlZeroMemory(&si, sizeof(si));
@@ -382,13 +648,16 @@ LogonSpawnOnDefaultDesktop(
         NULL,
         FALSE,
         0,
-        NULL,
-        NULL,
+        EnvPtr,
+        CurrentDir,
         &si,
         &pi
     );
+
     if (!Created)
     {
+        KdPrintf("[VeaLogon] CreateProcessAsUserA('%s') failed! LastError=%u\n",
+                 ImagePath, GetLastError());
         return FALSE;
     }
 
@@ -490,12 +759,6 @@ LogonHandleSasAction(IN WORD CtrlId)
         gbSessionLocked     = FALSE;
         RtlZeroMemory(gszActiveUser, sizeof(gszActiveUser));
 
-        if (ghUserToken != NULL)
-        {
-            VeaClose(ghUserToken);
-            ghUserToken = NULL;
-        }
-
         if (hOldShell != NULL)
         {
             LARGE_INTEGER WaitTimeout;
@@ -504,6 +767,14 @@ LogonHandleSasAction(IN WORD CtrlId)
             DPRINT("[VeaLogon] Terminate shell -> 0x%08X\n", TermSt);
             VeaWaitForSingleObject(hOldShell, FALSE, &WaitTimeout);
             VeaClose(hOldShell);
+        }
+
+        LogonUnloadUserProfile();
+
+        if (ghUserToken != NULL)
+        {
+            VeaClose(ghUserToken);
+            ghUserToken = NULL;
         }
 
         LogonEnsureUiProcessRunning(LgnUiModeLogin);
@@ -663,6 +934,8 @@ VeaLogonNotifyWndProc(
                 }
             }
 
+            LogonUnloadUserProfile();
+
             if (ghUserToken != NULL)
             {
                 VeaClose(ghUserToken);
@@ -785,6 +1058,8 @@ WinMain(
     {
         VeaClose(hKpcThread);
     }
+
+    LogonEnableRestorePrivilege();
 
     /* 4. Cek AutoAdminLogin dari SOFTWARE.vkey (jika 1, langsung login tanpa VeaLogonScr) */
 
