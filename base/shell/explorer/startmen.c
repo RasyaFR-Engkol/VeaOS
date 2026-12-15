@@ -467,6 +467,10 @@ ExpStartMenuWndProc(
                 ExpStartMenuHide();
                 return 0;
             }
+            else if (wParam == VK_LWIN || wParam == VK_RWIN)
+            {
+                ExpStartMenuToggle(hWnd);
+            }
             break;
 
         case WM_MOUSEMOVE:

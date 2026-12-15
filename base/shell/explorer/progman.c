@@ -8,6 +8,7 @@
  ----- Effective since 12-2026 til FOREVER ------------------------------- */
 
 #include <explorer.h>
+#include <psdk/advapi.h>
 #include <psdk/shellapi.h>
 
 /* Revision History ------------------------------------------------------
@@ -33,6 +34,14 @@
 #define IDM_DESK_REFRESH        2010
 #define IDM_DESK_RUN_TESTAPP    2011
 #define IDM_DESK_PROPERTIES     2012
+
+#define IDC_SC_TARGET_EDIT      3001
+#define IDC_SC_NAME_EDIT        3002
+#define IDC_SC_ARGS_EDIT        3003
+#define IDC_SC_OK_BTN           3004
+#define IDC_SC_CANCEL_BTN       3005
+
+#define NEW_SC_CLASS_NAME       "VeaNewShortcutDlg"
 
 #define MAX_DESKTOP_ITEMS       64
 #define DESKTOP_GRID_W          84
@@ -65,6 +74,8 @@ static BITMAP  gWallpaperInfo;
 static DESKTOP_ITEM gDesktopItems[MAX_DESKTOP_ITEMS];
 static INT          gDesktopItemCount = 0;
 static INT          gSelectedItem     = -1;
+static HWND ghProgmanWnd   = NULL;
+static HWND ghNewScDlg     = NULL;
 
 /* PRIVATE ****************************************************************/
 
@@ -74,121 +85,6 @@ ExpProgmanGetIconSize(VOID)
     if (gViewMode == IDM_DESK_VIEW_LARGE) return 48;
     if (gViewMode == IDM_DESK_VIEW_SMALL) return 24;
     return 32; /* IDM_DESK_VIEW_MEDIUM */
-}
-
-static BOOL
-ExpProgmanHasVsExtension(
-    IN PCSTR FileName
-)
-{
-    ULONG Len = RtlRawStringLength((PCHAR)FileName);
-    if (Len < 3) return FALSE;
-
-    PCSTR Ext = FileName + (Len - 3);
-    return (Ext[0] == '.' &&
-           (Ext[1] == 'v' || Ext[1] == 'V') &&
-           (Ext[2] == 's' || Ext[2] == 'S'));
-}
-
-static BOOL
-ExpProgmanParseShortcut(
-    IN  PCSTR         VsFilePath,
-    OUT PDESKTOP_ITEM OutItem
-)
-{
-    HANDLE hFile = CreateFileA(
-        (PSTR)VsFilePath,
-        VEA_GENERIC_READ,
-        FILE_SHARE_READ,
-        NULL,
-        OPEN_EXISTING,
-        FILE_ATTRIBUTE_NORMAL,
-        NULL
-    );
-    if (hFile == INVALID_HANDLE_VALUE)
-    {
-        return FALSE;
-    }
-
-    VEA_SHORTCUT Sc;
-    DWORD BytesRead = 0;
-    RtlZeroMemory(&Sc, sizeof(Sc));
-
-    if (!ReadFile(hFile, &Sc, sizeof(VEA_SHORTCUT), &BytesRead, NULL) ||
-        BytesRead < sizeof(VEA_SHORTCUT))
-    {
-        CloseHandle(hFile);
-        return FALSE;
-    }
-
-    if (Sc.Magic != VEA_SHORTCUT_MAGIC || Sc.HeaderSize < sizeof(VEA_SHORTCUT))
-    {
-        CloseHandle(hFile);
-        return FALSE;
-    }
-
-    OutItem->IsShortcut  = TRUE;
-    OutItem->Subsystem   = Sc.Subsystem;
-    OutItem->ShowCommand = Sc.ShowCommand;
-
-    RtlCopyRawStringN(OutItem->DisplayName, Sc.DisplayName, sizeof(OutItem->DisplayName) - 1);
-    RtlCopyRawStringN(OutItem->TargetPath,  Sc.TargetPath,  sizeof(OutItem->TargetPath) - 1);
-    RtlCopyRawStringN(OutItem->WorkingDir,  Sc.WorkingDir,  sizeof(OutItem->WorkingDir) - 1);
-    RtlCopyRawStringN(OutItem->Arguments,   Sc.Arguments,   sizeof(OutItem->Arguments) - 1);
-
-    /* Cek blok ekstensi opsional (misal custom icon) */
-    CHAR CustomIconPath[MAX_PATH];
-    INT  CustomIconIndex = 0;
-    RtlZeroMemory(CustomIconPath, sizeof(CustomIconPath));
-
-    if (Sc.ExtensionOffset >= sizeof(VEA_SHORTCUT) && Sc.ExtensionCount > 0)
-    {
-        SetFilePointer(hFile, (LONG)Sc.ExtensionOffset, NULL, FILE_BEGIN);
-        for (ULONG i = 0; i < Sc.ExtensionCount; i++)
-        {
-            VS_EXTENSION ExtHdr;
-            if (!ReadFile(hFile, &ExtHdr, sizeof(ExtHdr), &BytesRead, NULL) ||
-                BytesRead < sizeof(ExtHdr) || ExtHdr.Size < sizeof(ExtHdr))
-            {
-                break;
-            }
-
-            if (ExtHdr.Tag == VS_EXT_TAG_ICON && ExtHdr.Size >= sizeof(VS_EXT_ICON_DATA))
-            {
-                VS_EXT_ICON_DATA IconExt;
-                ULONG PayloadSize = sizeof(VS_EXT_ICON_DATA) - sizeof(VS_EXTENSION);
-                if (ReadFile(hFile, &IconExt.IconIndex, PayloadSize, &BytesRead, NULL))
-                {
-                    CustomIconIndex = IconExt.IconIndex;
-                    RtlCopyRawStringN(CustomIconPath, IconExt.IconPath, MAX_PATH - 1);
-                }
-            }
-            else
-            {
-                /* Lompati ekstensi lain yang belum dipakai */
-                LONG Skip = (LONG)(ExtHdr.Size - sizeof(VS_EXTENSION));
-                if (Skip > 0) SetFilePointer(hFile, Skip, NULL, FILE_CURRENT);
-            }
-        }
-    }
-
-    CloseHandle(hFile);
-
-    /* Load Ikon: prioritas CustomIconPath -> ExtractIcon dari TargetPath -> Default */
-    if (CustomIconPath[0] != '\0')
-    {
-        OutItem->hIcon = (HICON)LoadImageA(NULL, CustomIconPath, IMAGE_ICON, 0, 0, LR_LOADFROMFILE);
-    }
-    if (OutItem->hIcon == NULL && OutItem->TargetPath[0] != '\0')
-    {
-        OutItem->hIcon = ExtractIconA(GetModuleHandleA(NULL), OutItem->TargetPath, (UINT)CustomIconIndex);
-    }
-    if (OutItem->hIcon == NULL)
-    {
-        OutItem->hIcon = LoadIconA(NULL, IDI_APPLICATION);
-    }
-
-    return TRUE;
 }
 
 static VOID
@@ -287,9 +183,20 @@ ExpProgmanScanFolder(
                            FolderPath, FindData.cFileName);
         Item->FileSize = FindData.nFileSizeLow;
 
-        if (ExpProgmanHasVsExtension(FindData.cFileName) &&
-            ExpProgmanParseShortcut(Item->FilePath, Item))
+        VEA_SHORTCUT_INFO ScInfo;
+        if (ShIsShortcutFileA(FindData.cFileName) &&
+            ShLoadShortcutA(Item->FilePath, &ScInfo))
         {
+            Item->IsShortcut  = TRUE;
+            Item->Subsystem   = ScInfo.Subsystem;
+            Item->ShowCommand = ScInfo.ShowCommand;
+            Item->hIcon       = ScInfo.hIcon; /* Ownership HICON pindah ke Desktop Item */
+
+            RtlCopyRawStringN(Item->DisplayName, ScInfo.DisplayName, sizeof(Item->DisplayName) - 1);
+            RtlCopyRawStringN(Item->TargetPath,  ScInfo.TargetPath,  sizeof(Item->TargetPath) - 1);
+            RtlCopyRawStringN(Item->WorkingDir,  ScInfo.WorkingDir,  sizeof(Item->WorkingDir) - 1);
+            RtlCopyRawStringN(Item->Arguments,   ScInfo.Arguments,   sizeof(Item->Arguments) - 1);
+
             gDesktopItemCount++;
         }
         else
@@ -417,64 +324,24 @@ ExpProgmanExecuteItem(
     IN PDESKTOP_ITEM Item
 )
 {
-    if (!Item || Item->TargetPath[0] == '\0')
+    if (!Item || Item->FilePath[0] == '\0')
     {
         return;
     }
 
-    CHAR CmdLine[512];
-    CHAR DefaultWorkDir[MAX_PATH];
-    PSTR WorkDirPtr = NULL;
+    HINSTANCE hRes = ShellExecuteA(
+        NULL,
+        "open",
+        Item->FilePath,
+        NULL,
+        NULL,
+        Item->ShowCommand ? (INT)Item->ShowCommand : SW_SHOWNORMAL
+    );
 
-    if (Item->Arguments[0] != '\0')
+    if ((ULONG_PTR)hRes <= 32)
     {
-        RtlStringCbPrintfA(CmdLine, sizeof(CmdLine), "\"%s\" %s",
-                           Item->TargetPath, Item->Arguments);
-    }
-    else
-    {
-        RtlStringCbPrintfA(CmdLine, sizeof(CmdLine), "\"%s\"", Item->TargetPath);
-    }
-
-    if (Item->WorkingDir[0] != '\0')
-    {
-        WorkDirPtr = Item->WorkingDir;
-    }
-    else if (SHGetFolderPathA(NULL,
-                              CSIDL_PROFILE,
-                              NULL,
-                              SHGFP_TYPE_CURRENT,
-                              DefaultWorkDir) == S_OK && DefaultWorkDir[0] != '\0')
-    {
-        WorkDirPtr = DefaultWorkDir;
-    }
-
-    STARTUPINFOA si;
-    PROCESS_INFORMATION pi;
-    RtlZeroMemory(&si, sizeof(si));
-    si.cb          = sizeof(si);
-    si.dwFlags     = STARTF_USESHOWWINDOW;
-    si.wShowWindow = (WORD)(Item->ShowCommand ? Item->ShowCommand : SW_SHOWNORMAL);
-    RtlZeroMemory(&pi, sizeof(pi));
-
-    if (CreateProcessA(
-            NULL,
-            CmdLine,
-            NULL,
-            NULL,
-            FALSE,
-            0,
-            NULL,
-            WorkDirPtr,
-            &si,
-            &pi))
-    {
-        CloseHandle(pi.hThread);
-        CloseHandle(pi.hProcess);
-    }
-    else
-    {
-        DPRINT("Progman: Failed to launch '%s' (err=%u)\n", CmdLine, GetLastError());
+        DPRINT("Progman: ShellExecuteA('%s') failed (code=%lu)\n",
+               Item->FilePath, (ULONG_PTR)hRes);
     }
 }
 
@@ -590,6 +457,194 @@ ExpProgmanReloadWallpaper(
     InvalidateRect(hWnd, NULL, TRUE);
 }
 
+static VOID
+ExpProgmanSanitizeFileName(
+    IN  PCSTR RawName,
+    OUT PSTR  OutName,
+    IN  ULONG OutSize
+)
+{
+    ULONG k = 0;
+    for (ULONG i = 0; RawName[i] != '\0' && k + 1 < OutSize; i++)
+    {
+        CHAR c = RawName[i];
+        if (c == '/' || c == '\\' || c == ':' || c == '*' ||
+            c == '?' || c == '"'  || c == '<' || c == '>' || c == '|')
+        {
+            c = '_';
+        }
+        OutName[k++] = c;
+    }
+    OutName[k] = '\0';
+}
+
+static LRESULT
+CALLBACK
+ExpNewShortcutWndProc(
+    IN HWND   hWnd,
+    IN UINT   Msg,
+    IN WPARAM wParam,
+    IN LPARAM lParam
+)
+{
+    switch (Msg)
+    {
+        case WM_CREATE:
+        {
+            HINSTANCE hInst = GetModuleHandleA(NULL);
+
+            CreateWindowExA(0, "STATIC", "Target Path (e.g. D1P1:/VeaOS/TestVeapiApp.elf):",
+                            WS_CHILD | WS_VISIBLE,
+                            14, 12, 340, 18, hWnd, NULL, hInst, NULL);
+            HWND hEditTarget = CreateWindowExA(WS_EX_CLIENTEDGE, "EDIT", "",
+                            WS_CHILD | WS_VISIBLE | WS_TABSTOP | ES_AUTOHSCROLL,
+                            14, 32, 344, 22, hWnd, (HMENU)IDC_SC_TARGET_EDIT, hInst, NULL);
+
+            CreateWindowExA(0, "STATIC", "Shortcut Name:",
+                            WS_CHILD | WS_VISIBLE,
+                            14, 62, 340, 18, hWnd, NULL, hInst, NULL);
+            CreateWindowExA(WS_EX_CLIENTEDGE, "EDIT", "",
+                            WS_CHILD | WS_VISIBLE | WS_TABSTOP | ES_AUTOHSCROLL,
+                            14, 82, 344, 22, hWnd, (HMENU)IDC_SC_NAME_EDIT, hInst, NULL);
+
+            CreateWindowExA(0, "STATIC", "Arguments (Optional):",
+                            WS_CHILD | WS_VISIBLE,
+                            14, 112, 340, 18, hWnd, NULL, hInst, NULL);
+            CreateWindowExA(WS_EX_CLIENTEDGE, "EDIT", "",
+                            WS_CHILD | WS_VISIBLE | WS_TABSTOP | ES_AUTOHSCROLL,
+                            14, 132, 344, 22, hWnd, (HMENU)IDC_SC_ARGS_EDIT, hInst, NULL);
+
+            CreateWindowExA(0, "BUTTON", "OK",
+                            WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_DEFPUSHBUTTON,
+                            194, 168, 78, 26, hWnd, (HMENU)IDC_SC_OK_BTN, hInst, NULL);
+            CreateWindowExA(0, "BUTTON", "Cancel",
+                            WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_PUSHBUTTON,
+                            280, 168, 78, 26, hWnd, (HMENU)IDC_SC_CANCEL_BTN, hInst, NULL);
+
+            SetFocus(hEditTarget);
+            return 0;
+        }
+
+        case WM_COMMAND:
+        {
+            WORD CmdId = LOWORD(wParam);
+            if (CmdId == IDC_SC_CANCEL_BTN)
+            {
+                DestroyWindow(hWnd);
+                return 0;
+            }
+
+            if (CmdId == IDC_SC_OK_BTN)
+            {
+                VEA_SHORTCUT_INFO ScInfo;
+                RtlZeroMemory(&ScInfo, sizeof(ScInfo));
+
+                GetWindowTextA(GetDlgItem(hWnd, IDC_SC_TARGET_EDIT),
+                               ScInfo.TargetPath, sizeof(ScInfo.TargetPath));
+                GetWindowTextA(GetDlgItem(hWnd, IDC_SC_NAME_EDIT),
+                               ScInfo.DisplayName, sizeof(ScInfo.DisplayName));
+                GetWindowTextA(GetDlgItem(hWnd, IDC_SC_ARGS_EDIT),
+                               ScInfo.Arguments, sizeof(ScInfo.Arguments));
+
+                if (ScInfo.TargetPath[0] == '\0' || ScInfo.DisplayName[0] == '\0')
+                {
+                    MessageBoxA(hWnd, "Target Path for shortcut must be included..",
+                                "New Shortcut", MB_OK | MB_ICONWARNING);
+                    return 0;
+                }
+
+                ScInfo.Subsystem   = VS_SUBSYSTEM_WIN32;
+                ScInfo.ShowCommand = SW_SHOWNORMAL;
+
+                CHAR DesktopDir[MAX_PATH];
+                CHAR SafeName[64];
+                CHAR VsFullPath[MAX_PATH];
+
+                if (SHGetFolderPathA(NULL, CSIDL_DESKTOPDIRECTORY | CSIDL_FLAG_CREATE,
+                                     NULL, SHGFP_TYPE_CURRENT, DesktopDir) != S_OK)
+                {
+                    MessageBoxA(hWnd, "Failed to found desktop folder.",
+                                "New Shortcut", MB_OK | MB_ICONERROR);
+                    return 0;
+                }
+
+                ExpProgmanSanitizeFileName(ScInfo.DisplayName, SafeName, sizeof(SafeName));
+                if (SafeName[0] == '\0')
+                {
+                    RtlCopyRawStringN(SafeName, "Shortcut", sizeof(SafeName) - 1);
+                }
+
+                RtlStringCbPrintfA(VsFullPath, sizeof(VsFullPath), "%s/%s.vs",
+                                   DesktopDir, SafeName);
+
+                if (!ShSaveShortcutA(VsFullPath, &ScInfo))
+                {
+                    MessageBoxA(hWnd, "Failed to save shortcut (.vs).",
+                                "New Shortcut", MB_OK | MB_ICONERROR);
+                    return 0;
+                }
+
+                DestroyWindow(hWnd);
+
+                if (ghProgmanWnd != NULL)
+                {
+                    ExpProgmanRefreshItems(ghProgmanWnd);
+                }
+                return 0;
+            }
+            break;
+        }
+
+        case WM_CLOSE:
+            DestroyWindow(hWnd);
+            return 0;
+
+        case WM_DESTROY:
+            ghNewScDlg = NULL;
+            return 0;
+    }
+
+    return DefWindowProcA(hWnd, Msg, wParam, lParam);
+}
+
+static VOID
+ExpProgmanOpenNewShortcutDialog(
+    IN HWND hOwner
+)
+{
+    if (ghNewScDlg != NULL)
+    {
+        SetForegroundWindow(ghNewScDlg);
+        return;
+    }
+
+    HINSTANCE hInst = GetModuleHandleA(NULL);
+    WNDCLASSEXA wc;
+    RtlZeroMemory(&wc, sizeof(wc));
+    wc.cbSize        = sizeof(wc);
+    wc.lpfnWndProc   = ExpNewShortcutWndProc;
+    wc.hInstance     = hInst;
+    wc.hCursor       = LoadCursorA(NULL, IDC_ARROW);
+    wc.hbrBackground = (HBRUSH)(COLOR_BTNFACE + 1);
+    wc.lpszClassName = NEW_SC_CLASS_NAME;
+
+    RegisterClassExA(&wc);
+
+    INT DlgW = 380;
+    INT DlgH = 235;
+    INT PosX = (GetSystemMetrics(SM_CXSCREEN) - DlgW) / 2;
+    INT PosY = (GetSystemMetrics(SM_CYSCREEN) - DlgH) / 2;
+
+    ghNewScDlg = CreateWindowExA(
+        WS_EX_TOPMOST,
+        NEW_SC_CLASS_NAME,
+        "Create Shortcut",
+        WS_POPUP | WS_CAPTION | WS_SYSMENU | WS_VISIBLE,
+        PosX, PosY, DlgW, DlgH,
+        hOwner, NULL, hInst, NULL
+    );
+}
+
 /* PUBLIC *****************************************************************/
 
 LRESULT
@@ -604,6 +659,7 @@ ExpProgmanWndProc(
     switch (Msg)
     {
         case WM_CREATE:
+            ghProgmanWnd = hWnd;
             ExpProgmanReloadWallpaper(hWnd);
             ExpProgmanRefreshItems(hWnd);
             return 0;
@@ -688,6 +744,10 @@ ExpProgmanWndProc(
                 case IDM_DESK_SORT_TYPE:
                     gSortMode = CmdId;
                     InvalidateRect(hWnd, NULL, TRUE);
+                    break;
+
+                case IDM_DESK_NEW_SHORTCUT:
+                    ExpProgmanOpenNewShortcutDialog(hWnd);
                     break;
 
                 case IDM_DESK_RUN_TESTAPP:

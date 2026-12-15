@@ -866,4 +866,51 @@ Exit:
     return TRUE;
 }
 
+BOOL
+WINAPI
+WriteFile(
+    IN  HANDLE       hFile,
+    IN  CONST VOID  *lpBuffer,
+    IN  ULONG        nNumberOfBytesToWrite,
+    OUT PULONG       lpNumberOfBytesWritten OPTIONAL,
+    IN  LPOVERLAPPED lpOverlapped OPTIONAL
+)
+{
+    UNREFERENCED_PARAMETER(lpOverlapped);
+
+    if (lpNumberOfBytesWritten)
+    {
+        *lpNumberOfBytesWritten = 0;
+    }
+
+    OIP_INFORMATION IoStatus = { 0 };
+
+    VEASTATUS Status = VeaWriteFile(
+        hFile,
+        NULL,
+        NULL,
+        NULL,
+        &IoStatus,
+        (PVOID)lpBuffer,
+        nNumberOfBytesToWrite,
+        NULL,
+        NULL
+    );
+
+    if (!VEA_SUCCESS(Status))
+    {
+        DPRINT("[KERNELAPI/OBJ] WriteFile(hFile=%p, len=%lu) failed: Status=0x%08lX\n",
+               hFile, nNumberOfBytesToWrite, Status);
+        BaseSetLastVeaError(Status);
+        return FALSE;
+    }
+
+    if (lpNumberOfBytesWritten)
+    {
+        *lpNumberOfBytesWritten = (ULONG)IoStatus.Information;
+    }
+
+    return TRUE;
+}
+
 /* EOF */
