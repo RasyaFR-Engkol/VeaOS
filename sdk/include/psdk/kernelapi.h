@@ -124,6 +124,60 @@ CreateFileA(
 
 BOOL
 WINAPI
+CreateDirectoryA(
+    IN PSTR lpPathName,
+    IN PSECURITY_ATTRIBUTES lpSecurityAttributes OPTIONAL
+);
+
+#define CreateDirectory CreateDirectoryA
+
+#define COPY_FILE_FAIL_IF_EXISTS 0x00000001
+#define COPY_FILE_RESTARTABLE    0x00000002
+
+#define PROGRESS_CONTINUE 0
+#define PROGRESS_CANCEL   1
+#define PROGRESS_STOP     2
+#define PROGRESS_QUIET    3
+
+#define CALLBACK_CHUNK_FINISHED 0
+#define CALLBACK_STREAM_SWITCH  1
+
+typedef DWORD (CALLBACK *LPPROGRESS_ROUTINE)(
+    LARGE_INTEGER TotalFileSize,
+    LARGE_INTEGER TotalBytesTransferred,
+    LARGE_INTEGER StreamSize,
+    LARGE_INTEGER StreamBytesTransferred,
+    DWORD dwStreamNumber,
+    DWORD dwCallbackReason,
+    HANDLE hSourceFile,
+    HANDLE hDestinationFile,
+    PVOID lpData
+);
+
+BOOL
+WINAPI
+CopyFileA(
+    IN PSTR lpExistingFileName,
+    IN PSTR lpNewFileName,
+    IN BOOL bFailIfExists
+);
+
+BOOL
+WINAPI
+CopyFileExA(
+    IN PSTR lpExistingFileName,
+    IN PSTR lpNewFileName,
+    IN LPPROGRESS_ROUTINE lpProgressRoutine OPTIONAL,
+    IN PVOID lpData OPTIONAL,
+    IN BOOL *pbCancel OPTIONAL,
+    IN DWORD dwCopyFlags
+);
+
+#define CopyFile   CopyFileA
+#define CopyFileEx CopyFileExA
+
+BOOL
+WINAPI
 DeviceIoControl(
     IN HANDLE       hDevice,
     IN ULONG        dwIoControlCode,
@@ -342,6 +396,32 @@ CreateProcessAsUserA(
     IN     PSTR                  lpCurrentDirectory,
     IN     LPSTARTUPINFOA        lpStartupInfo,
     OUT    LPPROCESS_INFORMATION lpProcessInformation
+);
+
+DWORD
+VEAPI
+GetEnvironmentVariableA(
+    IN  PCSTR lpName,
+    OUT PCHAR lpBuffer,
+    IN  DWORD nSize
+);
+
+DWORD
+VEAPI
+ExpandEnvironmentStringsA(
+    IN  PCSTR lpSrc,
+    OUT PCHAR lpDst,
+    IN  DWORD nSize
+);
+
+PCHAR
+VEAPI
+GetEnvironmentStringsA(VOID);
+
+BOOL
+VEAPI
+FreeEnvironmentStringsA(
+    IN PCHAR penv
 );
 
 /* EOF */

@@ -148,7 +148,6 @@ BaseTryResolveInDir(
     return FALSE;
 }
 
-static
 PCHAR
 BaseGetEnvValue(
     IN PCHAR EnvBlock,
