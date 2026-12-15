@@ -70,6 +70,7 @@ set(baseaddress_securapi  0x75D00000) # Gap: > 14 MB (ruang luas buat C runtime 
 
 # --- Zona 2: Multimedia & Extended Libraries (0x76B00000 - 0x77C00000) ---
 set(baseaddress_veamm     0x76B40000) # Posisi klasik winmm.dll (Gap: > 17 MB ke uitheme)
+set(baseaddress_shellapi  0x77400000) # Padanan shell32.dll (Gap: 5 MB ke ole32, 8.5 MB ke uitheme)
 # (Slot cadangan ke depan: comctl32 ~0x77000000, shell32 ~0x77400000, ole32 ~0x77900000)
 
 # --- Zona 3: Core Win32 GUI & Services (0x77C80000 - 0x78200000) ---
