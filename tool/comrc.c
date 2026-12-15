@@ -92,6 +92,41 @@ typedef struct {
     uint8_t  st_other;
     uint16_t st_shndx;
 } Elf32_Sym;
+
+typedef struct {
+    uint16_t Reserved;
+    uint16_t Type;
+    uint16_t Count;
+} VEA_ICO_FILE_HEADER;
+
+typedef struct {
+    uint8_t  Width;
+    uint8_t  Height;
+    uint8_t  ColorCount;
+    uint8_t  Reserved;
+    uint16_t Planes;
+    uint16_t BitCount;
+    uint32_t BytesInResource;
+    uint32_t ImageOffset;
+} VEA_ICO_FILE_ENTRY;
+
+typedef struct {
+    uint16_t Reserved;
+    uint16_t Type;
+    uint16_t Count;
+} VEA_ICON_GROUP_HEADER;
+
+typedef struct {
+    uint8_t  Width;
+    uint8_t  Height;
+    uint8_t  ColorCount;
+    uint8_t  Reserved;
+    uint16_t Planes;
+    uint16_t BitCount;
+    uint32_t BytesInResource;
+    uint16_t ResourceId;
+} VEA_ICON_GROUP_ENTRY;
+
 #pragma pack(pop)
 
 /* =========================================================================
@@ -105,7 +140,6 @@ typedef struct {
 static MacroDef *gMacros = NULL;
 static size_t    gMacroCount = 0;
 static size_t    gMacroCap = 0;
-
 static const char *gIncDirs[32];
 static size_t      gIncDirCount = 0;
 
@@ -193,12 +227,97 @@ static RcStringEntry *gStrings = NULL;
 static size_t         gStringCount = 0;
 static size_t         gStringCap = 0;
 
+static uint16_t gNextIconId = 1;
+
 static void add_rc_item(RcItem item) {
     if (gItemCount == gItemCap) {
         gItemCap = gItemCap ? gItemCap * 2 : 64;
         gItems = realloc(gItems, gItemCap * sizeof(RcItem));
     }
     gItems[gItemCount++] = item;
+}
+
+static bool add_ico_resource(
+    const RcItem  *base_item,
+    const uint8_t *file_buf,
+    uint32_t       file_size,
+    const char    *asset_path,
+    int            line
+) {
+    if (file_size < sizeof(VEA_ICO_FILE_HEADER)) {
+        fprintf(stderr, "vearc(%d): file .ico '%s' terlalu kecil\n", line, asset_path);
+        return false;
+    }
+
+    const VEA_ICO_FILE_HEADER *hdr = (const VEA_ICO_FILE_HEADER *)file_buf;
+    size_t dir_bytes = sizeof(VEA_ICO_FILE_HEADER) + (size_t)hdr->Count * sizeof(VEA_ICO_FILE_ENTRY);
+    if (hdr->Reserved != 0 || hdr->Type != 1 || hdr->Count == 0 || dir_bytes > file_size) {
+        fprintf(stderr, "vearc(%d): header .ico '%s' tidak valid\n", line, asset_path);
+        return false;
+    }
+
+    const VEA_ICO_FILE_ENTRY *entries = (const VEA_ICO_FILE_ENTRY *)(hdr + 1);
+
+    uint32_t grp_size = (uint32_t)(sizeof(VEA_ICON_GROUP_HEADER) +
+                                   (size_t)hdr->Count * sizeof(VEA_ICON_GROUP_ENTRY));
+    uint8_t *grp_buf = calloc(1, grp_size);
+    if (!grp_buf) return false;
+
+    VEA_ICON_GROUP_HEADER *grp_hdr = (VEA_ICON_GROUP_HEADER *)grp_buf;
+    grp_hdr->Reserved = 0;
+    grp_hdr->Type     = 1;
+    grp_hdr->Count    = hdr->Count;
+
+    VEA_ICON_GROUP_ENTRY *grp_ents = (VEA_ICON_GROUP_ENTRY *)(grp_hdr + 1);
+
+    for (uint16_t i = 0; i < hdr->Count; i++) {
+        uint32_t off = entries[i].ImageOffset;
+        uint32_t sz  = entries[i].BytesInResource;
+        if (off > file_size || sz == 0 || sz > file_size - off) {
+            fprintf(stderr, "vearc(%d): frame[%u] di '%s' keluar batas file\n", line, i, asset_path);
+            free(grp_buf);
+            return false;
+        }
+
+        uint8_t *dib_copy = malloc(sz);
+        if (!dib_copy) {
+            free(grp_buf);
+            return false;
+        }
+        memcpy(dib_copy, file_buf + off, sz);
+
+        uint16_t icon_res_id = gNextIconId++;
+
+        RcItem sub;
+        memset(&sub, 0, sizeof(sub));
+        sub.type_is_str = false;
+        sub.type_id     = VEA_RT_ICON;
+        sub.name_is_str = false;
+        sub.name_id     = icon_res_id;
+        sub.lang_id     = base_item->lang_id;
+        sub.codepage    = base_item->codepage;
+        sub.data        = dib_copy;
+        sub.size        = sz;
+        add_rc_item(sub);
+
+        grp_ents[i].Width           = entries[i].Width;
+        grp_ents[i].Height          = entries[i].Height;
+        grp_ents[i].ColorCount      = entries[i].ColorCount;
+        grp_ents[i].Reserved        = entries[i].Reserved;
+        grp_ents[i].Planes          = entries[i].Planes;
+        grp_ents[i].BitCount        = entries[i].BitCount;
+        grp_ents[i].BytesInResource = sz;
+        grp_ents[i].ResourceId      = icon_res_id;
+    }
+
+    RcItem grp = *base_item;
+    grp.type_is_str = false;
+    grp.type_id     = VEA_RT_GROUP_ICON;
+    grp.data        = grp_buf;
+    grp.size        = grp_size;
+    add_rc_item(grp);
+
+    return true;
 }
 
 static void add_rc_string(uint16_t lang_id, uint16_t str_id, char *text) {
@@ -716,7 +835,17 @@ static bool parse_rc_script(const char *rc_path) {
             free(src);
             return false;
         }
-        add_rc_item(item);
+        
+        if (!item.type_is_str && item.type_id == VEA_RT_ICON) {
+            bool ok_ico = add_ico_resource(&item, item.data, item.size, resolved_asset, L.line);
+            free(item.data);
+            if (!ok_ico) {
+                free(src);
+                return false;
+            }
+        } else {
+            add_rc_item(item);
+        }
     }
 
     free(src);
