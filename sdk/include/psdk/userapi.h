@@ -325,6 +325,17 @@ HICON   WINAPI CreateIcon(
 );
 BOOL    WINAPI DestroyIcon(IN HICON hIcon);
 BOOL    WINAPI DrawIcon(IN HDC hdc, IN INT X, IN INT Y, IN HICON hIcon);
+BOOL    WINAPI DrawIconEx(
+    IN HDC hdc,
+    IN INT X,
+    IN INT Y,
+    IN HICON hIcon,
+    IN INT cxWidth,
+    IN INT cyWidth,
+    IN UINT istepIfAniCur,
+    IN HBRUSH hbrFlickerFreeDraw,
+    IN UINT diFlags
+);
 BOOL    WINAPI GetCursorPos(OUT LPPOINT lpPoint);
 BOOL    WINAPI SetCursorPos(IN INT X, IN INT Y);
 INT     WINAPI ShowCursor(IN BOOL bShow);
@@ -708,6 +719,21 @@ LoadImageA(
     IN INT       cx,
     IN INT       cy,
     IN UINT      fuLoad
+);
+
+HICON
+WINAPI
+LoadIconA(
+    IN HINSTANCE hInstance,
+    IN PSTR      lpIconName
+);
+
+HICON
+WINAPI
+ExtractIconA(
+    IN HINSTANCE hInst,
+    IN PCSTR     lpExeFileName,
+    IN UINT      nIconIndex
 );
 
 SHORT WINAPI GetAsyncKeyState(INT vKey);
