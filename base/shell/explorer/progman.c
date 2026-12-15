@@ -8,8 +8,7 @@
  ----- Effective since 12-2026 til FOREVER ------------------------------- */
 
 #include <explorer.h>
-#include <psdk/ks.h>
-#include <psdk/audfile.h>
+#include <psdk/shellapi.h>
 
 /* Revision History ------------------------------------------------------
  * DATE       : 01-12-2026
@@ -314,17 +313,30 @@ ExpProgmanRefreshItems(
 )
 {
     CHAR UserDesktop[MAX_PATH];
+    CHAR PublicDesktop[MAX_PATH];
+
     RtlZeroMemory(UserDesktop, sizeof(UserDesktop));
+    RtlZeroMemory(PublicDesktop, sizeof(PublicDesktop));
 
     ExpProgmanClearItems();
 
-    if (ExpandEnvironmentStringsA("%USERPROFILE%/Desktop", UserDesktop, sizeof(UserDesktop)) > 1)
+    if (SHGetFolderPathA(NULL,
+                         CSIDL_DESKTOPDIRECTORY | CSIDL_FLAG_CREATE,
+                         NULL,
+                         SHGFP_TYPE_CURRENT,
+                         UserDesktop) == S_OK && UserDesktop[0] != '\0')
     {
         ExpProgmanScanFolder(UserDesktop);
     }
 
-    /* Opsional: gabung juga Public Desktop kalau foldernya ada */
-    ExpProgmanScanFolder("D1P1:/Users/Public/Desktop");
+    if (SHGetFolderPathA(NULL,
+                         CSIDL_COMMON_DESKTOPDIRECTORY | CSIDL_FLAG_CREATE,
+                         NULL,
+                         SHGFP_TYPE_CURRENT,
+                         PublicDesktop) == S_OK && PublicDesktop[0] != '\0')
+    {
+        ExpProgmanScanFolder(PublicDesktop);
+    }
 
     ExpProgmanLayoutItems(hWnd);
     InvalidateRect(hWnd, NULL, TRUE);
@@ -428,7 +440,11 @@ ExpProgmanExecuteItem(
     {
         WorkDirPtr = Item->WorkingDir;
     }
-    else if (GetEnvironmentVariableA("USERPROFILE", DefaultWorkDir, sizeof(DefaultWorkDir)) > 0)
+    else if (SHGetFolderPathA(NULL,
+                              CSIDL_PROFILE,
+                              NULL,
+                              SHGFP_TYPE_CURRENT,
+                              DefaultWorkDir) == S_OK && DefaultWorkDir[0] != '\0')
     {
         WorkDirPtr = DefaultWorkDir;
     }
