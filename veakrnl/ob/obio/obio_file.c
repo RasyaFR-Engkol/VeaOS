@@ -468,6 +468,12 @@ ObioReadWriteScatterGather(
         return STATUS_INSUFFICIENT_RESOURCES;
     }
 
+    Oip->RequestorThread = (PETHREAD)PtGetCurrentThread();
+    if (Oip->RequestorThread)
+    {
+        ObReferenceObject(Oip->RequestorThread);
+    }
+
     Oip->UserInfoBlock = IoStatusBlock;
     Oip->UserEvent = IoEvent;
     Oip->Cancel = FALSE;
@@ -1277,6 +1283,12 @@ VeaWriteFile(
         if (EventObject) ObDereferenceObject(EventObject);
         ObDereferenceObject(FileObject);
         return STATUS_INSUFFICIENT_RESOURCES;
+    }
+
+    Oip->RequestorThread = (PETHREAD)PtGetCurrentThread();
+    if (Oip->RequestorThread)
+    {
+        ObReferenceObject(Oip->RequestorThread);
     }
 
     StackPtr = ObioGetNextOipStackLocation(Oip);
