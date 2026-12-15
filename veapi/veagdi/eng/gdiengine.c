@@ -591,6 +591,135 @@ VeaGdiMapRect(
 
 static
 BOOLEAN
+GdipAlphaStretchSurface(
+    IN HDC                  hdc,
+    IN INT                  DstX,
+    IN INT                  DstY,
+    IN ULONG                DstWidth,
+    IN ULONG                DstHeight,
+    IN CONST PVEAGDI_SURFACE SrcView
+)
+{
+    PGDI_DC_OBJECT Dc = VeaGdiGetDc(hdc);
+    if (!Dc || !SrcView || !SrcView->Scan0 ||
+        DstWidth == 0 || DstHeight == 0 ||
+        DstWidth > GDI_MAX_BITMAP_DIM || DstHeight > GDI_MAX_BITMAP_DIM)
+    {
+        return FALSE;
+    }
+
+    ULONG RetryCount = 0;
+
+RetryStretch:
+    LONG StartSeq = gWindowLayoutSeq;
+    BOOLEAN NeedRetry = FALSE;
+    PGDI_SURFACE_VIEW_BATCH Batch = NULL;
+    ULONG ViewCount = GdipAcquireSurfaceViews(Dc, &Batch);
+    if (ViewCount == 0)
+    {
+        return (Dc->hWnd != NULL);
+    }
+
+    _VEA_TRY
+    {
+        for (ULONG i = 0; i < ViewCount; i++)
+        {
+            if (Dc->hWnd != NULL && !Dc->IsMemoryDc &&
+                gWindowLayoutSeq != StartSeq && RetryCount < 8)
+            {
+                NeedRetry = TRUE;
+                break;
+            }
+
+            LONGLONG ViewX = (LONGLONG)Dc->OriginX + DstX - Batch->OriginsX[i];
+            LONGLONG ViewY = (LONGLONG)Dc->OriginY + DstY - Batch->OriginsY[i];
+            LONGLONG ClipLeft = (ViewX < 0) ? -ViewX : 0;
+            LONGLONG ClipTop = (ViewY < 0) ? -ViewY : 0;
+            LONGLONG ClipRight = DstWidth;
+            LONGLONG ClipBottom = DstHeight;
+
+            if (ClipRight > (LONGLONG)Batch->Views[i].Width - ViewX)
+            {
+                ClipRight = (LONGLONG)Batch->Views[i].Width - ViewX;
+            }
+            if (ClipBottom > (LONGLONG)Batch->Views[i].Height - ViewY)
+            {
+                ClipBottom = (LONGLONG)Batch->Views[i].Height - ViewY;
+            }
+            if (ClipLeft >= ClipRight || ClipTop >= ClipBottom)
+            {
+                continue;
+            }
+
+            for (ULONG Row = (ULONG)ClipTop; Row < (ULONG)ClipBottom; Row++)
+            {
+                ULONG SourceY = (ULONG)(((SIZE_T)Row * SrcView->Height) / DstHeight);
+                PULONG SrcRow = (PULONG)((PUCHAR)SrcView->Scan0 +
+                                         (SIZE_T)SourceY * SrcView->Pitch);
+                LONG DestY = (LONG)(ViewY + Row);
+                PULONG DestRow = (PULONG)((PUCHAR)Batch->Views[i].Scan0 +
+                                          (SIZE_T)DestY * Batch->Views[i].Pitch);
+
+                for (ULONG Col = (ULONG)ClipLeft; Col < (ULONG)ClipRight; Col++)
+                {
+                    ULONG SourceX = (ULONG)(((SIZE_T)Col * SrcView->Width) / DstWidth);
+                    ULONG SourcePixel = SrcRow[SourceX];
+                    ULONG Alpha = SourcePixel >> 24;
+                    if (Alpha == 0)
+                    {
+                        continue;
+                    }
+
+                    LONG DestX = (LONG)(ViewX + Col);
+                    if (Alpha == 255)
+                    {
+                        DestRow[DestX] = SourcePixel | 0xFF000000;
+                        continue;
+                    }
+
+                    ULONG DestPixel = DestRow[DestX];
+                    ULONG InverseAlpha = 255 - Alpha;
+                    ULONG Red = (((SourcePixel >> 16) & 0xFF) * Alpha +
+                                 ((DestPixel >> 16) & 0xFF) * InverseAlpha);
+                    ULONG Green = (((SourcePixel >> 8) & 0xFF) * Alpha +
+                                   ((DestPixel >> 8) & 0xFF) * InverseAlpha);
+                    ULONG Blue = ((SourcePixel & 0xFF) * Alpha +
+                                  (DestPixel & 0xFF) * InverseAlpha);
+                    Red = (Red + 1 + (Red >> 8)) >> 8;
+                    Green = (Green + 1 + (Green >> 8)) >> 8;
+                    Blue = (Blue + 1 + (Blue >> 8)) >> 8;
+                    DestRow[DestX] = 0xFF000000 | (Red << 16) | (Green << 8) | Blue;
+                }
+            }
+
+            GdiAccumulateDirtyRect(
+                Dc,
+                Batch->OriginsX[i] + (LONG)(ViewX + ClipLeft),
+                Batch->OriginsY[i] + (LONG)(ViewY + ClipTop),
+                Batch->OriginsX[i] + (LONG)(ViewX + ClipRight),
+                Batch->OriginsY[i] + (LONG)(ViewY + ClipBottom)
+            );
+        }
+    }
+    _VEA_EXCEPT(VEA_EXCEPTION_EXECUTE_HANDLER)
+    {
+        GdipReleaseSurfaceViews(Batch);
+        return FALSE;
+    }
+    _VEA_END
+
+    GdipReleaseSurfaceViews(Batch);
+    if (NeedRetry)
+    {
+        RetryCount++;
+        goto RetryStretch;
+    }
+
+    return TRUE;
+}
+
+static
+BOOLEAN
 VeaGdiCreateSourceSurface(
     IN CONST PULONG Pixels,
     IN ULONG Width,
@@ -1468,6 +1597,78 @@ VeaUserDrawIcon(
         255,
         VeaGdiBlitAlpha
     );
+}
+
+BOOLEAN
+VEAPI
+VeaUserDrawIconEx(
+    IN HDC     hdc,
+    IN INT     X,
+    IN INT     Y,
+    IN HICON   hIcon,
+    IN INT     cxWidth,
+    IN INT     cyWidth,
+    IN UINT    istepIfAniCur,
+    IN HBRUSH  hbrFlickerFreeDraw,
+    IN UINT    diFlags
+)
+{
+    UNREFERENCED_PARAMETER(istepIfAniCur);
+    UNREFERENCED_PARAMETER(hbrFlickerFreeDraw);
+
+    if ((diFlags & DI_IMAGE) == 0 ||
+        (diFlags & ~(DI_MASK | DI_IMAGE | DI_COMPAT | DI_DEFAULTSIZE | DI_NOMIRROR)) != 0 ||
+        cxWidth < 0 || cyWidth < 0)
+    {
+        return FALSE;
+    }
+
+    PCUR_OBJECT Icon = (PCUR_OBJECT)VpLookupHandle(
+        (HANDLE)hIcon,
+        VEA_TYPE_ICON,
+        TRUE
+    );
+    if (!Icon || Icon->Magic != CUR_OBJECT_MAGIC || !Icon->IsIcon ||
+        Icon->Width == 0 || Icon->Height == 0 ||
+        Icon->OwnerProcess != (PEPROCESS)PtGetCurrentProcess())
+    {
+        return FALSE;
+    }
+
+    ULONG Width = (cxWidth != 0)
+        ? (ULONG)cxWidth
+        : ((diFlags & DI_DEFAULTSIZE) ? 32 : Icon->Width);
+    ULONG Height = (cyWidth != 0)
+        ? (ULONG)cyWidth
+        : ((diFlags & DI_DEFAULTSIZE) ? 32 : Icon->Height);
+
+    VEAGDI_SURFACE Source;
+    RtlZeroMemory(&Source, sizeof(Source));
+    Source.Width = Icon->Width;
+    Source.Height = Icon->Height;
+    Source.Pitch = Icon->Width * sizeof(ULONG);
+    Source.BitsPerPixel = 32;
+    Source.BytesPerPixel = sizeof(ULONG);
+    Source.Scan0 = Icon->Pixels;
+    Source.BufferSize = (SIZE_T)Source.Pitch * Source.Height;
+
+    if (Width == Icon->Width && Height == Icon->Height)
+    {
+        return GdipBlitSurface(
+            hdc,
+            X,
+            Y,
+            Width,
+            Height,
+            &Source,
+            0,
+            0,
+            255,
+            VeaGdiBlitAlpha
+        );
+    }
+
+    return GdipAlphaStretchSurface(hdc, X, Y, Width, Height, &Source);
 }
 
 BOOLEAN

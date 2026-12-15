@@ -705,6 +705,20 @@ VeaUserDrawIcon(
     IN HICON hIcon
 );
 
+BOOLEAN
+VEAPI
+VeaUserDrawIconEx(
+    IN HDC     hdc,
+    IN INT     X,
+    IN INT     Y,
+    IN HICON   hIcon,
+    IN INT     cxWidth,
+    IN INT     cyWidth,
+    IN UINT    istepIfAniCur,
+    IN HBRUSH  hbrFlickerFreeDraw,
+    IN UINT    diFlags
+);
+
 HCURSOR
 VEAPI
 VeaUserGetCursor(VOID);

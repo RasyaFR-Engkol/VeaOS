@@ -127,6 +127,7 @@ ULONG_PTR VeapiSSDT[] = {
     SVC_ENTRY(VeaUserSetClipboardData, 3)           /* Syscall ID: 0x107A */
     SVC_ENTRY(VeaUserGetClipboardData, 4)           /* Syscall ID: 0x107B */
     SVC_ENTRY(VeaUserIsClipboardFormatAvailable, 1) /* Syscall ID: 0x107C */
+    SVC_ENTRY(VeaUserDrawIconEx, 9)                 /* Syscall ID: 0x107D */
 };
 #undef SVC_ENTRY
 
@@ -257,6 +258,7 @@ UCHAR VeapiSSPT[] = {
     SVC_ENTRY(VeaUserSetClipboardData, 3)           
     SVC_ENTRY(VeaUserGetClipboardData, 4)           
     SVC_ENTRY(VeaUserIsClipboardFormatAvailable, 1) 
+    SVC_ENTRY(VeaUserDrawIconEx, 9)
 };
 #undef SVC_ENTRY
 

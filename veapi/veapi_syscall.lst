@@ -123,3 +123,4 @@
 0x107A  UserSetClipboardData            3   VeaUserSetClipboardData
 0x107B  UserGetClipboardData            4   VeaUserGetClipboardData
 0x107C  UserIsClipboardFormatAvailable  1   VeaUserIsClipboardFormatAvailable
+0x107D  UserDrawIconEx                  9   VeaUserDrawIconEx
