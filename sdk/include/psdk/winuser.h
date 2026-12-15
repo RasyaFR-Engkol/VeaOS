@@ -318,6 +318,26 @@ typedef struct tagCREATESTRUCTA
 #ifndef MAKEINTRESOURCEA
 #define MAKEINTRESOURCEA(i) ((PSTR)((ULONG_PTR)((USHORT)(i))))
 #endif
+#ifndef IDI_APPLICATION
+#define IDI_APPLICATION      MAKEINTRESOURCEA(32512)
+#define IDI_HAND             MAKEINTRESOURCEA(32513)
+#define IDI_QUESTION         MAKEINTRESOURCEA(32514)
+#define IDI_EXCLAMATION      MAKEINTRESOURCEA(32515)
+#define IDI_ASTERISK         MAKEINTRESOURCEA(32516)
+#define IDI_WINLOGO          MAKEINTRESOURCEA(32517)
+#define IDI_SHIELD           MAKEINTRESOURCEA(32518)
+#define IDI_ERROR            IDI_HAND
+#define IDI_STOP             IDI_HAND
+#define IDI_WARNING          IDI_EXCLAMATION
+#define IDI_INFORMATION      IDI_ASTERISK
+#endif
+
+#define DI_MASK              0x0001
+#define DI_IMAGE             0x0002
+#define DI_NORMAL            (DI_MASK | DI_IMAGE)
+#define DI_COMPAT            0x0004
+#define DI_DEFAULTSIZE       0x0008
+#define DI_NOMIRROR          0x0010
 
 #ifndef IS_INTRESOURCE
 #define IS_INTRESOURCE(r)   ((((ULONG_PTR)(r)) >> 16) == 0)
