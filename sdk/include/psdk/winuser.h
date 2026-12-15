@@ -50,6 +50,7 @@ DEFINE_HANDLE(DHPDEV);
 typedef LONG_PTR LRESULT, LSTATUS;
 typedef ULONG_PTR WPARAM;
 typedef LONG_PTR  LPARAM;
+typedef LONG     HRESULT;
 typedef INT BOOL;
 
 typedef LRESULT (CALLBACK *WNDPROC)(
@@ -838,6 +839,7 @@ typedef struct tagMINMAXINFO {
 
 #define INVALID_HANDLE_VALUE (HANDLE)(-1)
 #define INVALID_FILE_SIZE 0xFFFFFFFF
+#define INVALID_FILE_ATTRIBUTES    ((DWORD)-1)
 
 typedef struct _OVERLAPPED
 {
