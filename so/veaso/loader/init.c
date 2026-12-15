@@ -243,17 +243,84 @@ LdrpInitializeThreadMinimal(
     }
 }
 
+static
+BOOLEAN
+LdrpIsDriveOrRootPath(
+    IN  PCSTR    Name,
+    OUT PBOOLEAN NeedsLeadingSlash
+)
+{
+    *NeedsLeadingSlash = FALSE;
+
+    if (!Name || Name[0] == '\0')
+    {
+        return FALSE;
+    }
+
+    /* Sudah diawali '/' atau '\', misal "/D1P1:/..." atau "/SystemRoot/..." */
+    if (Name[0] == '/' || Name[0] == '\\')
+    {
+        return TRUE;
+    }
+
+    /* Diawali volume/drive prefix (ada ':' sebelum '/' pertama), misal "D1P1:/..." */
+    for (ULONG i = 0; Name[i] != '\0'; i++)
+    {
+        if (Name[i] == ':')
+        {
+            *NeedsLeadingSlash = TRUE;
+            return TRUE;
+        }
+        if (Name[i] == '/' || Name[i] == '\\')
+        {
+            break;
+        }
+    }
+
+    return FALSE;
+}
+
+static
+PCSTR
+LdrpGetBaseName(
+    IN PCSTR Path
+)
+{
+    PCSTR Base = Path;
+    for (PCSTR P = Path; *P != '\0'; P++)
+    {
+        if (*P == '/' || *P == '\\' || *P == ':')
+        {
+            Base = P + 1;
+        }
+    }
+    return Base;
+}
+
 VEASTATUS
 VEAPI
 LdrpLoadDependency(IN PCSTR Name, OUT PLDR_MODULE *OutMod)
 {
-    CHAR Path[128];
+    CHAR Path[255];
+    PCSTR BaseName;
     PLDR_MODULE Mod;
     ULONG Dl = sizeof(LDRP_DLL_DIR) - 1, Nl = 0;
+    BOOLEAN NeedsSlash = FALSE;
     VEASTATUS Status;
 
+    if (!Name || !OutMod)
+    {
+        return STATUS_INVALID_PARAMETER;
+    }
+
+    BaseName = LdrpGetBaseName(Name);
+
     /* Sudah termuat? Kalau sedang LOADING berarti siklus: terima saja */
-    Mod = LdrpFindModuleByName(Name);
+    Mod = LdrpFindModuleByName(BaseName);
+    if (!Mod && BaseName != Name)
+    {
+        Mod = LdrpFindModuleByName(Name);
+    }
     if (Mod)
     {
         if (Mod->LoadCount != -1) Mod->LoadCount++;
@@ -266,11 +333,26 @@ LdrpLoadDependency(IN PCSTR Name, OUT PLDR_MODULE *OutMod)
     if (!VEA_SUCCESS(Status))
     {
         while (Name[Nl]) Nl++;
-        if (Dl + Nl + 1 > sizeof(Path)) return STATUS_NAME_TOO_LONG;
-        RtlCopyMemory(Path, LDRP_DLL_DIR, Dl);
-        RtlCopyMemory(Path + Dl, (PSTR)Name, Nl + 1);
 
-        Status = LdrpMapModule(Name, Path, &Mod);
+        if (LdrpIsDriveOrRootPath(Name, &NeedsSlash))
+        {
+            ULONG Extra = NeedsSlash ? 1 : 0;
+            if (Extra + Nl + 1 > sizeof(Path)) return STATUS_NAME_TOO_LONG;
+
+            if (NeedsSlash)
+            {
+                Path[0] = '/';
+            }
+            RtlCopyMemory(Path + Extra, (PSTR)Name, Nl + 1);
+        }
+        else
+        {
+            if (Dl + Nl + 1 > sizeof(Path)) return STATUS_NAME_TOO_LONG;
+            RtlCopyMemory(Path, LDRP_DLL_DIR, Dl);
+            RtlCopyMemory(Path + Dl, (PSTR)Name, Nl + 1);
+        }
+
+        Status = LdrpMapModule(BaseName, Path, &Mod);
         if (!VEA_SUCCESS(Status)) return Status;
     }
 
