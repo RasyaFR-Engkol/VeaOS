@@ -34,3 +34,11 @@ typedef struct _VEA_GMEM_HEADER {
 } VEA_GMEM_HEADER, *PVEA_GMEM_HEADER;
 
 #define VEA_GMEM_MAGIC  0x4D454D47
+
+PCHAR
+BaseGetEnvValue(
+    IN PCHAR EnvBlock,
+    IN PCHAR VarName
+);
+
+/* EOF */

@@ -5,6 +5,7 @@ add_library(kernelapi SHARED
     api.c
     object.c
     findfile.c
+    environ.c
 )
 
 target_include_directories(kernelapi PRIVATE
