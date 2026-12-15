@@ -82,6 +82,15 @@ UserFindResourceEx(
     IN USHORT      wLanguage
 );
 
+CONST RESOURCE_DATA_ENTRY *
+VEAPI
+UserFindResourceByIndex(
+    IN HMODULE     hModule,
+    IN CONST CHAR *lpType,
+    IN ULONG       Index,
+    IN USHORT      wLanguage
+);
+
 CONST VOID *
 VEAPI
 UserLockResource(

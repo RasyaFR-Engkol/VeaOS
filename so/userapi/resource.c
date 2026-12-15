@@ -140,6 +140,66 @@ UserFindResourceEx(
     return (CONST RESOURCE_DATA_ENTRY *)(RsrcBase + LangEntry->OffsetToData);
 }
 
+CONST RESOURCE_DATA_ENTRY *
+VEAPI
+UserFindResourceByIndex(
+    IN HMODULE     hModule,
+    IN CONST CHAR *lpType,
+    IN ULONG       Index,
+    IN USHORT      wLanguage
+)
+{
+    CONST UCHAR *RsrcBase = UserGetModuleRsrcBase(hModule);
+    if (!RsrcBase)
+    {
+        return NULL;
+    }
+
+    CONST RESOURCE_DIRECTORY *RootDir = (CONST RESOURCE_DIRECTORY *)RsrcBase;
+    CONST RESOURCE_DIRECTORY_ENTRY *TypeEntry = UserScanResourceDir(RsrcBase, RootDir, lpType);
+    if (!TypeEntry || !TypeEntry->DataIsDirectory)
+    {
+        return NULL;
+    }
+
+    CONST RESOURCE_DIRECTORY *NameDir =
+        (CONST RESOURCE_DIRECTORY *)(RsrcBase + TypeEntry->OffsetToDirectory);
+    ULONG NameCount = (ULONG)NameDir->NumberOfNamedEntries + NameDir->NumberOfIdEntries;
+    if (Index >= NameCount)
+    {
+        return NULL;
+    }
+
+    CONST RESOURCE_DIRECTORY_ENTRY *NameEntry =
+        &((CONST RESOURCE_DIRECTORY_ENTRY *)(NameDir + 1))[Index];
+    if (!NameEntry->DataIsDirectory)
+    {
+        return NULL;
+    }
+
+    CONST RESOURCE_DIRECTORY *LangDir =
+        (CONST RESOURCE_DIRECTORY *)(RsrcBase + NameEntry->OffsetToDirectory);
+    CONST RESOURCE_DIRECTORY_ENTRY *LangEntry =
+        UserScanResourceDir(RsrcBase, LangDir, MAKEINTRESOURCE(wLanguage));
+
+    if (!LangEntry && wLanguage != LANG_NEUTRAL)
+    {
+        LangEntry = UserScanResourceDir(RsrcBase, LangDir, MAKEINTRESOURCE(LANG_NEUTRAL));
+    }
+
+    if (!LangEntry && (LangDir->NumberOfNamedEntries + LangDir->NumberOfIdEntries) > 0)
+    {
+        LangEntry = (CONST RESOURCE_DIRECTORY_ENTRY *)(LangDir + 1);
+    }
+
+    if (!LangEntry || LangEntry->DataIsDirectory)
+    {
+        return NULL;
+    }
+
+    return (CONST RESOURCE_DATA_ENTRY *)(RsrcBase + LangEntry->OffsetToData);
+}
+
 CONST VOID *
 VEAPI
 UserLockResource(

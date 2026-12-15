@@ -19,7 +19,7 @@
 
 static HINSTANCE ghUserApiInstance = NULL;
 HMODULE gUserApiModule = NULL;
-BOOLEAN UserpDcInitialized = FALSE;
+static BOOLEAN UserpDcInitialized = FALSE;
 
 extern VOID
 UserapiRegisterSystemControls(VOID);
@@ -31,6 +31,27 @@ typedef struct _USER_DC_WND_ENTRY {
 } USER_DC_WND_ENTRY, *PUSER_DC_WND_ENTRY;
 
 static LIST_ENTRY gUserDcWndListHead;
+static LONG gUserDcWndListLock = 0;
+
+static
+VOID
+UserpAcquireDcWndListLock(
+    VOID
+)
+{
+    while (__InterlockedCompareExchange(&gUserDcWndListLock, 1, 0) != 0)
+    {
+    }
+}
+
+static
+VOID
+UserpReleaseDcWndListLock(
+    VOID
+)
+{
+    __InterlockedExchange(&gUserDcWndListLock, 0);
+}
 
 VOID
 UserapiResetDcAttr(
@@ -52,9 +73,27 @@ UserpRegisterDcWindow(
 {
     PLIST_ENTRY Entry;
     PUSER_DC_WND_ENTRY Node;
+    PUSER_DC_WND_ENTRY NewNode;
 
     if (!hDC || !hWnd)
     {
+        return;
+    }
+
+    NewNode = (PUSER_DC_WND_ENTRY)RtlAllocateHeap(
+        RtlGetProcessHeap(),
+        0,
+        sizeof(USER_DC_WND_ENTRY)
+    );
+
+    UserpAcquireDcWndListLock();
+    if (!gUserDcWndListHead.Flink || !gUserDcWndListHead.Blink)
+    {
+        UserpReleaseDcWndListLock();
+        if (NewNode)
+        {
+            RtlFreeHeap(RtlGetProcessHeap(), 0, NewNode);
+        }
         return;
     }
 
@@ -66,23 +105,25 @@ UserpRegisterDcWindow(
         if (Node->hDC == hDC)
         {
             Node->hWnd = hWnd;
+            UserpReleaseDcWndListLock();
+            if (NewNode)
+            {
+                RtlFreeHeap(RtlGetProcessHeap(), 0, NewNode);
+            }
             return;
         }
     }
 
-    Node = (PUSER_DC_WND_ENTRY)RtlAllocateHeap(
-        RtlGetProcessHeap(),
-        0,
-        sizeof(USER_DC_WND_ENTRY)
-    );
-    if (!Node)
+    if (!NewNode)
     {
+        UserpReleaseDcWndListLock();
         return;
     }
 
-    Node->hDC  = hDC;
-    Node->hWnd = hWnd;
-    InsertTailList(&gUserDcWndListHead, &Node->ListEntry);
+    NewNode->hDC  = hDC;
+    NewNode->hWnd = hWnd;
+    InsertTailList(&gUserDcWndListHead, &NewNode->ListEntry);
+    UserpReleaseDcWndListLock();
 }
 
 static
@@ -98,6 +139,13 @@ UserpUnregisterDcWindow(
         return;
     }
 
+    UserpAcquireDcWndListLock();
+    if (!gUserDcWndListHead.Flink || !gUserDcWndListHead.Blink)
+    {
+        UserpReleaseDcWndListLock();
+        return;
+    }
+
     for (Entry = gUserDcWndListHead.Flink;
          Entry != &gUserDcWndListHead;
          Entry = Entry->Flink)
@@ -106,9 +154,60 @@ UserpUnregisterDcWindow(
         if (Node->hDC == hDC)
         {
             RemoveEntryList(&Node->ListEntry);
+            UserpReleaseDcWndListLock();
             RtlFreeHeap(RtlGetProcessHeap(), 0, Node);
             return;
         }
+    }
+
+    UserpReleaseDcWndListLock();
+}
+
+static
+VOID
+UserpUnregisterWindowDc(
+    IN HWND hWnd
+)
+{
+    LIST_ENTRY RemovedList;
+    PLIST_ENTRY Entry;
+    PLIST_ENTRY Next;
+
+    if (!hWnd)
+    {
+        return;
+    }
+
+    InitializeListHead(&RemovedList);
+    UserpAcquireDcWndListLock();
+    if (!gUserDcWndListHead.Flink || !gUserDcWndListHead.Blink)
+    {
+        UserpReleaseDcWndListLock();
+        return;
+    }
+
+    for (Entry = gUserDcWndListHead.Flink;
+         Entry != &gUserDcWndListHead;
+         Entry = Next)
+    {
+        PUSER_DC_WND_ENTRY Node = CONTAINING_RECORD(Entry, USER_DC_WND_ENTRY, ListEntry);
+        Next = Entry->Flink;
+        if (Node->hWnd == hWnd)
+        {
+            RemoveEntryList(Entry);
+            InsertTailList(&RemovedList, Entry);
+        }
+    }
+    UserpReleaseDcWndListLock();
+
+    while (!IsListEmpty(&RemovedList))
+    {
+        Entry = RemoveHeadList(&RemovedList);
+        RtlFreeHeap(
+            RtlGetProcessHeap(),
+            0,
+            CONTAINING_RECORD(Entry, USER_DC_WND_ENTRY, ListEntry)
+        );
     }
 }
 
@@ -790,9 +889,17 @@ WindowFromDC(
 )
 {
     PLIST_ENTRY Entry;
+    HWND hWnd = NULL;
 
     if (!hDC)
     {
+        return NULL;
+    }
+
+    UserpAcquireDcWndListLock();
+    if (!gUserDcWndListHead.Flink || !gUserDcWndListHead.Blink)
+    {
+        UserpReleaseDcWndListLock();
         return NULL;
     }
 
@@ -803,11 +910,13 @@ WindowFromDC(
         PUSER_DC_WND_ENTRY Node = CONTAINING_RECORD(Entry, USER_DC_WND_ENTRY, ListEntry);
         if (Node->hDC == hDC)
         {
-            return Node->hWnd;
+            hWnd = Node->hWnd;
+            break;
         }
     }
 
-    return NULL;
+    UserpReleaseDcWndListLock();
+    return hWnd;
 }
 
 BOOL
@@ -831,12 +940,19 @@ DestroyWindow(
     IN HWND hWnd
 )
 {
+    BOOL Result;
+
     if (!hWnd)
     {
         return FALSE;
     }
 
-    return VeaUserDestroyWindow(hWnd) ? TRUE : FALSE;
+    Result = VeaUserDestroyWindow(hWnd) ? TRUE : FALSE;
+    if (Result)
+    {
+        UserpUnregisterWindowDc(hWnd);
+    }
+    return Result;
 }
 
 VOID
@@ -929,8 +1045,8 @@ UserapiInitDcListHead(VOID)
 {
     if (UserpDcInitialized) return;
 
-    UserpDcInitialized = TRUE;
     InitializeListHead(&gUserDcWndListHead);
+    UserpDcInitialized = TRUE;
 }
 
 BOOL
