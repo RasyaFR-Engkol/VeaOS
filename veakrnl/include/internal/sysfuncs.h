@@ -83,3 +83,4 @@ SVC_(QueryInformationToken, 5)         /* SSN 81 */
 SVC_(DuplicateToken, 6)                /* SSN 82 */
 SVC_(LoadKey, 2)                       /* SSN 83 */
 SVC_(UnloadKey, 1)                     /* SSN 84 */
+SVC_(AdjustPrivilegesToken, 6)         /* SSN 85 */

@@ -1480,6 +1480,297 @@ VeaQueryInformationToken(
     return Status;
 }
 
+VEASTATUS
+VEAPI
+VeaAdjustPrivilegesToken(
+    IN HANDLE TokenHandle,
+    IN BOOLEAN DisableAllPrivileges,
+    IN PTOKEN_PRIVILEGES NewState OPTIONAL,
+    IN ULONG BufferLength,
+    OUT PTOKEN_PRIVILEGES PreviousState OPTIONAL,
+    OUT PULONG ReturnLength OPTIONAL
+)
+{
+    enum
+    {
+        MaximumPrivilegeCount =
+            SF_MAXIMUM_PRIVILEGE_LIMIT - SF_MIN_WELL_KNOWN_PRIVILEGE + 1
+    };
+
+    struct
+    {
+        ULONG PrivilegeCount;
+        LUID_AND_ATTRIBUTES Privileges[MaximumPrivilegeCount];
+    } LocalPreviousState;
+
+    LUID_AND_ATTRIBUTES RequestedPrivileges[MaximumPrivilegeCount];
+    ULONG RequestedPrivilegeCount = 0;
+    ULONG PreviousPrivilegeCount = 0;
+    ULONG PreviousStateLength;
+    ULONGLONG NewPrivilegesPresent;
+    ULONGLONG NewPrivilegesEnabled;
+    PVEA_TOKEN Token = NULL;
+    BOOLEAN NotAllAssigned = FALSE;
+    KPROCESSOR_MODE PreviousMode = KeGetPreviousMode();
+    VEASTATUS Status;
+
+    RtlZeroMemory(&LocalPreviousState, sizeof(LocalPreviousState));
+    RtlZeroMemory(RequestedPrivileges, sizeof(RequestedPrivileges));
+
+    if (!DisableAllPrivileges && !NewState)
+    {
+        return STATUS_INVALID_PARAMETER;
+    }
+
+    Status = SfpWriteReturnLength(ReturnLength, 0, PreviousMode);
+    if (!VEA_SUCCESS(Status))
+    {
+        return Status;
+    }
+
+    if (!DisableAllPrivileges)
+    {
+        ULONG InputPrivilegeCount;
+        SIZE_T InputLength;
+
+        if (PreviousMode == UserMode &&
+            !SfpIsUserBuffer(NewState, FIELD_OFFSET(TOKEN_PRIVILEGES, Privileges)))
+        {
+            return STATUS_ACCESS_VIOLATION;
+        }
+
+        if (PreviousMode == UserMode)
+        {
+            _VEA_TRY
+            {
+                InputPrivilegeCount = NewState->PrivilegeCount;
+            }
+            _VEA_EXCEPT(VEA_EXCEPTION_EXECUTE_HANDLER)
+            {
+                return STATUS_ACCESS_VIOLATION;
+            }
+            _VEA_END;
+        }
+        else
+        {
+            InputPrivilegeCount = NewState->PrivilegeCount;
+        }
+
+        if (InputPrivilegeCount > MaximumPrivilegeCount)
+        {
+            return STATUS_INVALID_PARAMETER;
+        }
+
+        InputLength = (SIZE_T)InputPrivilegeCount * sizeof(LUID_AND_ATTRIBUTES);
+        if (PreviousMode == UserMode &&
+            !SfpIsUserBuffer(
+                (PUCHAR)NewState + FIELD_OFFSET(TOKEN_PRIVILEGES, Privileges),
+                InputLength
+            ))
+        {
+            return STATUS_ACCESS_VIOLATION;
+        }
+
+        if (InputLength != 0)
+        {
+            if (PreviousMode == UserMode)
+            {
+                _VEA_TRY
+                {
+                    RtlCopyMemory(
+                        RequestedPrivileges,
+                        (PUCHAR)NewState + FIELD_OFFSET(TOKEN_PRIVILEGES, Privileges),
+                        InputLength
+                    );
+                }
+                _VEA_EXCEPT(VEA_EXCEPTION_EXECUTE_HANDLER)
+                {
+                    return STATUS_ACCESS_VIOLATION;
+                }
+                _VEA_END;
+            }
+            else
+            {
+                RtlCopyMemory(
+                    RequestedPrivileges,
+                    (PUCHAR)NewState + FIELD_OFFSET(TOKEN_PRIVILEGES, Privileges),
+                    InputLength
+                );
+            }
+        }
+
+        RequestedPrivilegeCount = InputPrivilegeCount;
+
+        for (ULONG i = 0; i < RequestedPrivilegeCount; i++)
+        {
+            ULONG Attributes = RequestedPrivileges[i].Attributes;
+
+            if ((Attributes & ~(SE_PRIVILEGE_ENABLED | SE_PRIVILEGE_REMOVED)) != 0 ||
+                (Attributes & (SE_PRIVILEGE_ENABLED | SE_PRIVILEGE_REMOVED)) ==
+                    (SE_PRIVILEGE_ENABLED | SE_PRIVILEGE_REMOVED))
+            {
+                return STATUS_INVALID_PARAMETER;
+            }
+
+            for (ULONG j = 0; j < i; j++)
+            {
+                if (RequestedPrivileges[i].Luid.LowPart ==
+                        RequestedPrivileges[j].Luid.LowPart &&
+                    RequestedPrivileges[i].Luid.HighPart ==
+                        RequestedPrivileges[j].Luid.HighPart)
+                {
+                    return STATUS_INVALID_PARAMETER;
+                }
+            }
+        }
+    }
+
+    Status = ObReferenceObjectByHandle(
+        TokenHandle,
+        TOKEN_ADJUST_PRIVILEGES,
+        SfTokenObjectType,
+        PreviousMode,
+        (PVOID*)&Token
+    );
+    if (!VEA_SUCCESS(Status))
+    {
+        return Status;
+    }
+
+    NewPrivilegesPresent = Token->PrivilegesPresent;
+    NewPrivilegesEnabled = Token->PrivilegesEnabled;
+
+    if (DisableAllPrivileges)
+    {
+        for (ULONG Privilege = SF_MIN_WELL_KNOWN_PRIVILEGE;
+             Privilege <= SF_MAXIMUM_PRIVILEGE_LIMIT;
+             Privilege++)
+        {
+            ULONGLONG PrivilegeBit = SF_PRIVILEGE_BIT(Privilege);
+
+            if ((NewPrivilegesPresent & PrivilegeBit) != 0 &&
+                (NewPrivilegesEnabled & PrivilegeBit) != 0)
+            {
+                LocalPreviousState.Privileges[PreviousPrivilegeCount].Luid.LowPart =
+                    Privilege;
+                LocalPreviousState.Privileges[PreviousPrivilegeCount].Luid.HighPart = 0;
+                LocalPreviousState.Privileges[PreviousPrivilegeCount].Attributes =
+                    SE_PRIVILEGE_ENABLED;
+                PreviousPrivilegeCount++;
+            }
+        }
+
+        NewPrivilegesEnabled = 0;
+    }
+    else
+    {
+        for (ULONG i = 0; i < RequestedPrivilegeCount; i++)
+        {
+            LUID_AND_ATTRIBUTES Requested = RequestedPrivileges[i];
+            ULONGLONG PrivilegeBit;
+            ULONG Privilege = Requested.Luid.LowPart;
+            BOOLEAN RemovePrivilege;
+            BOOLEAN EnablePrivilege;
+            BOOLEAN WasEnabled;
+
+            if (Requested.Luid.HighPart != 0 ||
+                Privilege < SF_MIN_WELL_KNOWN_PRIVILEGE ||
+                Privilege > SF_MAXIMUM_PRIVILEGE_LIMIT)
+            {
+                NotAllAssigned = TRUE;
+                continue;
+            }
+
+            PrivilegeBit = SF_PRIVILEGE_BIT(Privilege);
+            if ((NewPrivilegesPresent & PrivilegeBit) == 0)
+            {
+                NotAllAssigned = TRUE;
+                continue;
+            }
+
+            RemovePrivilege = (Requested.Attributes & SE_PRIVILEGE_REMOVED) != 0;
+            EnablePrivilege = (Requested.Attributes & SE_PRIVILEGE_ENABLED) != 0;
+            WasEnabled = (NewPrivilegesEnabled & PrivilegeBit) != 0;
+
+            if (!RemovePrivilege && WasEnabled == EnablePrivilege)
+            {
+                continue;
+            }
+
+            LocalPreviousState.Privileges[PreviousPrivilegeCount].Luid = Requested.Luid;
+            LocalPreviousState.Privileges[PreviousPrivilegeCount].Attributes =
+                WasEnabled ? SE_PRIVILEGE_ENABLED : 0;
+            PreviousPrivilegeCount++;
+
+            if (RemovePrivilege)
+            {
+                NewPrivilegesPresent &= ~PrivilegeBit;
+                NewPrivilegesEnabled &= ~PrivilegeBit;
+            }
+            else if (EnablePrivilege)
+            {
+                NewPrivilegesEnabled |= PrivilegeBit;
+            }
+            else
+            {
+                NewPrivilegesEnabled &= ~PrivilegeBit;
+            }
+        }
+    }
+
+    LocalPreviousState.PrivilegeCount = PreviousPrivilegeCount;
+    PreviousStateLength =
+        FIELD_OFFSET(TOKEN_PRIVILEGES, Privileges) +
+        PreviousPrivilegeCount * sizeof(LUID_AND_ATTRIBUTES);
+
+    Status = SfpWriteReturnLength(ReturnLength, PreviousStateLength, PreviousMode);
+    if (!VEA_SUCCESS(Status))
+    {
+        ObDereferenceObject(Token);
+        return Status;
+    }
+
+    if (PreviousState)
+    {
+        if (BufferLength < PreviousStateLength)
+        {
+            ObDereferenceObject(Token);
+            return STATUS_BUFFER_TOO_SMALL;
+        }
+
+        if (PreviousMode == UserMode &&
+            !SfpIsUserBuffer(PreviousState, PreviousStateLength))
+        {
+            ObDereferenceObject(Token);
+            return STATUS_ACCESS_VIOLATION;
+        }
+
+        if (PreviousMode == UserMode)
+        {
+            _VEA_TRY
+            {
+                RtlCopyMemory(PreviousState, &LocalPreviousState, PreviousStateLength);
+            }
+            _VEA_EXCEPT(VEA_EXCEPTION_EXECUTE_HANDLER)
+            {
+                ObDereferenceObject(Token);
+                return STATUS_ACCESS_VIOLATION;
+            }
+            _VEA_END;
+        }
+        else
+        {
+            RtlCopyMemory(PreviousState, &LocalPreviousState, PreviousStateLength);
+        }
+    }
+
+    Token->PrivilegesEnabled = NewPrivilegesEnabled;
+    Token->PrivilegesPresent = NewPrivilegesPresent;
+
+    ObDereferenceObject(Token);
+    return NotAllAssigned ? STATUS_NOT_ALL_ASSIGNED : STATUS_SUCCESS;
+}
+
 static
 VEASTATUS
 SfpCaptureDuplicateObjectAttributes(

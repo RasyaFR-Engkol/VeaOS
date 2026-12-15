@@ -128,6 +128,17 @@ VeaQueryInformationToken(
 
 VEASTATUS
 VEAPI
+VeaAdjustPrivilegesToken(
+    IN HANDLE TokenHandle,
+    IN BOOLEAN DisableAllPrivileges,
+    IN PTOKEN_PRIVILEGES NewState OPTIONAL,
+    IN ULONG BufferLength,
+    OUT PTOKEN_PRIVILEGES PreviousState OPTIONAL,
+    OUT PULONG ReturnLength OPTIONAL
+);
+
+VEASTATUS
+VEAPI
 VeaDuplicateToken(
     IN HANDLE ExistingTokenHandle,
     IN ACCESS_MASK DesiredAccess,
