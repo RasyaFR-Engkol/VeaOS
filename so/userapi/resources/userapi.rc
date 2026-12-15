@@ -5,3 +5,10 @@ LANGUAGE LANG_NEUTRAL, SUBLANG_NEUTRAL
 IDB_DEFAULT_CURSOR  BITMAP  "cursor.bmp"
 IDB_16X16_CURSOR BITMAP "cursor_16x16.bmp"
 IDB_32X32_CURSOR BITMAP "cursor_new_32x32.bmp"
+
+/* Ikon standar userapi (IDI_*) */
+32512               ICON    "Application.ico"
+32513               ICON    "Error.ico"
+32514               ICON    "Info.ico"
+32515               ICON    "Warning.ico"
+32516               ICON    "Info2.ico"
