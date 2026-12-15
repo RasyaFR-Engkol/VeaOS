@@ -225,6 +225,51 @@ GetFileSize(
     return FileInfo.EndOfFile.LowPart;
 }
 
+DWORD
+WINAPI
+GetFileAttributesA(
+    IN PSTR lpFileName
+)
+{
+    HANDLE hFile;
+    OIP_INFORMATION IoStatus = { 0 };
+    FILE_BASIC_INFORMATION FileInfo = { 0 };
+    VEASTATUS Status;
+
+    hFile = CreateFileA(
+        lpFileName,
+        FILE_READ_ATTRIBUTES,
+        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+        NULL,
+        OPEN_EXISTING,
+        FILE_FLAG_BACKUP_SEMANTICS,
+        NULL
+    );
+    if (hFile == INVALID_HANDLE_VALUE)
+    {
+        return INVALID_FILE_ATTRIBUTES;
+    }
+
+    Status = VeaQueryInformationFile(
+        hFile,
+        &IoStatus,
+        &FileInfo,
+        sizeof(FileInfo),
+        FileBasicInformation
+    );
+    VeaClose(hFile);
+
+    if (!VEA_SUCCESS(Status))
+    {
+        DPRINT("[KERNELAPI/OBJ] GetFileAttributesA('%s') failed: Status=0x%08lX\n",
+               lpFileName, Status);
+        BaseSetLastVeaError(Status);
+        return INVALID_FILE_ATTRIBUTES;
+    }
+
+    return FileInfo.FileAttributes;
+}
+
 BOOL
 WINAPI
 ReadFile(

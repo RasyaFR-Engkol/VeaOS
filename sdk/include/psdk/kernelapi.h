@@ -110,6 +110,12 @@ GetFileSize(
     OUT PULONG lpFileSizeHigh OPTIONAL
 );
 
+DWORD
+WINAPI
+GetFileAttributesA(
+    IN PSTR lpFileName
+);
+
 HANDLE
 WINAPI
 CreateFileA(
