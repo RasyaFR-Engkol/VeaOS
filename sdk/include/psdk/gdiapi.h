@@ -127,6 +127,14 @@ PtInRect(
     IN POINT       pt
 );
 
+BOOL
+WINAPI
+OffsetRect(
+    IN OUT PRECT lprc,
+    IN INT       dx,
+    IN INT       dy
+);
+
 #define GetRValue(rgb) ((BYTE)((rgb) & 0xFF))
 #define GetGValue(rgb) ((BYTE)(((rgb) >> 8) & 0xFF))
 #define GetBValue(rgb) ((BYTE)(((rgb) >> 16) & 0xFF))

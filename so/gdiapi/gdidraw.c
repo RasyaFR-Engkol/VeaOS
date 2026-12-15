@@ -201,6 +201,38 @@ PtInRect(
             pt.y <  lprc->bottom) ? TRUE : FALSE;
 }
 
+BOOL
+WINAPI
+OffsetRect(
+    IN OUT PRECT lprc,
+    IN INT       dx,
+    IN INT       dy
+)
+{
+    if (!lprc)
+    {
+        return FALSE;
+    }
+
+    LONGLONG Left = (LONGLONG)lprc->left + dx;
+    LONGLONG Right = (LONGLONG)lprc->right + dx;
+    LONGLONG Top = (LONGLONG)lprc->top + dy;
+    LONGLONG Bottom = (LONGLONG)lprc->bottom + dy;
+    if (Left < -2147483648LL || Left > 2147483647LL ||
+        Right < -2147483648LL || Right > 2147483647LL ||
+        Top < -2147483648LL || Top > 2147483647LL ||
+        Bottom < -2147483648LL || Bottom > 2147483647LL)
+    {
+        return FALSE;
+    }
+
+    lprc->left = (LONG)Left;
+    lprc->right = (LONG)Right;
+    lprc->top = (LONG)Top;
+    lprc->bottom = (LONG)Bottom;
+    return TRUE;
+}
+
 ULONG
 WINAPI
 SetPixel(
