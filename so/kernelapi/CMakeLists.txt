@@ -6,6 +6,7 @@ add_library(kernelapi SHARED
     object.c
     findfile.c
     environ.c
+    tls.c
 )
 
 target_include_directories(kernelapi PRIVATE

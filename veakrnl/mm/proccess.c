@@ -141,6 +141,8 @@ MmCreateTeb(
     }
  
     Teb->ProcessEnvironmentBlock = Process->Peb;
+
+    InitializeListHead(&Teb->TlsLinks);
  
     if (IsAttached)
     {

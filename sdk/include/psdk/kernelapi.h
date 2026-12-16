@@ -430,4 +430,42 @@ FreeEnvironmentStringsA(
     IN PCHAR penv
 );
 
+BOOL
+WINAPI
+WriteFile(
+    IN  HANDLE       hFile,
+    IN  CONST VOID  *lpBuffer,
+    IN  ULONG        nNumberOfBytesToWrite,
+    OUT PULONG       lpNumberOfBytesWritten OPTIONAL,
+    IN  LPOVERLAPPED lpOverlapped OPTIONAL
+);
+
+#define TLS_OUT_OF_INDEXES  ((DWORD)0xFFFFFFFF)
+#define TLS_MINIMUM_AVAILABLE 64
+
+DWORD
+WINAPI
+TlsAlloc(VOID);
+
+PVOID
+WINAPI
+TlsGetValue(
+    IN DWORD dwTlsIndex
+);
+
+BOOL
+WINAPI
+TlsSetValue(
+    IN DWORD dwTlsIndex,
+    IN PVOID lpTlsValue
+);
+
+BOOL
+WINAPI
+TlsFree(
+    IN DWORD dwTlsIndex
+);
+
+
+
 /* EOF */
