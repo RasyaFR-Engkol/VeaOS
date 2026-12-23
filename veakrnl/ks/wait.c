@@ -652,14 +652,132 @@ VeaWaitForSingleObject(
 
 VEASTATUS
 VEAPI
+VeaWaitForMultipleObjects(
+    IN ULONG ObjectCount,
+    IN PHANDLE Handles,
+    IN KWAIT_TYPE WaitType,
+    IN BOOLEAN Alertable,
+    IN PLARGE_INTEGER Timeout OPTIONAL
+)
+{
+    HANDLE LocalHandles[THREAD_WAIT_OBJECTS];
+    PVOID WaitObjects[THREAD_WAIT_OBJECTS] = { NULL };
+    ULONG Index;
+    VEASTATUS Status;
+    KPROCESSOR_MODE PreviousMode = KeGetPreviousMode();
+    LARGE_INTEGER LocalTimeout;
+    PLARGE_INTEGER CapturedTimeout = NULL;
+
+    if (ObjectCount == 0 || ObjectCount > THREAD_WAIT_OBJECTS ||
+        Handles == NULL || (WaitType != WaitAny && WaitType != WaitAll))
+    {
+        return STATUS_INVALID_PARAMETER;
+    }
+
+    if (PreviousMode == UserMode)
+    {
+        ULONG_PTR HandlesAddress = (ULONG_PTR)Handles;
+        ULONG_PTR HandlesSize = ObjectCount * sizeof(HANDLE);
+
+        if (HandlesAddress >= (ULONG_PTR)MM_HIGHEST_USER_ADDRESS ||
+            (HandlesAddress + HandlesSize) > (ULONG_PTR)MM_HIGHEST_USER_ADDRESS)
+        {
+            return STATUS_ACCESS_VIOLATION;
+        }
+
+        _VEA_TRY
+        {
+            RtlCopyMemory(LocalHandles, Handles, HandlesSize);
+        }
+        _VEA_EXCEPT(VEA_EXCEPTION_EXECUTE_HANDLER)
+        {
+            return STATUS_ACCESS_VIOLATION;
+        }
+        _VEA_END;
+    }
+    else
+    {
+        RtlCopyMemory(LocalHandles, Handles, ObjectCount * sizeof(HANDLE));
+    }
+
+    if (Timeout != NULL)
+    {
+        if (PreviousMode == UserMode)
+        {
+            if ((ULONG_PTR)Timeout >= (ULONG_PTR)MM_HIGHEST_USER_ADDRESS ||
+                ((ULONG_PTR)Timeout + sizeof(LARGE_INTEGER)) > (ULONG_PTR)MM_HIGHEST_USER_ADDRESS)
+            {
+                return STATUS_ACCESS_VIOLATION;
+            }
+
+            _VEA_TRY
+            {
+                LocalTimeout = *Timeout;
+            }
+            _VEA_EXCEPT(VEA_EXCEPTION_EXECUTE_HANDLER)
+            {
+                return STATUS_ACCESS_VIOLATION;
+            }
+            _VEA_END;
+
+            CapturedTimeout = &LocalTimeout;
+        }
+        else
+        {
+            CapturedTimeout = Timeout;
+        }
+    }
+
+    for (Index = 0; Index < ObjectCount; Index++)
+    {
+        Status = KsiReferenceWaitObjectByHandle(
+            LocalHandles[Index],
+            PreviousMode,
+            &WaitObjects[Index]
+        );
+        if (!VEA_SUCCESS(Status))
+        {
+            while (Index > 0)
+            {
+                ObDereferenceObject(WaitObjects[--Index]);
+            }
+            return Status;
+        }
+    }
+
+    Status = KsWaitForMultipleObjects(
+        ObjectCount,
+        WaitObjects,
+        WaitType,
+        PreviousMode,
+        Alertable,
+        CapturedTimeout
+    );
+
+    for (Index = 0; Index < ObjectCount; Index++)
+    {
+        ObDereferenceObject(WaitObjects[Index]);
+    }
+
+    return Status;
+}
+
+VEASTATUS
+VEAPI
 KsWaitForMultipleObjects(
     IN ULONG ObjectCount,
     IN PVOID *Objects,
-    IN KWAIT_TYPE WaitType
+    IN KWAIT_TYPE WaitType,
+    IN KPROCESSOR_MODE WaitMode,
+    IN BOOLEAN Alertable,
+    IN PLARGE_INTEGER Timeout OPTIONAL
 )
 {
     PKTHREAD CurrentThread;
     PKWAIT_BLOCK WaitBlock;
+    KSI_WAIT_TIMER_CTX TimerCtx;
+    BOOLEAN TimerArmed = FALSE;
+    BOOLEAN IsZeroTimeout = FALSE;
     ULONG Index;
     ULONG SignaledIndex;
     KIRQL OldIrql;
@@ -683,6 +801,22 @@ KsWaitForMultipleObjects(
     {
         if (Objects[Index] == NULL)
             return STATUS_INVALID_PARAMETER;
+    }
+
+    if (Timeout != NULL)
+    {
+        if (Timeout->QuadPart == 0)
+        {
+            IsZeroTimeout = TRUE;
+        }
+        else
+        {
+            TimerCtx.Thread = CurrentThread;
+            TimerCtx.Expired = FALSE;
+            KsInitializeDpc(&CurrentThread->TimerDpc, KsiWaitTimeoutDpcRoutine, &TimerCtx);
+            KsSetTimer(&CurrentThread->Timer, *Timeout, 0, &CurrentThread->TimerDpc);
+            TimerArmed = TRUE;
+        }
     }
 
     WaitNext = CurrentThread->WaitNext;
@@ -718,7 +852,22 @@ WaitStart:
                 );
         }
         KsReleaseDispatcherLock(OldIrql);
-        return STATUS_SUCCESS;
+        WaitStatus = STATUS_SUCCESS;
+        goto CleanupTimer;
+    }
+
+    if (IsZeroTimeout || (TimerArmed && TimerCtx.Expired))
+    {
+        KsReleaseDispatcherLock(OldIrql);
+        WaitStatus = STATUS_TIMEOUT;
+        goto CleanupTimer;
+    }
+
+    if (Alertable && WaitMode == UserMode && CurrentThread->ApcState.UserApcPending)
+    {
+        KsReleaseDispatcherLock(OldIrql);
+        WaitStatus = STATUS_USER_APC;
+        goto CleanupTimer;
     }
 
     for (Index = 0; Index < ObjectCount; Index++)
@@ -737,6 +886,8 @@ WaitStart:
 
     CurrentThread->WaitBlockList = &CurrentThread->WaitBlock[0];
     CurrentThread->WaitType = (UCHAR)WaitType;
+    CurrentThread->WaitMode = WaitMode;
+    CurrentThread->Alertable = Alertable;
     CurrentThread->WaitStatus = STATUS_PENDING;
     CurrentThread->WaitIrql = OldIrql;
     CurrentThread->State = Waiting;
@@ -750,12 +901,25 @@ WaitStart:
 
     if (WaitStatus == STATUS_KERNEL_APC)
     {
-        KsReleaseDispatcherLock(WaitIrql);
+        KsReleaseDispatcherLock(OldIrql);
         OldIrql = KsAcquireDispatcherLock();
         goto WaitStart;
     }
 
     KsReleaseDispatcherLock(OldIrql);
+
+CleanupTimer:
+    if (TimerArmed)
+    {
+        if (!KsCancelTimer(&CurrentThread->Timer))
+        {
+            while (!TimerCtx.Expired)
+            {
+                __YieldProcessor();
+            }
+            __MemoryBarrier();
+        }
+    }
 
     /*
     - A thread resumed by the scheduler from a timer/DPC path can inherit

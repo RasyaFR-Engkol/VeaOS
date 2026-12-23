@@ -86,3 +86,4 @@
 83  LoadKey                 2 VeaLoadKey
 84  UnloadKey               1 VeaUnloadKey
 85  AdjustPrivilegesToken   6 VeaAdjustPrivilegesToken
+86  WaitForMultipleObjects  5 VeaWaitForMultipleObjects
