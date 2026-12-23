@@ -6,3 +6,5 @@
 #include <kernelapi.h>
 #include <userapi.h>
 #include <shellapi.h>
+
+HRESULT ShpCreateShellFSFolderInstance(IN LPUNKNOWN pUnkOuter, IN REFIID riid, OUT PVOID *ppvObject);

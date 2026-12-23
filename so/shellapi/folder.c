@@ -101,7 +101,7 @@ ShpQueryRegistryFolder(
 
     LONG Status = RegOpenKeyExA(
         hRoot,
-        "Software\\VeaOS\\CurrentVersion\\Explorer\\User Shell Folders",
+        "VeaTeam/VeaOS/CurrentVersion/Explorer/User Shell Folders",
         0,
         KEY_READ,
         &hKey

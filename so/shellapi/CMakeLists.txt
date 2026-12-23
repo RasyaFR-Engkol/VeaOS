@@ -14,4 +14,4 @@ target_include_directories(shellapi PRIVATE
 )
 
 set_module_type(shellapi veadll ENTRYPOINT DllMain)
-add_importlibs(shellapi veaso userapi advapi kernelapi )
+add_importlibs(shellapi veaso userapi advapi kernelapi ole32)
