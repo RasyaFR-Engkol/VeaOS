@@ -466,6 +466,35 @@ TlsFree(
     IN DWORD dwTlsIndex
 );
 
+BOOL
+WINAPI
+ReadConsoleA(
+    IN  HANDLE hConsoleInput,
+    OUT PVOID  lpBuffer,
+    IN  DWORD  nNumberOfCharsToRead,
+    OUT PDWORD lpNumberOfCharsRead,
+    IN  PVOID  pInputControl
+);
 
+BOOL
+WINAPI
+WriteConsoleA(
+    IN  HANDLE  hConsoleOutput,
+    IN  PVOID  lpBuffer,
+    IN  DWORD   nNumberOfCharsToWrite,
+    OUT PDWORD  lpNumberOfCharsWritten,
+    IN  PVOID   lpReserved
+);
+
+BOOL
+WINAPI
+AllocConsole(VOID);
+
+HANDLE
+WINAPI
+GetStdHandle(DWORD nStdHandle);
+
+#define CONSOLE_HANDLE_SIGNATURE    0x3
+#define IsConsoleHandle(h)          ((((ULONG_PTR)(h)) & 0x3) == CONSOLE_HANDLE_SIGNATURE)
 
 /* EOF */
