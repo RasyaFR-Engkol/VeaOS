@@ -66,6 +66,12 @@ typedef struct _DESKTOP_ITEM
     RECT    ItemRect;
 } DESKTOP_ITEM, *PDESKTOP_ITEM;
 
+typedef struct _REG_PROPERTY_BAG
+{
+    CONST IPropertyBagVtbl *lpVtbl;
+    HKEY                    hBagKey;
+} REG_PROPERTY_BAG, *PREG_PROPERTY_BAG;
+
 static UINT gViewMode = IDM_DESK_VIEW_MEDIUM;
 static UINT gSortMode = IDM_DESK_SORT_NAME;
 static CHAR gWallpaperPath[MAX_PATH];
@@ -78,6 +84,212 @@ static HWND ghProgmanWnd   = NULL;
 static HWND ghNewScDlg     = NULL;
 
 /* PRIVATE ****************************************************************/
+
+static HRESULT STDMETHODCALLTYPE
+RegBag_QueryInterface(IPropertyBag *This, REFIID riid, PVOID *ppv)
+{
+    if (!ppv) return E_POINTER;
+    if (IsEqualIID(riid, &IID_IUnknown) || IsEqualIID(riid, &IID_IPropertyBag))
+    {
+        *ppv = This;
+        return S_OK;
+    }
+    *ppv = NULL;
+    return E_NOINTERFACE;
+}
+
+static ULONG STDMETHODCALLTYPE RegBag_AddRef(IPropertyBag *This)  { UNREFERENCED_PARAMETER(This); return 2; }
+static ULONG STDMETHODCALLTYPE RegBag_Release(IPropertyBag *This) { UNREFERENCED_PARAMETER(This); return 1; }
+
+static HRESULT STDMETHODCALLTYPE
+RegBag_Read(
+    IN  IPropertyBag *This,
+    IN  PCSTR         pszPropName,
+    OUT PVOID         pVar,
+    IN  PVOID         pErrorLog
+)
+{
+    UNREFERENCED_PARAMETER(pErrorLog);
+    PREG_PROPERTY_BAG Bag = (PREG_PROPERTY_BAG)This;
+    if (!Bag || !Bag->hBagKey || !pszPropName || !pVar) return E_INVALIDARG;
+
+    DWORD Type = 0;
+    DWORD Size = MAX_PATH;
+    if (RegQueryValueExA(Bag->hBagKey, pszPropName, NULL, &Type, (PBYTE)pVar, &Size) != ERROR_SUCCESS)
+    {
+        return E_FAIL;
+    }
+    return S_OK;
+}
+
+static HRESULT STDMETHODCALLTYPE
+RegBag_Write(IPropertyBag *This, PCSTR pszPropName, PVOID pVar)
+{
+    UNREFERENCED_PARAMETER(This); UNREFERENCED_PARAMETER(pszPropName); UNREFERENCED_PARAMETER(pVar);
+    return E_NOTIMPL;
+}
+
+static CONST IPropertyBagVtbl gRegPropBagVtbl =
+{
+    RegBag_QueryInterface,
+    RegBag_AddRef,
+    RegBag_Release,
+    RegBag_Read,
+    RegBag_Write
+};
+
+static BOOL
+ExpProgmanParseHex(
+    IN  PCSTR  Str,
+    IN  INT    Digits,
+    OUT ULONG *OutVal
+)
+{
+    ULONG Val = 0;
+    for (INT i = 0; i < Digits; i++)
+    {
+        CHAR c = Str[i];
+        ULONG Nib = 0;
+        if (c >= '0' && c <= '9')      Nib = (ULONG)(c - '0');
+        else if (c >= 'a' && c <= 'f') Nib = (ULONG)(c - 'a' + 10);
+        else if (c >= 'A' && c <= 'F') Nib = (ULONG)(c - 'A' + 10);
+        else return FALSE;
+
+        Val = (Val << 4) | Nib;
+    }
+    *OutVal = Val;
+    return TRUE;
+}
+
+static BOOL
+ExpProgmanParseGuidA(
+    IN  PCSTR Str,
+    OUT GUID *OutGuid
+)
+{
+    if (!Str || !OutGuid || Str[0] != '{' || Str[37] != '}') return FALSE;
+    if (Str[9] != '-' || Str[14] != '-' || Str[19] != '-' || Str[24] != '-') return FALSE;
+
+    ULONG d1 = 0, d2 = 0, d3 = 0, b = 0;
+    if (!ExpProgmanParseHex(Str + 1,  8, &d1)) return FALSE;
+    if (!ExpProgmanParseHex(Str + 10, 4, &d2)) return FALSE;
+    if (!ExpProgmanParseHex(Str + 15, 4, &d3)) return FALSE;
+
+    OutGuid->Data1 = d1;
+    OutGuid->Data2 = (USHORT)d2;
+    OutGuid->Data3 = (USHORT)d3;
+
+    const INT Offsets[8] = { 20, 22, 25, 27, 29, 31, 33, 35 };
+    for (INT i = 0; i < 8; i++)
+    {
+        if (!ExpProgmanParseHex(Str + Offsets[i], 2, &b)) return FALSE;
+        OutGuid->Data4[i] = (UCHAR)b;
+    }
+
+    return TRUE;
+}
+
+static VOID
+ExpProgmanLoadDelegateFolder(
+    IN HWND     hWnd,
+    IN REFCLSID rclsid,
+    IN PCSTR    ClsidStr
+)
+{
+    IShellFolder *pFolder = NULL;
+    HRESULT hr = CoCreateInstance(
+        rclsid,
+        NULL,
+        CLSCTX_INPROC_SERVER,
+        &IID_IShellFolder,
+        (PVOID *)&pFolder
+    );
+
+    if (FAILED(hr) || !pFolder)
+    {
+        DPRINT("Progman: CoCreateInstance delegate %s failed (hr=0x%08lX)\n", ClsidStr, hr);
+        return;
+    }
+
+    /* 1. Inisialisasi folder dari HKCR\CLSID\{...}\InitPropertyBag jika ada */
+    IPersistPropertyBag *pPersistBag = NULL;
+    if (SUCCEEDED(pFolder->lpVtbl->QueryInterface(pFolder, &IID_IPersistPropertyBag, (PVOID *)&pPersistBag)) && pPersistBag)
+    {
+        CHAR BagSubKey[128];
+        RtlStringCbPrintfA(BagSubKey, sizeof(BagSubKey), "CLSID\\%s\\InitPropertyBag", ClsidStr);
+
+        HKEY hBagKey = NULL;
+        if (RegOpenKeyExA(HKEY_CLASSES_ROOT, BagSubKey, 0, KEY_READ, &hBagKey) == ERROR_SUCCESS && hBagKey)
+        {
+            REG_PROPERTY_BAG RegBag = { &gRegPropBagVtbl, hBagKey };
+            pPersistBag->lpVtbl->Load(pPersistBag, (IPropertyBag *)&RegBag, NULL);
+            RegCloseKey(hBagKey);
+        }
+        pPersistBag->lpVtbl->Release(pPersistBag);
+    }
+
+    /* 2. Enumerasi seluruh item di dalam namespace folder tersebut */
+    IEnumIDList *pEnum = NULL;
+    hr = pFolder->lpVtbl->EnumObjects(
+        pFolder,
+        hWnd,
+        SHCONTF_FOLDERS | SHCONTF_NONFOLDERS,
+        &pEnum
+    );
+
+    if (SUCCEEDED(hr) && pEnum)
+    {
+        LPITEMIDLIST pidl = NULL;
+        ULONG Fetched = 0;
+
+        while (gDesktopItemCount < MAX_DESKTOP_ITEMS &&
+               pEnum->lpVtbl->Next(pEnum, 1, &pidl, &Fetched) == S_OK && Fetched == 1)
+        {
+            STRRET strParse, strDisp;
+            RtlZeroMemory(&strParse, sizeof(strParse));
+            RtlZeroMemory(&strDisp,  sizeof(strDisp));
+
+            if (SUCCEEDED(pFolder->lpVtbl->GetDisplayNameOf(pFolder, pidl, SHGDN_FORPARSING, &strParse)))
+            {
+                PDESKTOP_ITEM Item = &gDesktopItems[gDesktopItemCount];
+                RtlZeroMemory(Item, sizeof(DESKTOP_ITEM));
+                RtlCopyRawStringN(Item->FilePath, strParse.cStr, sizeof(Item->FilePath) - 1);
+
+                VEA_SHORTCUT_INFO ScInfo;
+                if (ShIsShortcutFileA(Item->FilePath) &&
+                    ShLoadShortcutA(Item->FilePath, &ScInfo))
+                {
+                    Item->IsShortcut  = TRUE;
+                    Item->Subsystem   = ScInfo.Subsystem;
+                    Item->ShowCommand = ScInfo.ShowCommand;
+                    Item->hIcon       = ScInfo.hIcon;
+
+                    RtlCopyRawStringN(Item->DisplayName, ScInfo.DisplayName, sizeof(Item->DisplayName) - 1);
+                    RtlCopyRawStringN(Item->TargetPath,  ScInfo.TargetPath,  sizeof(Item->TargetPath) - 1);
+                    RtlCopyRawStringN(Item->WorkingDir,  ScInfo.WorkingDir,  sizeof(Item->WorkingDir) - 1);
+                    RtlCopyRawStringN(Item->Arguments,   ScInfo.Arguments,   sizeof(Item->Arguments) - 1);
+                    gDesktopItemCount++;
+                }
+                else
+                {
+                    pFolder->lpVtbl->GetDisplayNameOf(pFolder, pidl, SHGDN_NORMAL, &strDisp);
+                    Item->IsShortcut = FALSE;
+                    RtlCopyRawStringN(Item->DisplayName, strDisp.cStr, sizeof(Item->DisplayName) - 1);
+                    RtlCopyRawStringN(Item->TargetPath,  Item->FilePath, sizeof(Item->TargetPath) - 1);
+                    Item->hIcon = LoadIconA(NULL, IDI_APPLICATION);
+                    gDesktopItemCount++;
+                }
+            }
+
+            CoTaskMemFree(pidl);
+            pidl = NULL;
+        }
+
+        pEnum->lpVtbl->Release(pEnum);
+    }
+
+    pFolder->lpVtbl->Release(pFolder);
+}
 
 static INT
 ExpProgmanGetIconSize(VOID)
@@ -219,32 +431,74 @@ ExpProgmanRefreshItems(
     IN HWND hWnd
 )
 {
-    CHAR UserDesktop[MAX_PATH];
-    CHAR PublicDesktop[MAX_PATH];
-
-    RtlZeroMemory(UserDesktop, sizeof(UserDesktop));
-    RtlZeroMemory(PublicDesktop, sizeof(PublicDesktop));
-
     ExpProgmanClearItems();
 
-    if (SHGetFolderPathA(NULL,
-                         CSIDL_DESKTOPDIRECTORY | CSIDL_FLAG_CREATE,
-                         NULL,
-                         SHGFP_TYPE_CURRENT,
-                         UserDesktop) == S_OK && UserDesktop[0] != '\0')
+    HRESULT hrCom = CoInitialize(NULL);
+    if (FAILED(hrCom))
     {
-        ExpProgmanScanFolder(UserDesktop);
+        DPRINT("Progman: CoInitialize failed (hr=0x%08lX)\n", hrCom);
+        return;
     }
 
-    if (SHGetFolderPathA(NULL,
-                         CSIDL_COMMON_DESKTOPDIRECTORY | CSIDL_FLAG_CREATE,
-                         NULL,
-                         SHGFP_TYPE_CURRENT,
-                         PublicDesktop) == S_OK && PublicDesktop[0] != '\0')
+    HKEY hDelegateRoot = NULL;
+    LONG RegErr = RegOpenKeyExA(
+        HKEY_LOCAL_MACHINE,
+        "SOFTWARE\\VeaTeam\\VeaOS\\CurrentVersion\\Explorer\\Desktop\\NameSpace\\DelegateFolders",
+        0,
+        KEY_READ,
+        &hDelegateRoot
+    );
+
+    if (RegErr == ERROR_SUCCESS && hDelegateRoot != NULL)
     {
-        ExpProgmanScanFolder(PublicDesktop);
+        DPRINT("Progman: Enumerating DelegateFolders...\n");
+
+        for (DWORD idx = 0; ; idx++)
+        {
+            CHAR SubKeyName[64];
+            DWORD NameLen = sizeof(SubKeyName);
+            RtlZeroMemory(SubKeyName, sizeof(SubKeyName));
+
+            LONG EnumStatus = RegEnumKeyExA(
+                hDelegateRoot,
+                idx,
+                SubKeyName,
+                &NameLen,
+                NULL,
+                NULL,
+                NULL,
+                NULL
+            );
+
+            if (EnumStatus != ERROR_SUCCESS)
+            {
+                DPRINT("Progman: RegEnumKeyExA stopped at idx=%lu (status=%ld)\n", idx, EnumStatus);
+                break;
+            }
+
+            DPRINT("Progman: Found delegate[%lu] = '%s'\n", idx, SubKeyName);
+
+            CLSID Clsid;
+            if (ExpProgmanParseGuidA(SubKeyName, &Clsid))
+            {
+                ExpProgmanLoadDelegateFolder(hWnd, &Clsid, SubKeyName);
+            }
+            else
+            {
+                DPRINT("Progman: Invalid GUID format '%s'\n", SubKeyName);
+            }
+        }
+
+        RegCloseKey(hDelegateRoot);
+    }
+    else
+    {
+        DPRINT("Progman: Failed to open DelegateFolders (err=%ld)\n", RegErr);
     }
 
+    CoUninitialize();
+
+    DPRINT("Progman: Total desktop items loaded = %d\n", gDesktopItemCount);
     ExpProgmanLayoutItems(hWnd);
     InvalidateRect(hWnd, NULL, TRUE);
 }
@@ -536,25 +790,27 @@ ExpNewShortcutWndProc(
 
             if (CmdId == IDC_SC_OK_BTN)
             {
-                VEA_SHORTCUT_INFO ScInfo;
-                RtlZeroMemory(&ScInfo, sizeof(ScInfo));
+                CHAR TargetPath[MAX_PATH];
+                CHAR DisplayName[64];
+                CHAR Arguments[192];
+
+                RtlZeroMemory(TargetPath, sizeof(TargetPath));
+                RtlZeroMemory(DisplayName, sizeof(DisplayName));
+                RtlZeroMemory(Arguments, sizeof(Arguments));
 
                 GetWindowTextA(GetDlgItem(hWnd, IDC_SC_TARGET_EDIT),
-                               ScInfo.TargetPath, sizeof(ScInfo.TargetPath));
+                               TargetPath, sizeof(TargetPath));
                 GetWindowTextA(GetDlgItem(hWnd, IDC_SC_NAME_EDIT),
-                               ScInfo.DisplayName, sizeof(ScInfo.DisplayName));
+                               DisplayName, sizeof(DisplayName));
                 GetWindowTextA(GetDlgItem(hWnd, IDC_SC_ARGS_EDIT),
-                               ScInfo.Arguments, sizeof(ScInfo.Arguments));
+                               Arguments, sizeof(Arguments));
 
-                if (ScInfo.TargetPath[0] == '\0' || ScInfo.DisplayName[0] == '\0')
+                if (TargetPath[0] == '\0' || DisplayName[0] == '\0')
                 {
-                    MessageBoxA(hWnd, "Target Path for shortcut must be included..",
+                    MessageBoxA(hWnd, "Target Path and Shortcut Name must be filled.",
                                 "New Shortcut", MB_OK | MB_ICONWARNING);
                     return 0;
                 }
-
-                ScInfo.Subsystem   = VS_SUBSYSTEM_WIN32;
-                ScInfo.ShowCommand = SW_SHOWNORMAL;
 
                 CHAR DesktopDir[MAX_PATH];
                 CHAR SafeName[64];
@@ -563,12 +819,12 @@ ExpNewShortcutWndProc(
                 if (SHGetFolderPathA(NULL, CSIDL_DESKTOPDIRECTORY | CSIDL_FLAG_CREATE,
                                      NULL, SHGFP_TYPE_CURRENT, DesktopDir) != S_OK)
                 {
-                    MessageBoxA(hWnd, "Failed to found desktop folder.",
+                    MessageBoxA(hWnd, "Failed to find desktop folder.",
                                 "New Shortcut", MB_OK | MB_ICONERROR);
                     return 0;
                 }
 
-                ExpProgmanSanitizeFileName(ScInfo.DisplayName, SafeName, sizeof(SafeName));
+                ExpProgmanSanitizeFileName(DisplayName, SafeName, sizeof(SafeName));
                 if (SafeName[0] == '\0')
                 {
                     RtlCopyRawStringN(SafeName, "Shortcut", sizeof(SafeName) - 1);
@@ -577,11 +833,68 @@ ExpNewShortcutWndProc(
                 RtlStringCbPrintfA(VsFullPath, sizeof(VsFullPath), "%s/%s.vs",
                                    DesktopDir, SafeName);
 
-                if (!ShSaveShortcutA(VsFullPath, &ScInfo))
+                /* Konversi ANSI VsFullPath ke UTF-16LE (LPCOLESTR) untuk IPersistFile::Save */
+                WCHAR WideVsPath[MAX_PATH];
+                ULONG k = 0;
+                for (; VsFullPath[k] != '\0' && k + 1 < MAX_PATH; k++)
                 {
-                    MessageBoxA(hWnd, "Failed to save shortcut (.vs).",
+                    WideVsPath[k] = (WCHAR)(UCHAR)VsFullPath[k];
+                }
+                WideVsPath[k] = 0;
+
+                /* Buat & simpan shortcut lewat COM (ole32 -> shellapi) */
+                HRESULT hrCom = CoInitialize(NULL);
+                if (FAILED(hrCom))
+                {
+                    MessageBoxA(hWnd, "CoInitialize failed.",
                                 "New Shortcut", MB_OK | MB_ICONERROR);
                     return 0;
+                }
+
+                IShellLinkA *pShellLink = NULL;
+                HRESULT hr = CoCreateInstance(
+                    &CLSID_ShellLink,
+                    NULL,
+                    CLSCTX_INPROC_SERVER,
+                    &IID_IShellLinkA,
+                    (PVOID *)&pShellLink
+                );
+
+                BOOL Saved = FALSE;
+                if (SUCCEEDED(hr) && pShellLink != NULL)
+                {
+                    pShellLink->lpVtbl->SetPath(pShellLink, TargetPath);
+                    pShellLink->lpVtbl->SetDescription(pShellLink, DisplayName);
+                    pShellLink->lpVtbl->SetArguments(pShellLink, Arguments);
+                    pShellLink->lpVtbl->SetShowCmd(pShellLink, SW_SHOWNORMAL);
+
+                    IPersistFile *pPersistFile = NULL;
+                    hr = pShellLink->lpVtbl->QueryInterface(
+                        pShellLink,
+                        &IID_IPersistFile,
+                        (PVOID *)&pPersistFile
+                    );
+
+                    if (SUCCEEDED(hr) && pPersistFile != NULL)
+                    {
+                        if (SUCCEEDED(pPersistFile->lpVtbl->Save(pPersistFile, WideVsPath, TRUE)))
+                        {
+                            Saved = TRUE;
+                        }
+                        pPersistFile->lpVtbl->Release(pPersistFile);
+                    }
+
+                    pShellLink->lpVtbl->Release(pShellLink);
+                }
+
+                CoUninitialize();
+
+                if (!Saved)
+                {
+                    CHAR ErrMsg[128];
+                    RtlStringCbPrintfA(ErrMsg, sizeof(ErrMsg),
+                                    "Failed to create shortcut via COM (hr=0x%08lX)", hr);
+                    MessageBoxA(hWnd, ErrMsg, "New Shortcut", MB_OK | MB_ICONERROR);
                 }
 
                 DestroyWindow(hWnd);
@@ -592,6 +905,7 @@ ExpNewShortcutWndProc(
                 }
                 return 0;
             }
+
             break;
         }
 
