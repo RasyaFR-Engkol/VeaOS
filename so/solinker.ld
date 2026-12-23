@@ -27,6 +27,11 @@ SECTIONS
     . = ALIGN(0x1000);
     .rodata         :
     {
+        VeaImageHeaderStart = .;
+        KEEP(*(.veahdr))
+        VeaImageHeaderEnd = .;
+
+        . = ALIGN(16);
         *(.rodata .rodata.*)
     }
 

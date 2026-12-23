@@ -292,4 +292,36 @@ ULONG
 VEAPI
 RtlElfShFlagsToVeaProtection(ULONG sh_flags);
 
+#define VEA_IMG_MAGIC 0x41455658  /* 'XVEA' */
+
+#define VEA_SUBSYSTEM_NATIVE       1
+#define VEA_SUBSYSTEM_WINDOWS_GUI  2
+#define VEA_SUBSYSTEM_WINDOWS_CUI  3
+
+#define VEA_CHAR_EXECUTABLE_IMAGE  0x0002
+#define VEA_CHAR_DLL               0x2000
+
+typedef struct _VEA_IMAGE_HEADER
+{
+    ULONG  Magic;                    /* VEA_IMG_MAGIC */
+    USHORT MajorImageVersion;
+    USHORT MinorImageVersion;
+    USHORT MajorSubsystemVersion;
+    USHORT MinorSubsystemVersion;
+
+    USHORT Subsystem;                /* GUI / CUI / NATIVE */
+    USHORT Characteristics;          /* EXE / DLL */
+    ULONG  DllCharacteristics;       /* ASLR, NX, dll (opsional nanti) */
+
+    ULONG  SizeOfStackReserve;
+    ULONG  SizeOfStackCommit;
+    ULONG  SizeOfHeapReserve;
+    ULONG  SizeOfHeapCommit;
+
+    ULONG  ResourceRva;              /* Bisa langsung nunjuk ke VeaResourceStart */
+    ULONG  ResourceSize;
+
+    ULONG  Reserved[4];              /* Buat ekspansi masa depan */
+} VEA_IMAGE_HEADER, *PVEA_IMAGE_HEADER;
+
 /* EOF */

@@ -71,7 +71,8 @@ set(baseaddress_securapi  0x75D00000) # Gap: > 14 MB (ruang luas buat C runtime 
 # --- Zona 2: Multimedia & Extended Libraries (0x76B00000 - 0x77C00000) ---
 set(baseaddress_veamm     0x76B40000) # Posisi klasik winmm.dll (Gap: > 17 MB ke uitheme)
 set(baseaddress_shellapi  0x77400000) # Padanan shell32.dll (Gap: 5 MB ke ole32, 8.5 MB ke uitheme)
-# (Slot cadangan ke depan: comctl32 ~0x77000000, shell32 ~0x77400000, ole32 ~0x77900000)
+set(baseaddress_ole32     0x77900000)
+# (Slot cadangan ke depan: comctl32 ~0x77000000)
 
 # --- Zona 3: Core Win32 GUI & Services (0x77C80000 - 0x78200000) ---
 set(baseaddress_uitheme   0x77C80000) # Gap: 768 KB
@@ -220,6 +221,11 @@ function(set_module_type MODULE TYPE)
 
         set_image_base(${MODULE} 0x00400000)
 
+        if(NOT EXISTS "${VEA_TOOL_DIR}/veaapp.ld")
+            message(FATAL_ERROR "[VeaBuild] Application linker script not found: ${VEA_TOOL_DIR}/veaapp.ld")
+        endif()
+        target_link_options(${MODULE} PRIVATE "-Wl,-T,${VEA_TOOL_DIR}/veaapp.ld")
+
         if(DEFINED ARG_ENTRYPOINT)
             set_entrypoint(${MODULE} ${ARG_ENTRYPOINT})
         else()
@@ -253,6 +259,11 @@ function(set_module_type MODULE TYPE)
         )
 
         set_image_base(${MODULE} 0x00400000)
+
+        if(NOT EXISTS "${VEA_TOOL_DIR}/veaapp.ld")
+            message(FATAL_ERROR "[VeaBuild] Application linker script not found: ${VEA_TOOL_DIR}/veaapp.ld")
+        endif()
+        target_link_options(${MODULE} PRIVATE "-Wl,-T,${VEA_TOOL_DIR}/veaapp.ld")
 
         if(DEFINED ARG_ENTRYPOINT)
             set_entrypoint(${MODULE} ${ARG_ENTRYPOINT})

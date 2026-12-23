@@ -14,6 +14,7 @@
 #include <veastatus.h>
 #include <rtl.h>
 #include <vz_wrappers.h>
+#include <psdk/veaelf.h>
 
 PRTL_USER_PROCESS_PARAMETERS
 VEAPI

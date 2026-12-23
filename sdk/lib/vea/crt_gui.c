@@ -11,6 +11,22 @@
 #include <userapi.h>
 #include <kernelapi.h>
 
+__attribute__((section(".veahdr"), used, aligned(4)))
+const VEA_IMAGE_HEADER VeaImageHeader = {
+    .Magic                 = VEA_IMG_MAGIC,
+    .MajorImageVersion     = 1,
+    .MinorImageVersion     = 0,
+    .MajorSubsystemVersion = 1,
+    .MinorSubsystemVersion = 0,
+    .Subsystem             = VEA_SUBSYSTEM_WINDOWS_GUI,
+    .Characteristics       = VEA_CHAR_EXECUTABLE_IMAGE,
+    .DllCharacteristics    = 0,
+    .SizeOfStackReserve    = 0x100000, /* 1 MB */
+    .SizeOfStackCommit     = 0x10000,  /* 64 KB */
+    .SizeOfHeapReserve     = 0x100000,
+    .SizeOfHeapCommit      = 0x10000,
+};
+
 int
 WINAPI
 WinMain(
