@@ -2,6 +2,7 @@
 
 #include <procbind.h>
 #include <kpctypes.h>
+#include <concmd.h>
 #include <csr/csrmsg.h>
 #include <csr/csrsrv.h>
 #include <csr/baserv.h>

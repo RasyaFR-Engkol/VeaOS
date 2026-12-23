@@ -1424,4 +1424,33 @@ typedef struct tagDELETEITEMSTRUCT {
 #define GHND                    (GMEM_MOVEABLE | GMEM_ZEROINIT)
 #define GPTR                    (GMEM_FIXED | GMEM_ZEROINIT)
 
+#define SUCCEEDED(hr)   (((HRESULT)(hr)) >= 0)
+#define FAILED(hr)      (((HRESULT)(hr)) < 0)
+
+#define CLASS_E_NOAGGREGATION   ((HRESULT)0x80040110L)
+#define CLASS_E_CLASSNOTAVAILABLE ((HRESULT)0x80040111L)
+#define REGDB_E_CLASSNOTREG     ((HRESULT)0x80040154L)
+#define CO_E_NOTINITIALIZED     ((HRESULT)0x800401F0L)
+#define CO_E_DLLNOTFOUND        ((HRESULT)0x800401F8L)
+#define RPC_E_CHANGED_MODE      ((HRESULT)0x80010106L)
+
+#define S_OK                    ((HRESULT)0x00000000L)
+#define S_FALSE                 ((HRESULT)0x00000001L)
+#define E_NOTIMPL               ((HRESULT)0x80004001L)
+#define E_NOINTERFACE           ((HRESULT)0x80004002L)
+#define E_POINTER               ((HRESULT)0x80004003L)
+#define E_ABORT                 ((HRESULT)0x80004004L)
+#define E_FAIL                  ((HRESULT)0x80004005L)
+#define E_UNEXPECTED            ((HRESULT)0x8000FFFFL)
+#define E_ACCESSDENIED          ((HRESULT)0x80070005L)
+#define E_HANDLE                ((HRESULT)0x80070006L)
+#define E_OUTOFMEMORY           ((HRESULT)0x8007000EL)
+#define E_INVALIDARG            ((HRESULT)0x80070057L)
+
+#define WINAPI __stdcall
+
+#define STD_INPUT_HANDLE (DWORD)(0xfffffff6)
+#define STD_OUTPUT_HANDLE (DWORD)(0xfffffff5)
+#define STD_ERROR_HANDLE (DWORD)(0xfffffff4)
+
 /* EOF */

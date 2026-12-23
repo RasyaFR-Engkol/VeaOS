@@ -627,7 +627,10 @@ VEAPI
 KsWaitForMultipleObjects(
     IN ULONG ObjectCount,
     IN PVOID *Objects,
-    IN KWAIT_TYPE WaitType
+    IN KWAIT_TYPE WaitType,
+    IN KPROCESSOR_MODE WaitMode,
+    IN BOOLEAN Alertable,
+    IN PLARGE_INTEGER Timeout OPTIONAL
 );
 
 VOID
@@ -1168,6 +1171,16 @@ VEASTATUS
 VEAPI
 VeaWaitForSingleObject(
     IN HANDLE Handle,
+    IN BOOLEAN Alertable,
+    IN PLARGE_INTEGER Timeout OPTIONAL
+);
+
+VEASTATUS
+VEAPI
+VeaWaitForMultipleObjects(
+    IN ULONG ObjectCount,
+    IN PHANDLE Handles,
+    IN KWAIT_TYPE WaitType,
     IN BOOLEAN Alertable,
     IN PLARGE_INTEGER Timeout OPTIONAL
 );

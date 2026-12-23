@@ -29,6 +29,7 @@
 #define ERROR_OPERATION_ABORTED             995L
 #define ERROR_IO_INCOMPLETE                 996L
 #define ERROR_IO_PENDING                    997L
+#define ERROR_NO_ASSOCIATION                1155L
 #define ERROR_BAD_DEVICE                    1200L
 #define ERROR_CANCELLED                     1223L
 #define ERROR_INTERNAL_ERROR                1359L

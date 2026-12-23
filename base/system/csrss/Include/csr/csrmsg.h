@@ -29,4 +29,41 @@ typedef enum _WINSRV_CONSOLE_ROUTINE {
     WinSrvpMaxApiNumber
 } WINSRV_CONSOLE_ROUTINE;
 
+#define CONSOLE_COLS            80
+#define CONSOLE_ROWS            25
+#define WINSRV_MAX_IO_CHARS     192
+
+typedef struct _WINSRV_ALLOC_CONSOLE_MSG
+{
+    CONSOLE_START_INFO ConsoleStartInfo; /* 48 byte */
+    PVOID              CtrlRoutine;      /*  4 byte */
+    PVOID              PropRoutine;      /*  4 byte */
+    CHAR               ConsoleTitle[64]; /* 64 byte */
+    CHAR               CurDir[48];       /* 48 byte */
+    CHAR               AppName[32];      /* 32 byte */
+} WINSRV_ALLOC_CONSOLE_MSG, *PWINSRV_ALLOC_CONSOLE_MSG; /* Total = 200 byte */
+
+_Static_assert(
+    sizeof(WINSRV_ALLOC_CONSOLE_MSG) <= sizeof(((PCSR_KPC_MESSAGE)0)->Data),
+    "WINSRV_ALLOC_CONSOLE_MSG melebihi kapasitas CSR_KPC_MESSAGE::Data!"
+);
+
+typedef struct _WINSRV_WRITE_CONSOLE_MSG
+{
+    HANDLE ConsoleHandle;
+    HANDLE OutputHandle;
+    ULONG  Length;
+    ULONG  BytesWritten;
+    CHAR   Buffer[WINSRV_MAX_IO_CHARS];
+} WINSRV_WRITE_CONSOLE_MSG, *PWINSRV_WRITE_CONSOLE_MSG;
+
+typedef struct _WINSRV_READ_CONSOLE_MSG
+{
+    HANDLE ConsoleHandle;
+    HANDLE InputHandle;
+    ULONG  MaxLength;
+    ULONG  BytesRead;
+    CHAR   Buffer[WINSRV_MAX_IO_CHARS];
+} WINSRV_READ_CONSOLE_MSG, *PWINSRV_READ_CONSOLE_MSG;
+
 /* EOF */

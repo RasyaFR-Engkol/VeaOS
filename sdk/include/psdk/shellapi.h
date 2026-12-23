@@ -4,6 +4,9 @@
 extern "C" {
 #endif
 
+#include <psdk/objbase.h>
+#include <psdk/shobjidl.h>
+
 // 
 // CSIDL
 //
@@ -78,6 +81,172 @@ typedef enum _SHGFP_TYPE
 #define E_FAIL          ((HRESULT)0x80004005L)
 #define E_INVALIDARG    ((HRESULT)0x80070057L)
 
+typedef struct _VEA_SHORTCUT_INFO
+{
+    USHORT Subsystem;
+    ULONG  ShowCommand;
+    ULONG  Flags;
+
+    CHAR   DisplayName[64];
+    CHAR   TargetPath[MAX_PATH];
+    CHAR   WorkingDir[MAX_PATH];
+    CHAR   Arguments[192];
+
+    CHAR   CustomIconPath[MAX_PATH];
+    INT    CustomIconIndex;
+    HICON  hIcon;
+} VEA_SHORTCUT_INFO, *PVEA_SHORTCUT_INFO;
+
+//
+// Shell Execute Flag & Error
+//
+
+#define SE_ERR_FNF                  2   /* File not found */
+#define SE_ERR_PNF                  3   /* Path not found */
+#define SE_ERR_ACCESSDENIED         5   /* Access denied */
+#define SE_ERR_OOM                  8   /* Out of memory */
+#define SE_ERR_SHARE                26
+#define SE_ERR_ASSOCINCOMPLETE      27
+#define SE_ERR_DDETIMEOUT           28
+#define SE_ERR_DDEFAIL              29
+#define SE_ERR_DDEBUSY              30
+#define SE_ERR_NOASSOC              31  /* Tidak ada aplikasi asosiasi */
+#define SE_ERR_DLLNOTFOUND          32
+
+#define SEE_MASK_DEFAULT            0x00000000
+#define SEE_MASK_CLASSNAME          0x00000001
+#define SEE_MASK_CLASSKEY           0x00000003
+#define SEE_MASK_IDLIST             0x00000004
+#define SEE_MASK_INVOKEIDLIST       0x0000000C
+#define SEE_MASK_ICON               0x00000010
+#define SEE_MASK_HOTKEY             0x00000020
+#define SEE_MASK_NOCLOSEPROCESS     0x00000040  /* Isi hProcess (jangan di-CloseHandle) */
+#define SEE_MASK_CONNECTNETDRV      0x00000080
+#define SEE_MASK_NOASYNC            0x00000100
+#define SEE_MASK_FLAG_DDEWAIT       SEE_MASK_NOASYNC
+#define SEE_MASK_DOENVSUBST         0x00000200  /* Expand %VAR% di lpFile & lpDirectory */
+#define SEE_MASK_FLAG_NO_UI         0x00000400  /* Jangan tampilkan MessageBox error */
+#define SEE_MASK_UNICODE            0x00004000
+#define SEE_MASK_NO_CONSOLE         0x00008000
+#define SEE_MASK_ASYNCOK            0x00100000
+#define SEE_MASK_NOQUERYCLASSSTORE  0x01000000
+#define SEE_MASK_HMONITOR           0x00200000
+#define SEE_MASK_NOZONECHECKS       0x00800000
+#define SEE_MASK_WAITFORINPUTIDLE   0x02000000
+
+//
+// Shell Execute struct
+//
+
+typedef struct _SHELLEXECUTEINFOA
+{
+    DWORD     cbSize;
+    ULONG     fMask;
+    HWND      hwnd;
+    PSTR     lpVerb;
+    PSTR     lpFile;
+    PSTR     lpParameters;
+    PSTR     lpDirectory;
+    INT       nShow;
+    HINSTANCE hInstApp;
+    PVOID     lpIDList;
+    PCSTR     lpClass;
+    HKEY      hkeyClass;
+    DWORD     dwHotKey;
+    union
+    {
+        HANDLE hIcon;
+        HANDLE hMonitor;
+    } DUMMYUNIONNAME;
+    HANDLE    hProcess;
+} SHELLEXECUTEINFOA, *PSHELLEXECUTEINFOA;
+
+DEFINE_GUID(CLSID_ShellLink,
+    0x00021401, 0x0000, 0x0000, 0xC0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x46);
+
+DEFINE_GUID(IID_IShellLinkA,
+    0x000214EE, 0x0000, 0x0000, 0xC0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x46);
+
+DEFINE_GUID(IID_IPersist,
+    0x0000010C, 0x0000, 0x0000, 0xC0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x46);
+
+DEFINE_GUID(IID_IPersistFile,
+    0x0000010B, 0x0000, 0x0000, 0xC0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x46);
+
+#define STGM_READ       0x00000000L
+#define STGM_WRITE      0x00000001L
+#define STGM_READWRITE  0x00000002L
+#define STGM_CREATE     0x00001000L
+
+typedef CONST WCHAR *LPCOLESTR;
+typedef WCHAR       *LPOLESTR;
+
+/* --- IPersistFile -------------------------------------------------------- */
+#undef  INTERFACE
+#define INTERFACE IPersistFile
+typedef struct IPersistFile IPersistFile, *LPPERSISTFILE;
+
+typedef struct IPersistFileVtbl
+{
+    /* IUnknown */
+    STDMETHOD(QueryInterface)(THIS_ IN REFIID riid, OUT PVOID *ppvObject) PURE;
+    STDMETHOD_(ULONG, AddRef)(THIS) PURE;
+    STDMETHOD_(ULONG, Release)(THIS) PURE;
+
+    /* IPersist */
+    STDMETHOD(GetClassID)(THIS_ OUT CLSID *pClassID) PURE;
+
+    /* IPersistFile */
+    STDMETHOD(IsDirty)(THIS) PURE;
+    STDMETHOD(Load)(THIS_ IN LPCOLESTR pszFileName, IN DWORD dwMode) PURE;
+    STDMETHOD(Save)(THIS_ IN LPCOLESTR pszFileName, IN BOOL fRemember) PURE;
+    STDMETHOD(SaveCompleted)(THIS_ IN LPCOLESTR pszFileName) PURE;
+    STDMETHOD(GetCurFile)(THIS_ OUT LPOLESTR *ppszFileName) PURE;
+} IPersistFileVtbl;
+
+struct IPersistFile
+{
+    CONST struct IPersistFileVtbl *lpVtbl;
+};
+
+/* --- IShellLinkA --------------------------------------------------------- */
+#undef  INTERFACE
+#define INTERFACE IShellLinkA
+typedef struct IShellLinkA IShellLinkA, *LPSHELLLINKA;
+
+typedef struct IShellLinkAVtbl
+{
+    /* IUnknown */
+    STDMETHOD(QueryInterface)(THIS_ IN REFIID riid, OUT PVOID *ppvObject) PURE;
+    STDMETHOD_(ULONG, AddRef)(THIS) PURE;
+    STDMETHOD_(ULONG, Release)(THIS) PURE;
+
+    /* IShellLinkA */
+    STDMETHOD(GetPath)(THIS_ OUT PSTR pszFile, IN INT cch, IN OUT PVOID pfd, IN DWORD fFlags) PURE;
+    STDMETHOD(GetIDList)(THIS_ OUT PVOID *ppidl) PURE;
+    STDMETHOD(SetIDList)(THIS_ IN PVOID pidl) PURE;
+    STDMETHOD(GetDescription)(THIS_ OUT PSTR pszName, IN INT cch) PURE;
+    STDMETHOD(SetDescription)(THIS_ IN PCSTR pszName) PURE;
+    STDMETHOD(GetWorkingDirectory)(THIS_ OUT PSTR pszDir, IN INT cch) PURE;
+    STDMETHOD(SetWorkingDirectory)(THIS_ IN PCSTR pszDir) PURE;
+    STDMETHOD(GetArguments)(THIS_ OUT PSTR pszArgs, IN INT cch) PURE;
+    STDMETHOD(SetArguments)(THIS_ IN PCSTR pszArgs) PURE;
+    STDMETHOD(GetHotkey)(THIS_ OUT WORD *pwHotkey) PURE;
+    STDMETHOD(SetHotkey)(THIS_ IN WORD wHotkey) PURE;
+    STDMETHOD(GetShowCmd)(THIS_ OUT INT *piShowCmd) PURE;
+    STDMETHOD(SetShowCmd)(THIS_ IN INT iShowCmd) PURE;
+    STDMETHOD(GetIconLocation)(THIS_ OUT PSTR pszIconPath, IN INT cch, OUT INT *piIcon) PURE;
+    STDMETHOD(SetIconLocation)(THIS_ IN PCSTR pszIconPath, IN INT iIcon) PURE;
+    STDMETHOD(SetRelativePath)(THIS_ IN PCSTR pszPathRel, IN DWORD dwReserved) PURE;
+    STDMETHOD(Resolve)(THIS_ IN HWND hwnd, IN DWORD fFlags) PURE;
+    STDMETHOD(SetPath)(THIS_ IN PCSTR pszFile) PURE;
+} IShellLinkAVtbl;
+
+struct IShellLinkA
+{
+    CONST struct IShellLinkAVtbl *lpVtbl;
+};
+
 HRESULT
 VEAPI
 SHGetFolderPathA(
@@ -95,6 +264,49 @@ SHGetSpecialFolderPathA(
     OUT PSTR  pszPath,
     IN  INT   csidl,
     IN  BOOL  fCreate
+);
+
+BOOL
+VEAPI
+ShIsShortcutFileA(
+    IN PCSTR pszFileName
+);
+
+BOOL
+VEAPI
+ShLoadShortcutA(
+    IN  PCSTR              pszVsPath,
+    OUT PVEA_SHORTCUT_INFO pInfo
+);
+
+BOOL
+VEAPI
+ShSaveShortcutA(
+    IN PCSTR                    pszVsPath,
+    IN CONST VEA_SHORTCUT_INFO *pInfo
+);
+
+VOID
+VEAPI
+ShFreeShortcut(
+    IN OUT PVEA_SHORTCUT_INFO pInfo
+);
+
+BOOL
+VEAPI
+ShellExecuteExA(
+    IN OUT PSHELLEXECUTEINFOA pExecInfo
+);
+
+HINSTANCE
+VEAPI
+ShellExecuteA(
+    IN HWND  hwnd,
+    IN PCSTR lpOperation,
+    IN PCSTR lpFile,
+    IN PCSTR lpParameters,
+    IN PCSTR lpDirectory,
+    IN INT   nShowCmd
 );
 
 #ifdef __cplusplus
