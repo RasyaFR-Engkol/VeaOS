@@ -237,6 +237,12 @@ typedef struct _GUID {
     UCHAR  Data4[8];
 } GUID, *PGUID;
 
+typedef GUID         IID;
+typedef GUID         CLSID;
+typedef const GUID  *REFGUID;
+typedef const IID   *REFIID;
+typedef const CLSID *REFCLSID;
+
 #if defined(__GNUC__) || defined(__clang__)
     #if defined(BUILDING_VEAKRNL)
         // Pas ngompal Kernel: Biar simbol tetep kelihatan di ELF symbol table
