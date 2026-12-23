@@ -18,6 +18,36 @@
 
 #if defined (BUILDING_VEAKRNL) || defined(BUILD_USER)
 
+NORET
+VOID
+VEAPI
+RtlpHandleUserThreadExitFailure(
+    IN VEASTATUS Status
+)
+{
+    VzKdPrint("[RTL] RtlpExitUserThread: VzTerminateThread failed\n");
+    VzTerminateProcess(NtCurrentProcess(), Status);
+
+    for (;;)
+    {
+        VzYieldExecution();
+    }
+}
+
+static __attribute__((naked, noreturn))
+VOID
+VEAPI
+RtlpExitUserThread(VOID)
+{
+    __asm__ volatile(
+        "pushl %eax\n\t"
+        "pushl $-2\n\t"
+        "call VzTerminateThread\n\t"
+        "pushl %eax\n\t"
+        "call RtlpHandleUserThreadExitFailure\n\t"
+    );
+}
+
 VEASTATUS
 VEAPI
 RtlpCreateUserStack(
@@ -130,7 +160,7 @@ RtlpCreateUserStack(
     return STATUS_SUCCESS;
 }
 
-VOID
+VEASTATUS
 VEAPI
 RtlInitializeContext(
     IN HANDLE ProcessHandle,
@@ -140,6 +170,9 @@ RtlInitializeContext(
     IN PVOID StackBase
 )
 {
+    VEASTATUS Status;
+    ULONG_PTR ReturnAddress = (ULONG_PTR)RtlpExitUserThread;
+
     ThreadContext->Ebp = 0;
     ThreadContext->Eax = 0;
     ThreadContext->Ebx = 1;
@@ -161,15 +194,28 @@ RtlInitializeContext(
     ThreadContext->HardwareEsp = (ULONG)StackBase;
 
     ThreadContext->HardwareEsp -= sizeof(PVOID);
-    VzWriteVirtualMemory(
+    Status = VzWriteVirtualMemory(
         ProcessHandle,
         (PVOID)ThreadContext->HardwareEsp,
         (PVOID)&ThreadStartParam,
         sizeof(PVOID),
         NULL
     );
+    if (!VEA_SUCCESS(Status))
+    {
+        return Status;
+    }
 
     ThreadContext->HardwareEsp -= sizeof(PVOID);
+    Status = VzWriteVirtualMemory(
+        ProcessHandle,
+        (PVOID)ThreadContext->HardwareEsp,
+        &ReturnAddress,
+        sizeof(ReturnAddress),
+        NULL
+    );
+
+    return Status;
 }
 
 VOID
@@ -222,13 +268,18 @@ RtlCreateUserThread(
     );
     if (!VEA_SUCCESS(Status)) return Status;
 
-    RtlInitializeContext(
+    Status = RtlInitializeContext(
         ProcessHandle,
         &ContextAsTf,
         Parameter,
         StartAddress,
         InitialTeb.StackBase
     );
+    if (!VEA_SUCCESS(Status))
+    {
+        RtlpFreeUserStack(ProcessHandle, &InitialTeb);
+        return Status;
+    }
 
     InitializeObjectAttributes(
         &ObjAttr,
