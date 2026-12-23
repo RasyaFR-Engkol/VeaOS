@@ -9,12 +9,22 @@
 
 #include <kernelapi.h>
 #include <kernelapi_priv.h>
+#include <concmd.h>
+#include <csr/csrmsg.h>
 
 /* Revision History ------------------------------------------------------
 - DATE       : 01-12-2026
 - NAME       : RasyaFR-Engkol
 - REVISION   : Creating file object.c
 - --------------------------------------------------------------------- */
+
+/* PRIVATE ****************************************************************/
+
+static RTL_CRITICAL_SECTION gConsoleLock;
+static BOOL gConsoleLockInitialized = FALSE;
+static HANDLE gInputWaitHandle = NULL;
+
+/* PUBLIC *****************************************************************/
 
 HANDLE
 WINAPI
@@ -911,6 +921,398 @@ WriteFile(
     }
 
     return TRUE;
+}
+
+//
+// For Console
+//
+
+static VOID
+BasepEnsureConsoleLock(VOID)
+{
+    if (!gConsoleLockInitialized)
+    {
+        RtlInitializeCriticalSection(&gConsoleLock);
+        gConsoleLockInitialized = TRUE;
+    }
+}
+
+static VOID
+BasepSetUpConsoleInfo(
+    OUT PSTR                TitleOut,
+    IN  ULONG               TitleMax,
+    OUT PCONSOLE_START_INFO ConsoleStartInfo
+)
+{
+    PPEB Peb = NtCurrentPeb();
+    PRTL_USER_PROCESS_PARAMETERS Params = NULL;
+
+    RtlZeroMemory(ConsoleStartInfo, sizeof(CONSOLE_START_INFO));
+
+    if (Peb && Peb->ProcessParameters)
+    {
+        Params = RtlNormalizeProcessParams(Peb->ProcessParameters);
+    }
+
+    if (Params && Params->WindowTitle.Buffer && Params->WindowTitle.Length > 0)
+    {
+        ULONG CopyLen = Params->WindowTitle.Length;
+        if (CopyLen >= TitleMax) CopyLen = TitleMax - 1;
+        RtlCopyMemory(TitleOut, Params->WindowTitle.Buffer, CopyLen);
+        TitleOut[CopyLen] = '\0';
+    }
+    else
+    {
+        RtlCopyRawStringN(TitleOut, "VeaOS Command Prompt", TitleMax - 1);
+    }
+
+    if (Params)
+    {
+        ConsoleStartInfo->dwStartupFlags = Params->WindowFlags;
+        if (Params->WindowFlags & STARTF_USEFILLATTRIBUTE)
+        {
+            ConsoleStartInfo->wFillAttribute = (WORD)Params->FillAttribute;
+        }
+        if (Params->WindowFlags & STARTF_USESHOWWINDOW)
+        {
+            ConsoleStartInfo->wShowWindow = (WORD)Params->ShowWindowFlags;
+        }
+        if (Params->WindowFlags & STARTF_USECOUNTCHARS)
+        {
+            ConsoleStartInfo->dwScreenBufferSize.X = (SHORT)Params->CountCharsX;
+            ConsoleStartInfo->dwScreenBufferSize.Y = (SHORT)Params->CountCharsY;
+        }
+        if (Params->WindowFlags & STARTF_USESIZE)
+        {
+            ConsoleStartInfo->dwWindowSize.X = (SHORT)Params->CountX;
+            ConsoleStartInfo->dwWindowSize.Y = (SHORT)Params->CountY;
+        }
+        if (Params->WindowFlags & STARTF_USEPOSITION)
+        {
+            ConsoleStartInfo->dwWindowOrigin.X = (SHORT)Params->StartingX;
+            ConsoleStartInfo->dwWindowOrigin.Y = (SHORT)Params->StartingY;
+        }
+    }
+}
+
+static VOID
+BasepSetUpAppName(
+    OUT PSTR  CurDirOut,
+    IN  ULONG CurDirMax,
+    OUT PSTR  AppNameOut,
+    IN  ULONG AppNameMax
+)
+{
+    PPEB Peb = NtCurrentPeb();
+    PRTL_USER_PROCESS_PARAMETERS Params = NULL;
+
+    CurDirOut[0]  = '\0';
+    AppNameOut[0] = '\0';
+
+    if (Peb && Peb->ProcessParameters)
+    {
+        Params = RtlNormalizeProcessParams(Peb->ProcessParameters);
+    }
+
+    if (Params && Params->CurrentDirectory.DosPath.Buffer && Params->CurrentDirectory.DosPath.Length > 0)
+    {
+        ULONG Len = Params->CurrentDirectory.DosPath.Length;
+        if (Len >= CurDirMax) Len = CurDirMax - 1;
+        RtlCopyMemory(CurDirOut, Params->CurrentDirectory.DosPath.Buffer, Len);
+        CurDirOut[Len] = '\0';
+    }
+
+    if (Params && Params->ImagePathName.Buffer && Params->ImagePathName.Length > 0)
+    {
+        ULONG Len = Params->ImagePathName.Length;
+        if (Len >= AppNameMax) Len = AppNameMax - 1;
+        RtlCopyMemory(AppNameOut, Params->ImagePathName.Buffer, Len);
+        AppNameOut[Len] = '\0';
+    }
+}
+
+static VOID
+BasepSetUpHandles(
+    IN PCONSOLE_START_INFO ConsoleStartInfo
+)
+{
+    PPEB Peb = NtCurrentPeb();
+    if (!Peb || !Peb->ProcessParameters)
+    {
+        return;
+    }
+
+    PRTL_USER_PROCESS_PARAMETERS Params = RtlNormalizeProcessParams(Peb->ProcessParameters);
+
+    Params->ConsoleHandle = ConsoleStartInfo->ConsoleHandle;
+
+    if (!(Params->WindowFlags & STARTF_USESTDHANDLES))
+    {
+        Params->StandardInput  = ConsoleStartInfo->InputHandle;
+        Params->StandardOutput = ConsoleStartInfo->OutputHandle;
+        Params->StandardError  = ConsoleStartInfo->ErrorHandle;
+    }
+}
+
+static BOOL
+BasepIntAllocConsole(
+    IN     PCSTR               Title,
+    IN     PCSTR               CurDir,
+    IN     PCSTR               AppName,
+    IN     PVOID               CtrlRoutine,
+    IN     PVOID               PropRoutine,
+    IN OUT PCONSOLE_START_INFO ConsoleStartInfo
+)
+{
+    CSR_KPC_MESSAGE ApiMessage;
+    PWINSRV_ALLOC_CONSOLE_MSG AllocReq = (PWINSRV_ALLOC_CONSOLE_MSG)ApiMessage.Data;
+
+    RtlZeroMemory(&ApiMessage, sizeof(ApiMessage));
+    RtlCopyMemory(&AllocReq->ConsoleStartInfo, ConsoleStartInfo, sizeof(CONSOLE_START_INFO));
+    AllocReq->CtrlRoutine = CtrlRoutine;
+    AllocReq->PropRoutine = PropRoutine;
+
+    RtlCopyRawStringN(AllocReq->ConsoleTitle, Title,   sizeof(AllocReq->ConsoleTitle) - 1);
+    RtlCopyRawStringN(AllocReq->CurDir,       CurDir,  sizeof(AllocReq->CurDir) - 1);
+    RtlCopyRawStringN(AllocReq->AppName,      AppName, sizeof(AllocReq->AppName) - 1);
+
+    VEASTATUS Status = CsrClientCallServer(
+        &ApiMessage.Header,
+        CSR_MAKE_API_NUMBER(CSR_SERVER_WIN, 0), /* WinSrvAllocConsole */
+        sizeof(WINSRV_ALLOC_CONSOLE_MSG)
+    );
+
+    if (!VEA_SUCCESS(Status))
+    {
+        SetLastError(RtlVeaStatusToUserError(Status));
+        return FALSE;
+    }
+
+    /* Jika WinSrv mengisi InitEvents (event sinkronisasi GUI thread siap), tunggu di sini */
+    if (AllocReq->ConsoleStartInfo.InitEvents[INIT_SUCCESS] != NULL &&
+        AllocReq->ConsoleStartInfo.InitEvents[INIT_FAILURE] != NULL)
+    {
+        Status = VzWaitForMultipleObjects(
+            MAX_INIT_EVENTS,
+            AllocReq->ConsoleStartInfo.InitEvents,
+            WaitAny,
+            FALSE,
+            NULL
+        );
+
+        VzClose(AllocReq->ConsoleStartInfo.InitEvents[INIT_SUCCESS]);
+        VzClose(AllocReq->ConsoleStartInfo.InitEvents[INIT_FAILURE]);
+
+        if (Status != STATUS_WAIT_0) /* Bukan INIT_SUCCESS */
+        {
+            PPEB Peb = NtCurrentPeb();
+            if (Peb && Peb->ProcessParameters)
+            {
+                RtlNormalizeProcessParams(Peb->ProcessParameters)->ConsoleHandle = NULL;
+            }
+            return FALSE;
+        }
+    }
+
+    RtlCopyMemory(ConsoleStartInfo, &AllocReq->ConsoleStartInfo, sizeof(CONSOLE_START_INFO));
+    return TRUE;
+}
+
+//
+// Console Object
+//
+
+BOOL
+WINAPI
+AllocConsole(VOID)
+{
+    BOOL Success = FALSE;
+    CONSOLE_START_INFO ConsoleStartInfo;
+    CHAR ConsoleTitle[96];
+    CHAR CurDir[96];
+    CHAR AppName[64];
+
+    BasepEnsureConsoleLock();
+    RtlEnterCriticalSection(&gConsoleLock);
+
+    PPEB Peb = NtCurrentPeb();
+    if (Peb && Peb->ProcessParameters)
+    {
+        PRTL_USER_PROCESS_PARAMETERS Params = RtlNormalizeProcessParams(Peb->ProcessParameters);
+        if (Params->ConsoleHandle != NULL)
+        {
+            SetLastError(ERROR_ACCESS_DENIED);
+            goto Quit;
+        }
+    }
+
+    BasepSetUpConsoleInfo(ConsoleTitle, sizeof(ConsoleTitle), &ConsoleStartInfo);
+    BasepSetUpAppName(CurDir, sizeof(CurDir), AppName, sizeof(AppName));
+
+    Success = BasepIntAllocConsole(
+        ConsoleTitle,
+        CurDir,
+        AppName,
+        NULL, /* Nanti bisa diisi BasepConsoleControlDispatcher */
+        NULL,
+        &ConsoleStartInfo
+    );
+
+    if (Success)
+    {
+        BasepSetUpHandles(&ConsoleStartInfo);
+        gInputWaitHandle = ConsoleStartInfo.InputWaitHandle;
+    }
+
+Quit:
+    RtlLeaveCriticalSection(&gConsoleLock);
+    return Success;
+}
+
+BOOL
+WINAPI
+WriteConsoleA(
+    IN  HANDLE  hConsoleOutput,
+    IN  PVOID   lpBuffer,
+    IN  DWORD   nNumberOfCharsToWrite,
+    OUT PDWORD  lpNumberOfCharsWritten,
+    IN  PVOID   lpReserved
+)
+{
+    UNREFERENCED_PARAMETER(lpReserved);
+
+    if (!IsConsoleHandle(hConsoleOutput))
+    {
+        SetLastError(ERROR_INVALID_HANDLE);
+        return FALSE;
+    }
+
+    HANDLE hConsole = NULL;
+    PPEB Peb = NtCurrentPeb();
+    if (Peb && Peb->ProcessParameters)
+    {
+        hConsole = RtlNormalizeProcessParams(Peb->ProcessParameters)->ConsoleHandle;
+    }
+
+    PCSTR Src = (PCSTR)lpBuffer;
+    DWORD TotalWritten = 0;
+
+    while (TotalWritten < nNumberOfCharsToWrite)
+    {
+        CSR_KPC_MESSAGE Msg;
+        RtlZeroMemory(&Msg, sizeof(Msg));
+
+        PWINSRV_WRITE_CONSOLE_MSG Req = (PWINSRV_WRITE_CONSOLE_MSG)Msg.Data;
+        ULONG Chunk = nNumberOfCharsToWrite - TotalWritten;
+        if (Chunk > WINSRV_MAX_IO_CHARS) Chunk = WINSRV_MAX_IO_CHARS;
+
+        Req->ConsoleHandle = hConsole;
+        Req->OutputHandle  = hConsoleOutput;
+        Req->Length        = Chunk;
+        RtlCopyMemory(Req->Buffer, Src + TotalWritten, Chunk);
+
+        VEASTATUS Status = CsrClientCallServer(
+            &Msg.Header,
+            CSR_MAKE_API_NUMBER(CSR_SERVER_WIN, 1), /* WinSrvWriteConsole */
+            sizeof(WINSRV_WRITE_CONSOLE_MSG)
+        );
+        if (!VEA_SUCCESS(Status))
+        {
+            SetLastError(RtlVeaStatusToUserError(Status));
+            break;
+        }
+        TotalWritten += Chunk;
+    }
+
+    if (lpNumberOfCharsWritten) *lpNumberOfCharsWritten = TotalWritten;
+    return (TotalWritten == nNumberOfCharsToWrite);
+}
+
+BOOL
+WINAPI
+ReadConsoleA(
+    IN  HANDLE hConsoleInput,
+    OUT PVOID  lpBuffer,
+    IN  DWORD  nNumberOfCharsToRead,
+    OUT PDWORD lpNumberOfCharsRead,
+    IN  PVOID  pInputControl
+)
+{
+    UNREFERENCED_PARAMETER(pInputControl);
+
+    if (!IsConsoleHandle(hConsoleInput))
+    {
+        SetLastError(ERROR_INVALID_HANDLE);
+        return FALSE;
+    }
+
+    HANDLE hConsole = NULL;
+    PPEB Peb = NtCurrentPeb();
+    if (Peb && Peb->ProcessParameters)
+    {
+        hConsole = RtlNormalizeProcessParams(Peb->ProcessParameters)->ConsoleHandle;
+    }
+
+    for (;;)
+    {
+        CSR_KPC_MESSAGE Msg;
+        RtlZeroMemory(&Msg, sizeof(Msg));
+
+        PWINSRV_READ_CONSOLE_MSG Req = (PWINSRV_READ_CONSOLE_MSG)Msg.Data;
+        Req->ConsoleHandle = hConsole;
+        Req->InputHandle   = hConsoleInput;
+        Req->MaxLength     = (nNumberOfCharsToRead > WINSRV_MAX_IO_CHARS)
+                             ? WINSRV_MAX_IO_CHARS : nNumberOfCharsToRead;
+
+        VEASTATUS Status = CsrClientCallServer(
+            &Msg.Header,
+            CSR_MAKE_API_NUMBER(CSR_SERVER_WIN, 2), /* WinSrvReadConsole */
+            sizeof(WINSRV_READ_CONSOLE_MSG)
+        );
+
+        if (Status == STATUS_PENDING)
+        {
+            Sleep(15);
+            continue;
+        }
+
+        if (!VEA_SUCCESS(Status))
+        {
+            SetLastError(RtlVeaStatusToUserError(Status));
+            return FALSE;
+        }
+
+        RtlCopyMemory(lpBuffer, Req->Buffer, Req->BytesRead);
+        if (lpNumberOfCharsRead) *lpNumberOfCharsRead = Req->BytesRead;
+        return TRUE;
+    }
+}
+
+HANDLE
+WINAPI
+GetStdHandle(DWORD nStdHandle)
+{
+    PRTL_USER_PROCESS_PARAMETERS Ppb = NtCurrentPeb()->ProcessParameters;
+    HANDLE Handle = INVALID_HANDLE_VALUE;
+
+    switch (nStdHandle)
+    {
+        case STD_INPUT_HANDLE:
+            Handle = Ppb->StandardInput;
+            break;
+
+        case STD_OUTPUT_HANDLE:
+            Handle = Ppb->StandardOutput;
+            break;
+
+        case STD_ERROR_HANDLE:
+            Handle = Ppb->StandardError;
+            break;
+    }
+
+    if (Handle == INVALID_HANDLE_VALUE) SetLastError(ERROR_INVALID_HANDLE);
+
+    return Handle;
 }
 
 /* EOF */

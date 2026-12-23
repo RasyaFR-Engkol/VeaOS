@@ -131,6 +131,39 @@ LdrpResolveGlobalSymbol(IN PCSTR SymbolName)
     return 0;
 }
 
+VOID
+VEAPI
+LdrpReadVeaImageHeader(IN PPEB Peb)
+{
+    ULONG_PTR HdrAddr;
+    PVEA_IMAGE_HEADER Hdr;
+
+    if (!Peb || !Peb->ImageBaseAddress)
+        return;
+
+    /* Default fallback kalau binary lama belum punya VeaImageHeader */
+    Peb->ImageSubsystem = VEA_SUBSYSTEM_WINDOWS_GUI;
+
+    HdrAddr = RtlGetElfSymbolAddress(
+        (PELF32_EHDR)Peb->ImageBaseAddress,
+        (ULONG_PTR)Peb->ImageBaseAddress,
+        "VeaImageHeader"
+    );
+    if (!HdrAddr)
+        return;
+
+    Hdr = (PVEA_IMAGE_HEADER)HdrAddr;
+    if (Hdr->Magic != VEA_IMG_MAGIC)
+        return;
+
+    Peb->ImageSubsystem             = Hdr->Subsystem;
+    Peb->ImageSubsystemMajorVersion = Hdr->MajorSubsystemVersion;
+    Peb->ImageSubsystemMinorVersion = Hdr->MinorSubsystemVersion;
+    Peb->HeapSegmentReserve         = Hdr->SizeOfHeapReserve;
+    Peb->HeapSegmentCommit          = Hdr->SizeOfHeapCommit;
+    Peb->MinimumStackCommit         = Hdr->SizeOfStackCommit;
+}
+
 VEASTATUS
 VEAPI
 LdrpInitializeProcessMinimal(
@@ -141,7 +174,6 @@ LdrpInitializeProcessMinimal(
     PPEB Peb;
     VEASTATUS Status;
 
-    /* 1. Relokasi internal veaso.so DULUAN sebelum sentuh global var / panggil fungsi apa pun */
     if (SysArg1)
     {
         Status = RtlApplyElfRelocations((PELF32_EHDR)SysArg1, (ULONG_PTR)SysArg1, NULL);
@@ -151,20 +183,20 @@ LdrpInitializeProcessMinimal(
         }
     }
 
-    /* Aman akses global & panggil KdPrintf mulai titik ini */
     VeaSoBase = SysArg1;
     Peb = NtCurrentPeb();
     LdrpInitializeLoaderData(Peb, SysArg1);
     LdrpExeModule.EntryPoint = ContextFrame ? (PVOID)ContextFrame->Eax : NULL;
 
-    /* 2. Init ProcessHeap SEBELUM LdrpLoadDependencies (karena LdrpReadFileImage butuh heap!) */
+    LdrpReadVeaImageHeader(Peb);
+
     if (Peb && !Peb->ProcessHeap)
     {
         Peb->ProcessHeap = RtlCreateHeap(
             HEAP_GROWABLE,
             NULL,
-            0x100000,
-            0x10000,
+            Peb->HeapSegmentReserve ? Peb->HeapSegmentReserve : 0x100000,
+            Peb->HeapSegmentCommit  ? Peb->HeapSegmentCommit  : 0x10000,
             NULL,
             NULL
         );
@@ -174,7 +206,6 @@ LdrpInitializeProcessMinimal(
         }
     }
 
-    /* 3. Parse .dynamic & muat semua dependensi DT_NEEDED secara rekursif */
     Status = LdrpParseDynamic(&LdrpExeModule);
     if (VEA_SUCCESS(Status))
     {
@@ -185,7 +216,6 @@ LdrpInitializeProcessMinimal(
         return Status;
     }
 
-    /* 4. Relokasi semua modul dependensi (leaf-first), lalu relokasi EXE utama sekali saja */
     {
         PLIST_ENTRY E;
         for (E = LdrpPebLdr.InInitializationOrderModuleList.Flink;
@@ -211,7 +241,6 @@ LdrpInitializeProcessMinimal(
         }
     }
 
-    /* 5. Jalankan .init / .init_array semua .so setelah semua simbol & GOT ter-resolve */
     LdrpRunInitRoutines(ContextFrame);
 
     if (ContextFrame && ContextFrame->Eax != 0)

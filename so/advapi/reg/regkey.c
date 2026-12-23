@@ -271,13 +271,7 @@ AdvpResolveBaseKey(
         }
 
         case (ULONG_PTR)HKEY_CLASSES_ROOT:
-            if (gHkcrRootHandle == NULL)
-            {
-                VEASTATUS Status = AdvpOpenRootPath("/REGISTRY/MACHINE/SOFTWARE/Classes", &gHkcrRootHandle);
-                if (!VEA_SUCCESS(Status))
-                    return AdvpStatusToWin32(Status);
-            }
-            *RealHandle = gHkcrRootHandle;
+            *OutDirectPrefix = "/REGISTRY/MACHINE/SOFTWARE/Classes";
             return ERROR_SUCCESS;
 
         default:
@@ -460,8 +454,9 @@ RegQueryValueExA(
     if (!BaseHandle)
         return ERROR_INVALID_HANDLE;
 
+    PCSTR EffectiveName = (!lpValueName || lpValueName[0] == '\0') ? "(Default)" : lpValueName;
     ANSI_STRING ValNameStr;
-    RtlInitAnsiString(&ValNameStr, (PCHAR)(lpValueName ? lpValueName : ""));
+    RtlInitAnsiString(&ValNameStr, (PCHAR)EffectiveName);
 
     ULONG Type = 0;
     ULONG ResultLen = 0;
